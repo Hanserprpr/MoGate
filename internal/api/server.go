@@ -453,11 +453,8 @@ func (s *Server) overview(r *http.Request) (any, error) {
 	if nodeID != "" && nodeID != "local" {
 		return overview, err
 	}
-	tick, latency := s.Hub.Current()
-	overview.KPI.QPS = tick.QPS
-	if latency > 0 {
-		overview.KPI.AvgLatencyMS = latency
-	}
+	tick, _ := s.Hub.Current()
+	overview.KPI.QPS += tick.QPS
 	return overview, err
 }
 

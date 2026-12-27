@@ -96,7 +96,14 @@ func (s *Server) sendDigest(ctx context.Context, cfg model.Settings, now time.Ti
 		}
 		return strings.Join(items, "、")
 	}
-	message := fmt.Sprintf("墨关 MoGate 安全简报 · 最近 %d 小时\n总请求 %d · 拦截 %d · 拦截率 %.2f%%\n攻击类型 Top 3 · %s\n来源 IP Top 3 · %s\n临期证书 %d · %s",
-		int(span.Hours()), o.KPI.TotalRequests, o.KPI.BlockedRequests, o.KPI.BlockRate, join(attacks), join(ips), expiring, join(certs))
+	traffic := fmt.Sprintf("总请求 %d · 拦截 %d · 拦截率 %.2f%%", o.KPI.TotalRequests, o.KPI.BlockedRequests, o.KPI.BlockRate)
+	switch o.TrafficState {
+	case "partial":
+		traffic += "（仅统计本机和已上报节点）"
+	case "unavailable":
+		traffic = "流量统计暂无数据"
+	}
+	message := fmt.Sprintf("墨关 MoGate 安全简报 · 最近 %d 小时\n%s\n攻击类型 Top 3 · %s\n来源 IP Top 3 · %s\n临期证书 %d · %s",
+		int(span.Hours()), traffic, join(attacks), join(ips), expiring, join(certs))
 	return sendWebhook(ctx, cfg, message)
 }

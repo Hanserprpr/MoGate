@@ -9,7 +9,7 @@ import { clock, compact, dec1, int } from '../../lib/format'
 import { bucketize, bucketLabel, type Bucket } from '../../lib/timeline'
 import type { Overview, Range } from '../../lib/types'
 
-export function Traffic({ d, range }: { d: Overview; range: Range }) {
+export function Traffic({ d, range, remote }: { d: Overview; range: Range; remote: boolean }) {
   const { points, step } = useMemo(() => bucketize(d.timeline ?? [], range), [d.timeline, range])
   const unit = bucketLabel(step)
   const peak = points.reduce<Bucket | null>((m, p) => (p.requests > (m?.requests ?? 0) ? p : m), null)
@@ -23,7 +23,7 @@ export function Traffic({ d, range }: { d: Overview; range: Range }) {
       icon={Activity}
       bodyClass="p-5"
       actions={
-        !empty &&
+        d.traffic_state !== 'unavailable' && !empty &&
         peak && (
           <p className="text-xs text-ink-2">
             峰值 <span className="num text-ink">{int(peak.requests)}</span> 次/{unit}，<span className="num text-ink">{clock(peak.t).slice(0, 5)}</span>
@@ -31,7 +31,15 @@ export function Traffic({ d, range }: { d: Overview; range: Range }) {
         )
       }
     >
-      {empty ? (
+      {d.traffic_state === 'unavailable' ? (
+        <div className="h-[360px]">
+          <Empty icon={Activity} title="流量暂无数据">请确认节点在线并已升级到 v1.5.3 或更高版本。首次同步完成后会自动更新。</Empty>
+        </div>
+      ) : empty && (remote || d.traffic_state === 'partial') ? (
+        <div className="h-[360px]">
+          <Empty icon={Activity} title="所选时段内没有请求">已上报的流量为零，可以切换时间范围查看。</Empty>
+        </div>
+      ) : empty ? (
         <div className="h-[360px]">
           <Empty
             icon={ShieldCheck}

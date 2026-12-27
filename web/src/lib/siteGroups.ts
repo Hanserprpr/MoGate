@@ -26,3 +26,21 @@ export function setSiteSelection(previous: Set<string>, sites: Site[], checked: 
   }
   return next
 }
+
+// Only sum measured traffic. A mixed group uses the totals of the reporting
+// listeners as its denominator, never an average of their individual rates.
+export function groupTraffic(sites: Pick<Site, 'traffic_state' | 'requests_24h' | 'blocked_24h'>[]) {
+  let requests = 0
+  let blocked = 0
+  let measured = 0
+  let partial = false
+  for (const site of sites) {
+    if (site.traffic_state === 'unavailable') continue
+    measured++
+    partial ||= site.traffic_state === 'partial'
+    requests += site.requests_24h
+    blocked += site.blocked_24h
+  }
+  if (!measured) return null
+  return { requests, blocked, partial: partial || measured < sites.length, rate: requests ? (blocked / requests) * 100 : 0 }
+}

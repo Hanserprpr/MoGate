@@ -12,19 +12,20 @@ export function Kpis({ d, range, rangeLabel }: { d: Overview; range: Range; rang
     const { points } = bucketize(d.timeline ?? [], range)
     return { requests: points.map((p) => p.requests), blocked: points.map((p) => p.blocked) }
   }, [d.timeline, range])
+  const missing = d.traffic_state === 'unavailable'
   const k = d.kpi
   const top = d.top_ips ?? []
   const banned = top.filter((t) => t.banned).length
   return (
     <div className="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
-      <Kpi label="总请求数" scope={rangeLabel} value={int(k.total_requests)} icon={Activity} color="--accent-cyber" chart={<Sparkline values={condense(requests)} color="--accent-cyber" />}>
-        <Trend values={requests} />
+      <Kpi label="总请求数" scope={rangeLabel} value={missing ? '—' : int(k.total_requests)} icon={Activity} color="--accent-cyber" chart={!missing && <Sparkline values={condense(requests)} color="--accent-cyber" />}>
+        {missing ? '暂无数据' : <Trend values={requests} />}
       </Kpi>
-      <Kpi label="拦截攻击" scope={rangeLabel} value={int(k.blocked_requests)} icon={ShieldBan} color="--status-danger" chart={<Sparkline values={condense(blocked)} color="--status-danger" />}>
-        <Trend values={blocked} bad />
+      <Kpi label="拦截攻击" scope={rangeLabel} value={missing ? '—' : int(k.blocked_requests)} icon={ShieldBan} color="--status-danger" chart={!missing && <Sparkline values={condense(blocked)} color="--status-danger" />}>
+        {missing ? '暂无数据' : <Trend values={blocked} bad />}
       </Kpi>
       <Kpi label="独立攻击 IP" scope={rangeLabel} value={int(k.unique_attack_ips)} icon={Radar} color="--status-warning" chart={<IpBars counts={top.map((t) => t.count)} />}>
-        平均处理耗时 <span className="num text-ink">{dec1(k.avg_latency_ms)}</span> ms
+        平均处理耗时 <span className="num text-ink">{missing ? '—' : dec1(k.avg_latency_ms)}</span> ms
       </Kpi>
       <Kpi
         label="生效封禁"

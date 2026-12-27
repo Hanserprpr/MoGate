@@ -94,6 +94,7 @@ type FleetHeartbeatRequest struct {
 }
 
 type FleetHeartbeatResponse struct {
+	TrafficEnabled    bool                `json:"traffic_enabled,omitempty"`
 	RuntimeQueries    []FleetRuntimeQuery `json:"runtime_queries,omitempty"`
 	DesiredRevision   int64               `json:"desired_revision"`
 	SyncRequired      bool                `json:"sync_required"`

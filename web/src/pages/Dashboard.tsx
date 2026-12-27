@@ -29,42 +29,45 @@ const ONBOARDING_KEY = 'mogate.onboarding_done'
 export default function Dashboard() {
   const [params, setParams] = useSearchParams()
   const nodeId = params.get('node_id') ?? ''
-  const nodes = useFleet().data?.items ?? []
-  return (
-    <div className="space-y-4">
-      {(nodes.length > 0 || nodeId) && (
-        <label className="flex items-center justify-end gap-2 text-[13px] whitespace-nowrap text-ink-2">
-          节点视图
-          <select aria-label="节点视图" className="input min-w-0 w-auto! max-w-56 text-[13px]!" value={nodeId} onChange={(e) => {
-            const next = new URLSearchParams(params)
-            if (e.target.value) next.set('node_id', e.target.value)
-            else next.delete('node_id')
-            setParams(next, { replace: true })
-          }}>
-            <option value="">全网汇总</option>
-            <option value="local">主控本机</option>
-            {nodeId && nodeId !== 'local' && !nodes.some((n) => n.id === nodeId) && <option value={nodeId}>{nodeId}</option>}
-            {nodes.map((n) => <option key={n.id} value={n.id}>{n.name || n.id}</option>)}
-          </select>
-        </label>
-      )}
-      {/* 节点切换时清除上一节点的数据和弹窗，避免查询失败时误显示旧统计。 */}
-      <OverviewView key={nodeId} nodeId={nodeId} />
-    </div>
-  )
-}
-
-function OverviewView({ nodeId }: { nodeId: string }) {
-  const [params, setParams] = useSearchParams()
-  const fleet = useFleet().data
-  const node = fleet?.items?.find((n) => n.id === nodeId)
   const range = (RANGES.find((r) => r.value === params.get('range'))?.value ?? '24h') as Range
   const onRange = (r: Range) => setParams((prev) => {
     const next = new URLSearchParams(prev)
     next.set('range', r)
     return next
   }, { replace: true })
-  const q = useQuery<Overview>(`/dashboard/overview${qs({ range, node_id: nodeId })}`, { interval: 15_000 })
+  const nodes = useFleet().data?.items ?? []
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-end gap-2">
+        {(!!nodes.length || nodeId) && (
+          <label className="flex items-center justify-end gap-2 text-[13px] whitespace-nowrap text-ink-2">
+            节点视图
+            <select aria-label="节点视图" className="input min-w-0 w-auto! max-w-56 text-[13px]!" value={nodeId} onChange={(e) => {
+              const next = new URLSearchParams(params)
+              if (e.target.value) next.set('node_id', e.target.value)
+              else next.delete('node_id')
+              setParams(next, { replace: true })
+            }}>
+              <option value="">全网汇总</option>
+              <option value="local">主控本机</option>
+              {nodeId && nodeId !== 'local' && !nodes.some((n) => n.id === nodeId) && <option value={nodeId}>{nodeId}</option>}
+              {nodes.map((n) => <option key={n.id} value={n.id}>{n.name || n.id}</option>)}
+            </select>
+          </label>
+        )}
+        <Segmented label="时间范围" value={range} options={RANGES.map((r) => ({ value: r.value, label: r.value, title: r.label }))} onChange={onRange} />
+      </div>
+      {/* 节点切换时清除上一节点的数据和弹窗，避免查询失败时误显示旧统计。 */}
+      <OverviewView key={nodeId} nodeId={nodeId} range={range} />
+    </div>
+  )
+}
+
+function OverviewView({ nodeId, range }: { nodeId: string; range: Range }) {
+  const eventsURL = `/events${qs({ range, node_id: nodeId })}`
+  const fleet = useFleet().data
+  const node = fleet?.items?.find((n) => n.id === nodeId)
+  const q = useQuery<Overview>(`/dashboard/overview${qs({ range, node_id: nodeId })}`, { interval: 15_000, resetOnChange: true })
   const engines = useQuery<EngineMap>('/engines', { interval: 60_000 })
   const recent = useQuery<EventPage>(`/events${qs({ page: 1, page_size: 30, node_id: nodeId })}`, { interval: nodeId ? 15_000 : undefined })
   const { data: siteData, reload: reloadSites } = useSites(30_000)
@@ -100,29 +103,30 @@ function OverviewView({ nodeId }: { nodeId: string }) {
         {(d) => (
           <>
             <div role="group" aria-label="防护概览" className="space-y-4">
-              {nodeId !== 'local' && (nodeId || fleet?.items?.length) ? (
+              {nodeId !== 'local' && (nodeId || fleet?.items?.length || (d.traffic_state && d.traffic_state !== 'ready')) ? (
                 <section aria-label="节点状态" className="card flex flex-wrap items-center gap-4 px-5 py-3 text-[13px] text-ink-2">
-                  <h2 className="mr-auto font-medium break-all text-ink">{nodeId ? node?.name || nodeId : `全网汇总 · ${fleet?.summary.online_nodes} 个节点在线`}</h2>
-                  <span>QPS <strong className="num text-ink">{dec1(nodeId ? node?.qps ?? d.kpi.qps : fleet?.summary.total_qps)}</strong></span>
-                  <span>拦截率 <strong className="num text-ink">{dec2(d.kpi.block_rate)}%</strong></span>
+                  <h2 className="mr-auto font-medium break-all text-ink">{nodeId ? node?.name || nodeId : `全网汇总 · ${fleet?.summary.online_nodes ?? '—'} 个节点在线`}</h2>
+                  {d.traffic_state === 'partial' && <span role="status" className="text-warn-text">部分统计 · 仅含已上报的流量</span>}
+                  {d.traffic_state === 'unavailable' && <span role="status" className="text-warn-text">流量暂无数据</span>}
+                  <span>QPS <strong className="num text-ink">{d.traffic_state === 'unavailable' ? '—' : dec1(d.kpi.qps)}</strong></span>
+                  <span>拦截率 <strong className="num text-ink">{d.traffic_state === 'unavailable' ? '—' : dec2(d.kpi.block_rate) + '%'}</strong></span>
                   {!readOnly && !nodeId && <button type="button" className="min-h-9 hover:text-accent-text" onClick={() => setOnboarding(true)}>新手引导</button>}
-                  <Segmented label="时间范围" value={range} options={RANGES.map((r) => ({ value: r.value, label: r.value, title: r.label }))} onChange={onRange} />
                 </section>
               ) : (
-                <StatusBar onGuide={readOnly ? undefined : () => setOnboarding(true)} d={d} sites={scopedSites} range={range} rangeLabel={rangeLabel} onRange={onRange} />
+                <StatusBar onGuide={readOnly ? undefined : () => setOnboarding(true)} d={d} sites={scopedSites} rangeLabel={rangeLabel} localOnly={nodeId === 'local'} />
               )}
               <Kpis d={d} range={range} rangeLabel={rangeLabel} />
             </div>
             <div className="grid gap-4 xl:grid-cols-12">
-              <Traffic d={d} range={range} />
-              {nodeId ? <NodeEvents recent={recent} nodeId={nodeId} onOpen={setOpenId} />
+              <Traffic d={d} range={range} remote={!!nodeId && nodeId !== 'local'} />
+              {nodeId ? <NodeEvents recent={recent} eventsURL={eventsURL} onOpen={setOpenId} />
                 : <Stream initial={recent.data?.items ?? []} loading={recent.loading && !recent.data} onOpen={setOpenId} />}
             </div>
-            <Pipeline d={d} engines={engines.data} sites={scopedSites} rangeLabel={rangeLabel} />
+            <Pipeline eventsURL={eventsURL} d={d} engines={engines.data} sites={scopedSites} rangeLabel={rangeLabel} />
             <div className="grid gap-4 lg:grid-cols-2 min-[87.5rem]:grid-cols-3">
               <Contribution d={d} />
-              <AttackTypes d={d} range={range} />
-              <Threats d={d} range={range} onBanned={q.reload} />
+              <AttackTypes d={d} eventsURL={eventsURL} />
+              <Threats d={d} eventsURL={eventsURL} onBanned={q.reload} />
               <GeoPanel d={d} rangeLabel={rangeLabel} />
             </div>
           </>
@@ -141,10 +145,10 @@ function OverviewView({ nodeId }: { nodeId: string }) {
 }
 
 // 全网实时流会合并未筛选的 SSE 事件，单节点视图只展示服务端按节点筛选的结果。
-function NodeEvents({ recent, nodeId, onOpen }: { recent: ReturnType<typeof useQuery<EventPage>>; nodeId: string; onOpen: (id: string) => void }) {
+function NodeEvents({ recent, eventsURL, onOpen }: { recent: ReturnType<typeof useQuery<EventPage>>; eventsURL: string; onOpen: (id: string) => void }) {
   return (
     <Panel title="近期攻击事件" icon={ScrollText} className="xl:col-span-4" bodyClass="h-[400px] overflow-y-auto"
-      actions={<Link className="text-[13px] text-accent-text" to={`/events${qs({ node_id: nodeId })}`}>查看日志</Link>}>
+      actions={<Link className="text-[13px] text-accent-text" to={eventsURL}>查看日志</Link>}>
       <Async q={recent} skeleton={<div className="p-5"><SkeletonRows rows={7} /></div>}>
         {({ items }) => items?.length ? (
           <ul className="divide-y divide-line">

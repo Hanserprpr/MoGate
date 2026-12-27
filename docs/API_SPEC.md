@@ -27,9 +27,12 @@
 
 ## 2. 实时态势大盘 (`/api/v1/dashboard` & SSE)
 - `GET /api/v1/dashboard/overview?range=24h` (`range`: `1h` | `6h` | `24h` | `7d`)
+  - 可选 `node_id`。省略时统计本机和可用节点，`local` 仅统计主控本机，其他值定位到单一受管节点。流量与拦截量来自请求计数，攻击事件独立统计。平均延迟按请求量加权，QPS 显示所选范围内最近的采样总和。
+  - `traffic_state` 取值为 `ready`、`partial` 或 `unavailable`。分别表示统计范围完整、仅部分来源可用和暂无数据。最后一种状态下数值字段保留兼容占位值，请勿将其显示成实际零流量。节点心跳和完成上报时间均需在 45 秒内，统计策略版本需与主控一致。
   - Res `data`:
     ```json
     {
+      "traffic_state": "ready",
       "kpi": {
         "total_requests": 128450,
         "blocked_requests": 3412,
@@ -96,13 +99,14 @@ Site 对象：
     "cc": true
   },
   "enabled": true,
+  "traffic_state": "ready",
   "requests_24h": 1230,
   "blocked_24h": 45,
   "created_at": "...",
   "updated_at": "..."
 }
 ```
-- `GET /api/v1/sites` -> `data: { "items": Site[] }`
+- `GET /api/v1/sites` -> `data: { "items": Site[] }`。列表中的 `traffic_state` 含义同仪表盘。可选参数 `traffic_node_id` 仅改变全网部署站点的 24 小时统计范围，省略或传 `*` 表示汇总，`local` 表示本机，传节点 ID 表示该节点。响应仍含所有站点。
 - `POST /api/v1/sites` -> 创建站点，返回 `Site`
 - `PUT /api/v1/sites/:id` -> 更新站点，返回 `Site`
 - `PATCH /api/v1/sites/:id/mode` -> Req: `{ "mode": "protect"|"observe"|"bypass", "engines"?: {...} }`
@@ -188,6 +192,22 @@ Site 对象：
 网站通过 `web` 设置全站策略，通过 `routes[].policy` 设置路径级覆盖。PUT 省略 `web` 保留原值，提供对象时整体替换，`clear_web: true` 清空。访客 CA 写入 `web.client_ca_pem`，回源 TLS 写入 `web.origin_tls`。普通站点响应和脱敏备份只返回回源私钥的存在标记 `key_pem_set`。更换证书、信任设置、部署节点或增加 HTTPS 回源地址时，需重新提供 `key_pem`。
 
 同一站点接口支持独立的 `stream` 对象，`protocol` 为 `tcp` 或 `udp`。四层站点以 `bypass` 透传，不接受 HTTP 防护模式切换。完整字段、默认值、继承规则及可提交的请求体见[网关配置与迁移指南](WEB_GATEWAY.md)。
+
+#### 受管节点流量统计（v1.5.3）
+
+主控在心跳响应中声明 `traffic_enabled`。受管节点应用目标策略后，通过现有节点凭据向 `POST /api/v1/fleet/traffic` 上报，主控按凭据确定节点和站点归属。每页至多 512 条、1 MiB。字段 `minute` 为整分钟起始 Unix 秒数，`latency_ns` 为该分钟的请求耗时总和。
+
+```json
+{
+  "revision": 12,
+  "complete": true,
+  "buckets": [
+    {"site_id":"site-a","minute":1798300800,"requests":50,"blocked":2,"latency_ns":120000000}
+  ]
+}
+```
+
+每个节点、站点、分钟只保留一份累计值，重复页面不会重复计数。最后一页标记 `complete: true`，无流量也发送完整空页。首次连接、长时间断线重连及每日校正时补发本地保留的近 7 天数据。平时按心跳增量同步。主控按本机保留期限存储，最多 7 天，移除节点会清除其流量统计。
 
 ### 3.4 运行详情
 

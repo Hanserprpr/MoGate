@@ -298,6 +298,10 @@ func (s *Store) writeBatch(batch []model.AttackEvent, metrics map[minute]counts)
 
 func (s *Store) prune(now time.Time) error {
 	settings, err := s.Settings()
+	if err != nil {
+		return err
+	}
+	_, err = s.db.Exec("DELETE FROM fleet_traffic WHERE minute<?", fleetTrafficCutoff(now, settings.LogRetentionDays))
 	if err != nil || settings.LogRetentionDays <= 0 {
 		return err
 	}

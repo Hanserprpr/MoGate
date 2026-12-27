@@ -226,16 +226,16 @@ func (s *Server) applySites(sites []model.Site, settings model.Settings, save fu
 }
 
 func (s *Server) listSites(r *http.Request) (any, error) {
-	sites, err := s.Store.Sites()
+	sites, err := s.Store.SitesWithTraffic(r.URL.Query().Get("traffic_node_id"))
 	if err != nil {
 		return nil, err
 	}
 	for i := range sites {
-		s.proxy.CertStatus(r.Context(), sites[i]).Apply(&sites[i])
-		sites[i].Upstreams = s.proxy.UpstreamStats(sites[i])
-		sites[i].Routes = s.proxy.RouteStats(sites[i])
-		sites[i].WaitingRoomStats = s.proxy.WaitingRoomStats(sites[i])
-		redactSite(&sites[i])
+		s.proxy.CertStatus(r.Context(), sites[i].Site).Apply(&sites[i].Site)
+		sites[i].Upstreams = s.proxy.UpstreamStats(sites[i].Site)
+		sites[i].Routes = s.proxy.RouteStats(sites[i].Site)
+		sites[i].WaitingRoomStats = s.proxy.WaitingRoomStats(sites[i].Site)
+		redactSite(&sites[i].Site)
 	}
 	return items(sites, nil)
 }
