@@ -157,7 +157,7 @@ func (h *Hub) Current() (model.MetricsTick, float64) {
 func (h *Hub) Health(sqliteMB float64) model.Health {
 	tick, _ := h.Current()
 	total, used := hostMemory()
-	return model.Health{CPUPercent: tick.CPUPercent, MemTotalMB: total, MemUsedMB: used, ProcessRSSMB: tick.MemoryRSSMB, Goroutines: runtime.NumGoroutine(), UptimeSeconds: int64(time.Since(h.started).Seconds()), SQLiteSizeMB: sqliteMB, Version: "1.0.2"}
+	return model.Health{CPUPercent: tick.CPUPercent, MemTotalMB: total, MemUsedMB: used, ProcessRSSMB: tick.MemoryRSSMB, Goroutines: runtime.NumGoroutine(), UptimeSeconds: int64(time.Since(h.started).Seconds()), SQLiteSizeMB: sqliteMB, Version: "1.0.3"}
 }
 
 func (h *Hub) Publish(e model.AttackEvent) { h.broadcast("attack_event", e.Summary()) }

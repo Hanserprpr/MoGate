@@ -45,7 +45,7 @@ nginx_with_certs() (
 )
 
 import_nginx() {
-    local dry=false yes=false runner=configure
+    local dry=false yes=false preview
     local args=(-import-nginx)
     while (( $# )); do
         case "$1" in
@@ -55,20 +55,25 @@ import_nginx() {
                 shift ;;
             --path=?*|--mode=?*) args+=("-nginx-${1#--}") ;;
             --enable) args+=(-nginx-enable) ;;
-            --certs) runner=nginx_with_certs; args+=(-nginx-certs) ;;
+            --certs) args+=(-nginx-certs) ;;
             --dry-run) dry=true ;;
             --yes) yes=true ;;
             *) usage >&2; return 2 ;;
         esac
         shift
     done
-    "$runner" "${args[@]}" -nginx-dry-run || return $?
+    preview=$(nginx_with_certs "${args[@]}" -nginx-dry-run) || return $?
+    printf '%s\n' "$preview"
     if $dry; then return 0; fi
+    if ! grep -Fq '[可导入]' <<< "$preview"; then
+        echo "没有可自动导入的新站点，无需执行写入。"
+        return 0
+    fi
     if ! $yes && ! confirm "确认导入以上可迁移站点吗？[y/N，默认 N 直接回车取消]"; then
         echo "已取消导入。"
         return 0
     fi
-    "$runner" "${args[@]}" || return $?
+    nginx_with_certs "${args[@]}" || return $?
     service_action reload-or-restart
 }
 

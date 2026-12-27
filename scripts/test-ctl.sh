@@ -178,26 +178,35 @@ INSTALLER
     data=$proc
     waf=mock_mogate
     path="$proc/nginx conf/*.conf"
-    as_service() { printf 'service %s\n' "$*" >> "$proc/import"; }
     mock_mogate() {
         printf 'root %s\n' "$*" >> "$proc/import"
-        [[ $* == *-nginx-dry-run* ]] || return "${save_result:-0}"
+        if [[ $* == *-nginx-dry-run* ]]; then
+            printf '%s\n' "${preview_line:-[可导入] example.test 端口 80}"
+            return 0
+        fi
+        return "${save_result:-0}"
     }
     chown() { printf 'chown %s\n' "$*" >> "$proc/import"; }
     service_action() { echo "$*" >> "$proc/import"; }
-    import_nginx --dry-run --path "$path" </dev/null
-    printf 'service %s\n' "$waf -data-dir $data -import-nginx -nginx-path=$path -nginx-dry-run" | cmp - "$proc/import"
+    chown_line="chown -h mogate:mogate $data/mogate.db $data/mogate.db-wal $data/mogate.db-shm $data/mogate.db-journal"
+    import_nginx --dry-run --path "$path" </dev/null >/dev/null
+    printf 'root -data-dir %s -import-nginx -nginx-path=%s -nginx-dry-run\n%s\n' "$data" "$path" "$chown_line" | cmp - "$proc/import"
     : > "$proc/import"
-    import_nginx <<<n
-    printf 'service %s\n' "$waf -data-dir $data -import-nginx -nginx-dry-run" | cmp - "$proc/import"
+    preview_line="[跳过-不支持] 端口 80"
+    import_nginx </dev/null >/dev/null
+    printf 'root -data-dir %s -import-nginx -nginx-dry-run\n%s\n' "$data" "$chown_line" | cmp - "$proc/import"
+    preview_line="[可导入] example.test 端口 80"
     : > "$proc/import"
-    import_nginx --yes --mode protect --enable </dev/null
-    args="$waf -data-dir $data -import-nginx -nginx-mode=protect -nginx-enable"
-    printf 'service %s -nginx-dry-run\nservice %s\nreload-or-restart\n' "$args" "$args" | cmp - "$proc/import"
+    import_nginx <<<n >/dev/null
+    printf 'root -data-dir %s -import-nginx -nginx-dry-run\n%s\n' "$data" "$chown_line" | cmp - "$proc/import"
+    : > "$proc/import"
+    import_nginx --yes --mode protect --enable </dev/null >/dev/null
+    args="-data-dir $data -import-nginx -nginx-mode=protect -nginx-enable"
+    printf 'root %s -nginx-dry-run\n%s\nroot %s\n%s\nreload-or-restart\n' "$args" "$chown_line" "$args" "$chown_line" | cmp - "$proc/import"
     : > "$proc/import"
     save_result=17
     result=0
-    import_nginx --certs <<<y || result=$?
+    import_nginx --certs <<<y >/dev/null || result=$?
     [[ $result == 17 && $(grep -c '^chown ' "$proc/import") == 2 ]]
     grep -Fxq "root -data-dir $data -import-nginx -nginx-certs" "$proc/import"
     if grep -q reload "$proc/import"; then exit 1; fi
