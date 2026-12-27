@@ -358,7 +358,7 @@ configure_admin() {
     if ! is_loopback_addr "$admin"; then
         tls_flag=" -admin-tls-self-signed"
         echo "远程监听地址 $admin 已自动启用自签 HTTPS；如需自有证书请配置 /etc/mogate/environment。"
-    elif $admin_tls || { $interactive && ask "是否为管理控制台开启自签 HTTPS？[y/N]"; }; then
+    elif $admin_tls || { $interactive && ask "是否为管理控制台开启自签 HTTPS？[y/N，默认 N 直接回车跳过]"; }; then
         tls_flag=" -admin-tls-self-signed"
     fi
 }
@@ -532,10 +532,10 @@ OPENRC
     done
     (( i < 30 )) || fail "主服务未能启动，请运行 mogate-ctl logs 查看原因。若未收到初始密码，请执行 sudo mogate-ctl reset-password。"
     if $interactive; then
-        if ask "是否现在一键开启 CrowdSec 威胁情报联动？[y/N]"; then
+        if ask "是否现在一键开启 CrowdSec 威胁情报联动？[y/N，默认 N 直接回车跳过]"; then
             "$ctl" crowdsec enable <&3 || echo "CrowdSec 未完成配置，请稍后重试。"
         fi
-        if ask "是否现在一键开启 open-appsec ML 引擎（需约 1GB 空闲内存）？[y/N]"; then
+        if ask "是否现在一键开启 open-appsec ML 引擎（需约 1GB 空闲内存）？[y/N，默认 N 直接回车跳过]"; then
             "$ctl" openappsec enable <&3 || echo "open-appsec 未完成配置，请稍后重试。"
         fi
     fi

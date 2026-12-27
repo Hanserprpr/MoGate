@@ -64,7 +64,7 @@ import_nginx() {
     done
     "$runner" "${args[@]}" -nginx-dry-run || return $?
     if $dry; then return 0; fi
-    if ! $yes && ! confirm "确认导入以上可迁移站点吗？[y/N]"; then
+    if ! $yes && ! confirm "确认导入以上可迁移站点吗？[y/N，默认 N 直接回车取消]"; then
         echo "已取消导入。"
         return 0
     fi
@@ -233,7 +233,7 @@ upgrade() (
     url=${MOGATE_INSTALL_URL:-https://raw.githubusercontent.com/$repo/main/deploy/install.sh}
     [[ $url == https://* || $url =~ ^http://(127\.0\.0\.1|localhost)(:[0-9]+)?/ ]] ||
         fail "安装脚本必须使用 HTTPS。"
-    if ! $yes && ! confirm "确认从 $url 执行更新（$version）并重启墨关？[y/N]"; then
+    if ! $yes && ! confirm "确认从 $url 执行更新（$version）并重启墨关？[y/N，默认 N 直接回车取消]"; then
         echo "已取消更新。"
         return 0
     fi
@@ -309,7 +309,7 @@ openappsec_enable() {
     esac
     free=$(awk '/^MemAvailable:/ {print int($2/1024)}' /proc/meminfo)
     if (( free < 1200 )); then
-        confirm "仅剩 ${free:-0} MiB 可用内存，低于建议的 1200 MiB，仍要启用吗？[y/N]" || return 1
+        confirm "仅剩 ${free:-0} MiB 可用内存，低于建议的 1200 MiB，仍要启用吗？[y/N，默认 N 直接回车取消]" || return 1
     fi
     echo "可在 https://my.openappsec.io 获取官方 Agent Token。"
     echo "粘贴官方 Token 可连接管理平台；直接回车跳过将使用内置开源基础模型。高级模型是否生效以 Agent 状态为准。"
@@ -448,7 +448,7 @@ fleet_cmd() {
 }
 disable_2fa() {
     [[ $# -le 1 && ${1-admin} == admin ]] || fail "当前仅支持为 admin 关闭 2FA，未执行任何更改。"
-    if ! confirm "确认应急关闭 admin 的 2FA 双因素认证并清除原有密钥？[y/N]"; then
+    if ! confirm "确认应急关闭 admin 的 2FA 双因素认证并清除原有密钥？[y/N，默认 N 直接回车取消]"; then
         echo "已取消，2FA 设置未更改。"
         return 0
     fi
@@ -465,7 +465,7 @@ reset_password() {
 }
 uninstall() {
     local engine
-    confirm "确认停止服务并卸载 墨关 MoGate？[y/N]" || return 0
+    confirm "确认停止服务并卸载 墨关 MoGate？[y/N，默认 N 直接回车取消]" || return 0
     for engine in crowdsec openappsec; do
         if [[ -f $deploy/.$engine.managed ]]; then
             check_docker
@@ -481,7 +481,7 @@ uninstall() {
         rc-update del "$unit" default
         rm -f /etc/init.d/mogate
     fi
-    if confirm "同时永久删除 $data 下的数据库、证书和日志？[y/N]"; then
+    if confirm "同时永久删除 $data 下的数据库、证书和日志？[y/N，默认 N 直接回车保留]"; then
         rm -rf -- "$data"
     else
         echo "已保留 $data。"
