@@ -1,3 +1,5 @@
+import { validIpCidr } from './form'
+
 export interface HeaderRule {
   name: string
   op?: 'set' | 'add' | 'remove'
@@ -6,11 +8,13 @@ export interface HeaderRule {
 
 export interface Condition {
   source: string
-  op: 'eq' | 'ne' | 'prefix' | 'regex' | 'iregex'
+  op: 'eq' | 'ne' | 'prefix' | 'regex' | 'iregex' | 'nregex' | 'niregex'
   value: string
 }
 
 export interface Rewrite {
+  set?: { name: string; value: string }[]
+  nginx_return?: boolean
   pattern: string
   replacement: string
   code?: number
@@ -50,10 +54,13 @@ export interface ProxyOptions {
 }
 
 export interface HTTPPolicy {
+  access_log_off?: boolean
+  intercept_errors?: 'on' | 'off'
+  replace_error_pages?: boolean
   request_headers?: HeaderRule[]
   response_headers?: HeaderRule[]
   rewrites?: Rewrite[]
-  error_pages?: { code: number; html?: string; root?: string; file?: string }[]
+  error_pages?: { code: number; named?: string; status?: number; html?: string; root?: string; file?: string }[]
   cors?: { origins: string[]; methods?: string[]; headers?: string[]; expose?: string[]; credentials?: boolean; max_age?: number }
   auth?: { url: string; timeout_sec?: number; copy_headers?: string[] }
   proxy?: ProxyOptions
@@ -62,13 +69,14 @@ export interface HTTPPolicy {
 }
 
 export interface WebConfig extends HTTPPolicy {
+  real_ip?: { header: string; trusted_proxies: string[] | null; recursive?: boolean }
   http2?: boolean
   redirect_port?: number
   redirect_code?: number
   maps?: VariableMap[]
   client_ca_pem?: string
   origin_tls?: { ca_pem?: string; server_name?: string; cert_pem?: string; key_pem?: string; key_pem_set?: boolean }
-  access_log?: { format?: string; rotate_mb?: number; keep_days?: number; keep_files?: number; stdout?: boolean }
+  access_log?: { limit_client_fields?: boolean; format?: string; rotate_mb?: number; keep_days?: number; keep_files?: number; stdout?: boolean }
   modules?: string[]
 }
 
@@ -132,6 +140,9 @@ export function policyInput(p?: HTTPPolicy): HTTPPolicy | undefined {
   if (!p) return
   const { request_headers, response_headers, rewrites, error_pages, proxy, cache, cors, auth, compression } = p
   const cleaned: HTTPPolicy = {
+    access_log_off: p.access_log_off || undefined,
+    intercept_errors: p.intercept_errors,
+    replace_error_pages: p.replace_error_pages || undefined,
     request_headers: request_headers?.length ? request_headers : undefined,
     response_headers: response_headers?.length ? response_headers : undefined,
     rewrites: rewrites?.length ? rewrites : undefined,
@@ -155,6 +166,7 @@ export function webInput(w?: WebConfig): WebConfig | undefined {
     client_ca_pem: w.client_ca_pem?.trim() || undefined,
     origin_tls: tls && (tls.ca_pem || tls.server_name || tls.cert_pem || tls.key_pem) ? { ...tls, key_pem_set: undefined } : undefined,
     access_log: w.access_log,
+    real_ip: w.real_ip,
   }
   return Object.values(cleaned).some(Boolean) ? cleaned : undefined
 }
@@ -162,14 +174,16 @@ export function webInput(w?: WebConfig): WebConfig | undefined {
 export function policyError(p?: HTTPPolicy): string | false {
   if (!p) return false
   if ([...p.request_headers ?? [], ...p.response_headers ?? []].some((h) => !h.name.trim())) return '请填写请求头和响应头名称'
-  if (p.rewrites?.some((r) => !r.pattern || !r.replacement || r.when?.some((c) => !c.source))) return '请补全重写表达式、目标和匹配条件'
-  if (p.error_pages?.some((e) => !Number.isInteger(e.code) || e.code < 400 || e.code > 599 || !(e.html || (e.root && e.file)))) return '请填写 400 至 599 的错误码及对应的页面内容或文件'
+  if (p.rewrites?.some((r) => (!r.pattern && !r.set?.length && !r.nginx_return) || (!r.replacement && !r.set?.length) || r.set?.some((a) => !a.name) || r.when?.some((c) => !c.source))) return '请补全重写表达式、目标和匹配条件'
+  if (p.error_pages?.some((e) => !Number.isInteger(e.code) || e.code < 400 || e.code > 599 || !(e.named || e.html || (e.root && e.file)))) return '请填写 400 至 599 的错误码及对应的页面内容或文件'
   if (p.cors && (!p.cors.origins?.length || p.cors.credentials && p.cors.origins.includes('*'))) return '请填写允许来源，携带凭据时需逐项列出具体来源'
   if (p.auth && !/^https?:\/\//.test(p.auth.url)) return '请填写外部认证服务的 HTTP(S) 地址'
   return false
 }
 
 export function webError(w?: WebConfig): string | false {
+  if (w?.real_ip && !w.real_ip.header.trim()) return '请填写真实 IP 请求头名称'
+  if (w?.real_ip?.trusted_proxies?.some((ip) => !validIpCidr(ip, true))) return '可信代理请使用 CIDR 格式，例如 192.0.2.10/32'
   if (w?.maps?.some((m) => !m.name || !m.source)) return '请补全变量名和来源'
   return policyError(w)
 }

@@ -130,7 +130,7 @@ func TestCanonicalHTTPSRedirect(t *testing.T) {
 		t.Fatal(c)
 	}
 	c = parseSite(t, `server {listen 127.0.0.1:8010; server_name x.test;proxy_pass http://app;}`)
-	if c.Supported || c.Recommended {
+	if !c.Supported || !c.Recommended || len(c.Site.ListenAddresses) != 1 || c.Site.ListenAddresses[0] != "127.0.0.1" {
 		t.Fatal("would have widened a private listener")
 	}
 }

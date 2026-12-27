@@ -51,6 +51,11 @@ func TestNginxParity(t *testing.T) {
 		{"GET", "/submit/orders?q=a%2Bb", "", 200},
 		{"GET", "/files/doc.txt", "", 200},
 		{"GET", "/private", "", 403},
+		{"GET", "/offline", "", 503},
+		{"HEAD", "/offline", "", 503},
+		{"GET", "/transfer/page?id=42&unused=1", "", 301},
+		{"GET", "/transfer/a%20b?unused=1", "", 301},
+		{"GET", "/transfer/keep/index", "", 200},
 		{"GET", "/OLD/post", "", 308},
 		{"HEAD", "/OLD/post", "", 308},
 		{"GET", "/moved/file%20name?lang=zh%2BCN", "", 307},
@@ -77,6 +82,13 @@ func TestNginxParity(t *testing.T) {
 				t.Fatal(resp.StatusCode, string(ref), err)
 			}
 			h, body := fetchPath(t, s, tc.method, tc.path, resp.StatusCode, "X-Tenant", tc.tenant, "X-Origin-Verify", "test-marker")
+			if tc.path == "/offline" {
+				for _, key := range []string{"Content-Type", "Retry-After", "Cache-Control"} {
+					if h.Get(key) != resp.Header.Get(key) {
+						t.Errorf("%s got %q, nginx %q", key, h.Get(key), resp.Header.Get(key))
+					}
+				}
+			}
 			// Redirects have product-specific fallback HTML. Compare their
 			// actual contract (status and Location), and all content bodies.
 			redirect := resp.StatusCode >= 300 && resp.StatusCode < 400

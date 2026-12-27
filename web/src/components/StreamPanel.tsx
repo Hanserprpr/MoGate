@@ -6,11 +6,14 @@ import { deploymentNode } from '../lib/site'
 import type { Site } from '../lib/types'
 import type { StreamConfig } from '../lib/web'
 import { DeploymentField } from './DeploymentField'
+import { ImportReview } from './ImportReview'
 import { FormDialog } from './FormDialog'
 import { Amount, Rules, Tokens } from './WebControls'
 import { Badge, Empty, Field, FieldGroup, IconButton, NumberInput, Switch } from './ui'
 
 interface StreamDraft {
+  import_review?: string[]
+  listen_addresses?: string[]
   name: string
   enabled: boolean
   node_id: string
@@ -27,6 +30,7 @@ function validate(f: StreamDraft) {
   const s = f.stream
   return collect({
     name: !f.name.trim() && '请填写转发名称',
+    addresses: ((f.listen_addresses?.length ?? 0) > 1 || f.listen_addresses?.some((a) => a.includes('/') || !validIpCidr(a))) && '请填写一个不带端口和网段前缀的 IP 地址',
     port: !inRange(f.listen_port, 1, 65535) && '请填写 1 到 65535 的端口号',
     target: (!!s.target || !s.sni?.length) && !validTarget(s.target ?? '') && '请填写目标主机和端口',
     sources: s.allowed_cidrs?.some((v) => !validIpCidr(v)) && '含有无效的 IP 或 CIDR 网络地址',
@@ -38,6 +42,7 @@ export function StreamForm({ site, onClose, onSaved }: { site: Site | 'new'; onC
   const old = site === 'new' ? undefined : site
   const initial: StreamDraft = {
     name: old?.name ?? '', enabled: old?.enabled ?? false, node_id: old ? deploymentNode(old) : '',
+    import_review: old?.import_review, listen_addresses: old?.listen_addresses,
     listen_port: old?.listen_port ?? NaN, stream: old?.stream ?? { protocol: 'tcp' },
   }
   return (
@@ -53,7 +58,10 @@ export function StreamForm({ site, onClose, onSaved }: { site: Site | 'new'; onC
         return (
           <div className="space-y-5">
             <p className="rounded-control bg-warn-soft p-3 text-[13px] leading-5 text-warn-text">原样转发网络流量，不解密 TLS，也不执行 HTTP 防护。启用前请确认目标服务和允许接入的来源范围。</p>
+            <ImportReview notes={old?.import_review} reviewed={!f.import_review?.length}
+              onChange={(ok) => set({ import_review: ok ? [] : old?.import_review, enabled: ok && f.enabled })} />
             <FieldGroup title="监听与目标">
+              <Tokens label="监听 IP 地址" error={err.addresses} hint="限一个 IPv4 或 IPv6 地址，留空监听所有网卡。" value={f.listen_addresses} onChange={(listen_addresses) => set({ listen_addresses })} />
               <Field label="转发名称" required error={err.name}><input className="input" maxLength={80} value={f.name} onChange={(e) => set({ name: e.target.value })} /></Field>
               <DeploymentField value={f.node_id} onChange={(node_id) => set({ node_id })} />
               <div className="grid grid-cols-2 gap-3">
@@ -93,7 +101,7 @@ export function StreamForm({ site, onClose, onSaved }: { site: Site | 'new'; onC
                 <Amount label="单会话各方向限速（KiB/s）" max={2 ** 24} value={s.limit_rate_kb} onChange={(limit_rate_kb) => patch({ limit_rate_kb })} placeholder="不限速" />
               </div>
             </FieldGroup>
-            <Switch showLabel label="启用四层转发" checked={f.enabled} onChange={(enabled) => set({ enabled })} />
+            <Switch showLabel label="启用四层转发" disabled={!!f.import_review?.length} checked={f.enabled} onChange={(enabled) => set({ enabled })} />
             {old?.enabled && <p className="text-xs text-warn-text">修改转发规则或停用时，已有连接会断开。</p>}
           </div>
         )
@@ -122,6 +130,7 @@ export function StreamPanel({ sites, nodeLabel, edit, remove, runtime }: {
             <header className="flex flex-wrap items-center gap-2">
               <Network size={17} aria-hidden className="text-ink-2" />
               <h2 className="min-w-16 flex-1 truncate text-[15px] font-semibold">{site.name}</h2>
+              {!!site.import_review?.length && <Badge tone="warn">待核对草稿</Badge>}
               <Badge tone={site.enabled ? 'accent' : 'neutral'}>{site.enabled ? '已启用' : '未启用'}</Badge>
               <IconButton label={'运行详情 ' + site.name} icon={Activity} onClick={() => runtime(site)} />
               {admin && <>
@@ -130,6 +139,7 @@ export function StreamPanel({ sites, nodeLabel, edit, remove, runtime }: {
               </>}
             </header>
             <div className="space-y-2 border-y border-line py-3 text-[13px] [overflow-wrap:anywhere]">
+              {!!site.listen_addresses?.length && <p>监听地址 {site.listen_addresses.join('、')}</p>}
               <div><Badge mono>{s.protocol.toUpperCase()} :{site.listen_port}</Badge> → <code>{s.target || '仅允许匹配的 SNI'}</code></div>
               {!!s.sni?.length && <details><summary className="cursor-pointer">{s.sni.length} 条 SNI 规则</summary>
                 {s.sni.map((rule) => <div key={rule.name} className="mt-2 num">{rule.name} → {rule.target}</div>)}

@@ -8,7 +8,7 @@ import (
 )
 
 // Version is reported by both the management console and fleet agents.
-const Version = "1.3.1"
+const Version = "1.4.0"
 
 func NewID(prefix string) string { return prefix + "-" + uuid.NewString() }
 
@@ -105,6 +105,7 @@ func DefaultDynamicEncrypt() DynamicEncryptConfig {
 }
 
 type Site struct {
+	ImportReview     []string              `json:"import_review,omitempty"`
 	Web              *WebConfig            `json:"web,omitempty"`
 	Stream           *StreamConfig         `json:"stream,omitempty"`
 	Routes           []PathRoute           `json:"routes,omitempty"`
@@ -138,6 +139,7 @@ type Site struct {
 	Name             string                `json:"name"`
 	Domains          []string              `json:"domains"`
 	ListenPort       int                   `json:"listen_port"`
+	ListenAddresses  []string              `json:"listen_addresses,omitempty"`
 	Upstream         string                `json:"upstream"`
 	TLSEnabled       bool                  `json:"tls_enabled"`
 	CertPEM          string                `json:"cert_pem"`

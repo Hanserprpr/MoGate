@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
@@ -28,20 +29,24 @@ func (r *route) compilePaths() error {
 	if err := model.ValidateRoutes(s.Routes); err != nil {
 		return err
 	}
+	if err := model.ValidateErrorTargets(s.Web, s.Routes); err != nil {
+		return err
+	}
 	var web model.WebConfig
 	if s.Web != nil {
 		web = *s.Web
 		r.advanced = true
 	}
-	maps, names, err := compileMaps(web.Maps)
+	compiledMaps, mapNames, err := compileMaps(web.Maps)
 	if err != nil {
 		return err
 	}
-	r.maps = maps
+	r.maps = compiledMaps
 	if r.modules, err = compileModules(web.Modules); err != nil {
 		return err
 	}
-	if r.policy, err = compilePolicy(web.HTTPPolicy, names); err != nil {
+	names := maps.Clone(mapNames)
+	if r.policy, err = compilePolicy(web.HTTPPolicy, names, mapNames); err != nil {
 		return err
 	}
 	// A redirect-only host returns 404 for unmatched requests.
@@ -56,7 +61,7 @@ func (r *route) compilePaths() error {
 		}
 		t := &pathTarget{PathRoute: rule, policy: r.policy, index: i + 1}
 		if rule.Policy != nil {
-			t.policy, err = compilePolicy(inheritPolicy(web.HTTPPolicy, rule.Policy), names)
+			t.policy, err = compilePolicy(inheritPolicy(web.HTTPPolicy, rule.Policy), maps.Clone(names), mapNames)
 			if err != nil {
 				return fmt.Errorf("路径 %q: %w", rule.Path, err)
 			}
@@ -76,6 +81,9 @@ func (r *route) compilePaths() error {
 		}
 		switch {
 		case rule.Status != 0:
+			if rule.StatusContentType != "" {
+				r.advanced = true
+			}
 		case rule.Redirect != nil:
 			if err := checkLocation(rule.Redirect.Location, names, groups, true); err != nil {
 				return err
@@ -218,16 +226,27 @@ func (s *requestState) setRedirect(dest string, code int) error {
 
 func (s *requestState) rewrite(rules []rewriteRule) (bool, error) {
 	for _, rule := range rules {
+		if len(rule.Set) > 0 || rule.NginxReturn {
+			ok, err := s.runAssignments(rule)
+			if err != nil || s.code != 0 {
+				return false, err
+			}
+			if !ok || rule.re == nil {
+				continue
+			}
+		}
 		m := rule.re.FindStringSubmatch(s.effective.Path)
 		if m == nil {
 			continue
 		}
-		ok, err := matchesAll(rule.conditions, &s.vars)
-		if err != nil {
-			return false, err
-		}
-		if !ok {
-			continue
+		if len(rule.Set) == 0 {
+			ok, err := matchesAll(rule.conditions, &s.vars)
+			if err != nil {
+				return false, err
+			}
+			if !ok {
+				continue
+			}
 		}
 		previous := s.vars.captures
 		s.vars.captures = m
@@ -347,6 +366,9 @@ func (r *route) forward(w http.ResponseWriter, req *http.Request, s *requestStat
 	if s.code != 0 {
 		if s.redirect != "" {
 			http.Redirect(w, req, s.redirect, s.code)
+		} else if t := s.location; t != nil && t.Status == s.code && t.StatusContentType != "" {
+			s.fixedResponse = t
+			w.WriteHeader(s.code)
 		} else {
 			http.Error(w, http.StatusText(s.code), s.code)
 		}

@@ -483,8 +483,10 @@ func (s *Server) changeSite(r *http.Request) (any, error) {
 	}
 	next := append([]model.Site(nil), sites...)
 	edited := old
+	edited.ImportReview = slices.Clone(old.ImportReview)
 	edited.Maintenance.AllowIPs = slices.Clone(old.Maintenance.AllowIPs)
 	edited.Domains = append([]string(nil), old.Domains...)
+	edited.ListenAddresses = slices.Clone(old.ListenAddresses)
 	edited.DynamicEncrypt.ExcludePaths = append([]string{}, old.DynamicEncrypt.ExcludePaths...)
 	var persist func() error
 	if r.Method == "DELETE" {
@@ -592,7 +594,13 @@ func (s *Server) changeSite(r *http.Request) (any, error) {
 					return nil, err
 				}
 			}
-			if input.AutoTLS != nil && *input.AutoTLS && !settings.AutoTLSOpen {
+			if len(old.ImportReview) > 0 && currentUser(r).Role != "admin" && !slices.Equal(old.ImportReview, edited.ImportReview) {
+				return nil, advancedForbidden
+			}
+			if edited.Enabled && len(edited.ImportReview) > 0 {
+				return nil, bad("请先编辑站点并确认已核对导入配置")
+			}
+			if (input.AutoTLS != nil && *input.AutoTLS || !old.Enabled && edited.Enabled && edited.AutoTLS) && !settings.AutoTLSOpen {
 				return nil, bad("管理员尚未开放自动证书申请，请先在系统设置中开启")
 			}
 		}

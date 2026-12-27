@@ -158,7 +158,12 @@ func (s *Server) applyNginxImport(r *http.Request) (any, error) {
 		return nil, err
 	}
 	ids := map[string]bool{}
+	var bindings, drafts model.ListenerSet
 	for _, site := range policy.Sites {
+		bindings.Add(site)
+		if len(site.ImportReview) > 0 {
+			drafts.Add(site)
+		}
 		ids[site.ID] = true
 	}
 	now := time.Now().UTC()
@@ -184,7 +189,10 @@ func (s *Server) applyNginxImport(r *http.Request) (any, error) {
 		if strings.TrimSpace(site.Name) == "" {
 			return nil, bad("name required")
 		}
-		if site.AutoTLS && !settings.AutoTLSOpen {
+		if len(site.ImportReview) > 0 && site.Enabled {
+			return nil, bad("待核对站点只能作为禁用草稿导入")
+		}
+		if site.AutoTLS && !settings.AutoTLSOpen && site.Enabled {
 			return nil, bad("管理员尚未开放自动证书申请，请先在系统设置中开启")
 		}
 		site.CreatedAt, site.UpdatedAt = now, now
@@ -206,6 +214,17 @@ func (s *Server) applyNginxImport(r *http.Request) (any, error) {
 		if err := proxy.ValidateSite(*site); err != nil {
 			return nil, bad(fmt.Sprintf("站点 %d: %v", i+1, err))
 		}
+		// Review drafts reserve their intended bindings for imports. Keep
+		// the existing ability to stage a disabled replacement separately.
+		check := &drafts
+		if len(site.ImportReview) > 0 {
+			check = &bindings
+			drafts.Add(*site)
+		}
+		if conflict := check.Conflict(*site); conflict != "" {
+			return nil, bad(fmt.Sprintf("站点 %d: %s", i+1, conflict))
+		}
+		bindings.Add(*site)
 		s.proxy.CertStatus(r.Context(), *site).Apply(site)
 		domains = append(domains, site.Domains...)
 	}

@@ -149,7 +149,16 @@ Site 对象：
 
 计划及候选项的 `report[]` 提供 `file`、`line`、`scope`、`directive`、`status`、`detail`。状态为 `converted`、`changed`、`skipped` 或 `unsupported`。未转换的指令需要人工核对。建议仅预选 `supported && recommended && !conflicts?.length` 的项目。普通 `proxy_pass` 不含 URI 时保留原路径，含 URI 时替换匹配部分。导入不会复制静态文件或执行 Nginx 配置。
 
+`supported: true` 且 `recommended: false` 的待核对候选项携带 `site.import_review` 字符串数组和 `enabled: false`。原样提交会保存为禁用草稿。管理员逐项核对后，可用 `PUT /api/v1/sites/{id}` 提交 `{"import_review":[]}` 解除限制。批量导入草稿时，会在写入前重新检查与已有站点及同批配置的监听冲突。关闭自动证书申请时，可以先保存禁用的 HTTPS 站点，再上传证书或开放申请后启用。
+
 ### 3.3 网关策略与四层转发
+
+- `listen_addresses` 为纯 IP 字符串数组。HTTP 站点最多 32 个地址，四层转发限 1 个。省略或空数组沿用默认监听范围。显式 IPv6 地址不加方括号。
+- `web.real_ip` 示例为 `{"header":"X-Forwarded-For","trusted_proxies":["192.0.2.10/32"],"recursive":true}`。覆盖范围仅限当前站点。可信网段为空时使用连接来源地址。
+- `rewrites[].set` 为按顺序执行的 `{"name":"dest","value":"/new"}` 数组。仅赋值时留空 `pattern` 和 `replacement`。条件跳转可用 `nginx_return: true`、`code`、`replacement` 和 `drop_query: true`，保留目标模板的查询参数。比较操作新增 `nregex` 和 `niregex`。
+- `routes[].policy.access_log_off: true` 关闭选中路径的访问日志。`web.access_log.limit_client_fields: true` 使结构化日志省略自定义模板未引用的访客 IP、查询参数和用户代理。
+
+站点 `web` 和路径 `policy` 的 `error_pages` 可使用 `{"code":502,"named":"@unavailable","status":503}`。目标必须是返回固定 400–599 响应的命名路径。路径的 `status_body` 和 `status_content_type` 指定固定正文和媒体类型。设置 `intercept_errors: "off"` 可透传上游业务错误，设置 `replace_error_pages: true` 可在当前路径整体替换上层错误规则。详见[错误响应示例](WEB_GATEWAY.md#错误页压缩和缓存)。
 
 网站通过 `web` 设置全站策略，通过 `routes[].policy` 设置路径级覆盖。PUT 省略 `web` 保留原值，提供对象时整体替换，`clear_web: true` 清空。访客 CA 写入 `web.client_ca_pem`，回源 TLS 写入 `web.origin_tls`。普通站点响应和脱敏备份只返回回源私钥的存在标记 `key_pem_set`。更换证书、信任设置、部署节点或增加 HTTPS 回源地址时，需重新提供 `key_pem`。
 

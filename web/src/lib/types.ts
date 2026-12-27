@@ -193,6 +193,8 @@ export interface PathRoute {
   try_files?: string[]
   app?: AppGateway
   status?: number
+  status_body?: string
+  status_content_type?: string
   redirect?: { code: number; location: string }
   policy?: HTTPPolicy
   path: string
@@ -334,6 +336,8 @@ export interface NginxImportPlan {
 }
 
 export interface Site {
+  listen_addresses?: string[]
+  import_review?: string[]
   web?: WebConfig
   stream?: StreamConfig
   id: string
@@ -383,7 +387,7 @@ export interface Site {
 
 export type SiteInput = GatewayConfig & Pick<
   Site,
-  'name' | 'node_id' | 'domains' | 'listen_port' | 'upstream' | 'tls_enabled' | 'cert_pem' | 'key_pem' | 'mode' | 'engines' | 'enabled' | 'auto_tls'
+  'name' | 'node_id' | 'domains' | 'listen_addresses' | 'import_review' | 'listen_port' | 'upstream' | 'tls_enabled' | 'cert_pem' | 'key_pem' | 'mode' | 'engines' | 'enabled' | 'auto_tls'
 > & {
   web?: WebConfig
   clear_web?: boolean

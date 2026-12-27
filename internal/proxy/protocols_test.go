@@ -254,7 +254,7 @@ func TestWebSocketHandshake(t *testing.T) {
 		r.Header.Set("Upgrade", "websocket")
 		r.Header.Set("X-Client", c.header)
 		rec := httptest.NewRecorder()
-		m.serve(site.ListenPort, rec, r)
+		m.serve(endpoint{port: site.ListenPort}, rec, r)
 		if rec.Code != 403 {
 			t.Fatal(rec.Code)
 		}

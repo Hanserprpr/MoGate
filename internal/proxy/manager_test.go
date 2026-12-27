@@ -329,7 +329,7 @@ func TestLoopbackListener(t *testing.T) {
 	defer m.Shutdown(context.Background())
 	s := siteFor(t, "http://127.0.0.1:1")
 	load(t, m, s)
-	if got := m.listeners[s.ListenPort].Addr().(*net.TCPAddr).IP.String(); got != "127.0.0.1" {
+	if got := m.listeners[endpoint{port: s.ListenPort}].Addr().(*net.TCPAddr).IP.String(); got != "127.0.0.1" {
 		t.Fatalf("bound %s", got)
 	}
 }

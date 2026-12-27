@@ -147,7 +147,7 @@ func (p *upstreamPool) update(i int, latency float64, failure string) {
 // Reuse a pool on unrelated configuration changes. This preserves live
 // failover state, probe cadence, and the round-robin position.
 func (t routingTable) priorRoute(s model.Site) *route {
-	v := t[s.ListenPort]
+	v := t[endpoint{s.BindAddresses()[0], s.ListenPort}]
 	if v == nil || len(s.Domains) == 0 {
 		return nil
 	}

@@ -244,7 +244,7 @@ func TestWebRetriesStandbyAndSticky(t *testing.T) {
 	}
 	site.LBStrategy = "least_conn"
 	load(t, m, site)
-	pool := (*m.routes.Load())[site.ListenPort].only.paths[0].pool
+	pool := (*m.routes.Load())[endpoint{port: site.ListenPort}].only.paths[0].pool
 	pool.all.nodes[0].active.Add(2)
 	for range 3 {
 		_, body := fetchPath(t, site, "GET", "/api/x", 200)

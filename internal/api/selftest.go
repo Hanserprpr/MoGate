@@ -54,15 +54,19 @@ func (s *Server) selfTest(r *http.Request) (any, error) {
 	if site.Stream != nil {
 		return nil, bad("四层透传不执行 HTTP 自检")
 	}
-	if !site.Enabled || len(site.Domains) == 0 || !slices.Contains(s.proxy.Ports(), site.ListenPort) {
+	if !site.Enabled || len(site.Domains) == 0 {
 		return nil, bad("site is not listening")
 	}
 
 	// The site domain is only a virtual host and SNI value. Never use it
 	// for dialing, follow redirects, or inherit HTTP_PROXY from the host.
 	host := testHost(site.Domains)
+	address := s.proxy.LoopbackAddress(site, host)
+	if address == "" {
+		return nil, bad("该站点没有可供本机自检的回环监听地址")
+	}
 	port := strconv.Itoa(site.ListenPort)
-	target := url.URL{Scheme: "http", Host: net.JoinHostPort("127.0.0.1", port), Path: "/__mogate_selftest__"}
+	target := url.URL{Scheme: "http", Host: net.JoinHostPort(address, port), Path: "/__mogate_selftest__"}
 	transport := &http.Transport{DisableCompression: true}
 	if site.TLSEnabled {
 		target.Scheme = "https"

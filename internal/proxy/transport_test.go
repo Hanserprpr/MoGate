@@ -114,7 +114,7 @@ func TestPerIPConcurrentConnections(t *testing.T) {
 	if err := m.SetSettings(s); err != nil {
 		t.Fatal(err)
 	}
-	server := m.listeners[site.ListenPort].server
+	server := m.listeners[endpoint{port: site.ListenPort}].server
 	if server.ReadHeaderTimeout != 4*time.Second || server.IdleTimeout != 60*time.Second || server.MaxHeaderBytes != 64<<10 {
 		t.Fatal("unexpected proxy header guards")
 	}

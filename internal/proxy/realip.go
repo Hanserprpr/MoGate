@@ -14,6 +14,7 @@ import (
 // RealIPResolver is immutable after configuration validation. A nil resolver
 // (e.g. before the first reload) always uses the TCP peer.
 type RealIPResolver struct {
+	recursive    bool
 	mode, header string
 	trusted      []netip.Prefix
 }
@@ -64,6 +65,9 @@ func (s *RealIPResolver) Resolve(r *http.Request) string {
 	if s == nil || s.mode == "direct" || !s.trusts(peer) {
 		return peer.String()
 	}
+	if s.mode == "site" {
+		return s.resolveChain(peer, r.Header.Values(s.header)).String()
+	}
 	if s.mode == "header" {
 		// The configured header must contain exactly one address.
 		if values := r.Header.Values(s.header); len(values) == 1 {
@@ -92,4 +96,57 @@ func (s *RealIPResolver) Resolve(r *http.Request) string {
 		}
 	}
 	return peer.String()
+}
+
+// Site overrides never inherit the global trust list, even when empty.
+func siteRealIPResolver(cfg model.SiteRealIP) (*RealIPResolver, error) {
+	if len(cfg.Header) == 0 || len(cfg.Header) > 128 || strings.EqualFold(cfg.Header, "proxy_protocol") || len(cfg.TrustedProxies) > 1024 {
+		return nil, fmt.Errorf("invalid web.real_ip header or proxy count")
+	}
+	trusted := cfg.TrustedProxies
+	if trusted == nil {
+		trusted = []string{}
+	}
+	resolver, err := NewRealIPResolver(model.Settings{RealIPMode: "header", RealIPHeader: cfg.Header, TrustedProxies: trusted})
+	if err != nil {
+		return nil, err
+	}
+	resolver.mode = "site"
+	resolver.recursive = cfg.Recursive
+	return resolver, nil
+}
+
+// Walk only the verified suffix. Never skip a malformed hop to reach an
+// earlier value. Nonrecursive processing takes the last address exactly once.
+func (s *RealIPResolver) resolveChain(peer netip.Addr, values []string) netip.Addr {
+	if !strings.EqualFold(s.header, "X-Forwarded-For") && len(values) > 1 {
+		return peer
+	}
+	for i := len(values) - 1; i >= 0; i-- {
+		line := values[i]
+		for {
+			j := strings.LastIndexByte(line, ',')
+			token := strings.TrimSpace(line[j+1:])
+			addr, err := netip.ParseAddr(token)
+			if err != nil {
+				ap, err := netip.ParseAddrPort(token)
+				if err != nil || ap.Port() == 0 {
+					return peer
+				}
+				addr = ap.Addr()
+			}
+			if addr.Zone() != "" {
+				return peer
+			}
+			peer = addr.Unmap()
+			if !s.recursive || !s.trusts(peer) {
+				return peer
+			}
+			if j < 0 {
+				break
+			}
+			line = line[:j]
+		}
+	}
+	return peer
 }

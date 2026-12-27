@@ -36,7 +36,7 @@ func TestWebCacheStaleAndIdentity(t *testing.T) {
 	get("/public", "a", "HIT", 200)
 	get("/public", "b", "MISS", 200)
 	get("/strict", "a", "MISS", 200)
-	c := (*m.routes.Load())[site.ListenPort].only.policy.cache
+	c := (*m.routes.Load())[endpoint{port: site.ListenPort}].only.policy.cache
 	c.mu.Lock()
 	for _, el := range c.items {
 		e := el.Value.(*cacheEntry)
@@ -69,7 +69,7 @@ func TestWebPurgeDuringFill(t *testing.T) {
 	site := siteFor(t, "http://127.0.0.1:1")
 	site.Web = &model.WebConfig{HTTPPolicy: model.HTTPPolicy{Cache: &model.ProxyCache{TTL: 60}}}
 	load(t, m, site)
-	c := (*m.routes.Load())[site.ListenPort].only.policy.cache
+	c := (*m.routes.Load())[endpoint{port: site.ListenPort}].only.policy.cache
 	_, _, gen := c.lookup("inflight")
 	resp := &http.Response{StatusCode: 200, ContentLength: 5, Header: http.Header{}, Body: io.NopCloser(strings.NewReader("value"))}
 	c.capture(resp, "inflight", gen)
@@ -173,9 +173,9 @@ func TestWebConcurrentReloadAndPurge(t *testing.T) {
 				t.Fatal("not all requests reached the upstream")
 			}
 		}
-		before := (*m.routes.Load())[site.ListenPort].only.policy.cache
+		before := (*m.routes.Load())[endpoint{port: site.ListenPort}].only.policy.cache
 		load(t, m, site)
-		if (*m.routes.Load())[site.ListenPort].only.policy.cache != before {
+		if (*m.routes.Load())[endpoint{port: site.ListenPort}].only.policy.cache != before {
 			t.Fatal("unchanged site lost its cache during reload")
 		}
 		m.SiteCache(site.ID, true)

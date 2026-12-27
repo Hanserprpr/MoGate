@@ -34,7 +34,7 @@ const example = `server {
 }`
 
 function selectable(c: NginxImportCandidate) {
-  return c.supported && (!!c.site.stream || !!c.site.domains?.length && (!!c.site.routes?.length || !!upstreams(c.site).length || !!c.site.web?.rewrites?.length))
+  return c.supported && !c.conflicts?.length && (!!c.site.stream || !!c.site.domains?.length && (!!c.site.routes?.length || !!upstreams(c.site).length || !!c.site.web?.rewrites?.length))
 }
 
 function recommendedIds(candidates: NginxImportCandidate[]) {
@@ -89,6 +89,7 @@ function CandidateRow({ candidate: c, checked, onChange }: {
   const { site } = c
   const domains = site.stream ? site.name || '四层转发' : site.domains?.join(', ') || site.name || '未指定域名'
   const targets = upstreams(site)
+  const ip = site.web?.real_ip
   return (
     <li className="space-y-2 rounded-card border border-line bg-surface p-3">
       <label className="flex items-start gap-2.5">
@@ -97,6 +98,7 @@ function CandidateRow({ candidate: c, checked, onChange }: {
         <span className="flex min-w-0 flex-wrap items-center gap-1.5">
           <span className="font-medium [overflow-wrap:anywhere]">{domains}</span>
           <Badge mono>:{site.listen_port}</Badge>
+          {c.supported && !c.recommended && <Badge tone="warn">需核对 · 仅存为禁用草稿</Badge>}
           {site.tls_enabled && <Badge tone="accent" icon={Lock}>HTTPS</Badge>}
           {site.stream && <Badge tone="cyber">{site.stream.protocol.toUpperCase()} 透传</Badge>}
           {c.redirect_merged && <Badge tone="accent">已合并 {site.web?.redirect_port}→{site.listen_port} 跳转（{site.web?.redirect_code || 301}）</Badge>}
@@ -105,6 +107,8 @@ function CandidateRow({ candidate: c, checked, onChange }: {
         </span>
       </label>
       <div className="space-y-2 pl-6.5 text-[13px] text-ink-2 [overflow-wrap:anywhere]">
+        {!!site.listen_addresses?.length && <p>监听地址 <code>{site.listen_addresses.join('、')}</code></p>}
+        {ip && <p>真实 IP 取自 <code>{ip.header}</code>，{ip.recursive ? '递归解析' : '取最后一跳'}。可信代理 <code>{ip.trusted_proxies?.join('、') || '无，仅使用直连地址'}</code></p>}
         {site.stream && (
           <div>
             <p>默认目标 <code>{site.stream.target || '无'}</code></p>
@@ -162,6 +166,9 @@ export function NginxImportModal({ nodes, onClose, onImported }: Props) {
   const { admin } = useAccess()
   const candidates = plan?.candidates ?? []
   const busy = pending !== null
+  const running = useRef(false)
+  const [uncertain, setUncertain] = useState(false)
+  const drafts = candidates.filter((c) => !c.recommended && selected.has(c.id)).length
 
   useEffect(() => {
     if (error) alert.current?.focus()
@@ -169,15 +176,23 @@ export function NginxImportModal({ nodes, onClose, onImported }: Props) {
   }, [plan, error, pending])
 
   async function run(action: NonNullable<typeof pending>, task: () => Promise<void>) {
+    if (running.current || uncertain) return
+    running.current = true
     setPending(action)
     setError('')
     try {
       await task()
     } catch (e) {
+      if (action === 'apply' && (!(e instanceof ApiError) || e.status >= 500 || e.status < 400)) {
+        setUncertain(true)
+        setError('暂时无法确认导入结果。请关闭此窗口并刷新站点列表，核对后再操作。')
+        return
+      }
       setError(e instanceof ApiError && e.status === 403
         ? `权限不足（403）。静态目录、高级策略、四层转发和内网上游请联系超级管理员导入。服务端提示：${e.message}`
         : errorText(e))
     } finally {
+      running.current = false
       setPending(null)
     }
   }
@@ -212,9 +227,9 @@ export function NginxImportModal({ nodes, onClose, onImported }: Props) {
   })
 
   const apply = () => run('apply', async () => {
-    const sites = candidates.filter((c) => selected.has(c.id)).map((c) => ({ ...c.site, mode: c.site.stream ? 'bypass' : mode, enabled, node_id: nodeId }))
+    const sites = candidates.filter((c) => selected.has(c.id)).map((c) => ({ ...c.site, mode: c.site.stream ? 'bypass' : mode, enabled: c.recommended && enabled, node_id: nodeId }))
     const result = await api.post<{ imported: number; items: Site[] }>('/sites/import/nginx/apply', { sites })
-    toast.ok(`已成功导入 ${result.imported} 个站点`)
+    toast.ok(`已导入 ${result.imported} 个站点${drafts ? `，其中 ${drafts} 个为禁用草稿` : ''}`)
     onImported(result.items ?? [])
     onClose()
   })
@@ -224,11 +239,15 @@ export function NginxImportModal({ nodes, onClose, onImported }: Props) {
       title="从 Nginx 导入"
       subtitle={plan ? '2 / 2　预览解析结果与勾选导入' : '1 / 2　粘贴或上传 Nginx 配置'}
       width="46rem"
-      onClose={() => { if (pending !== 'apply') onClose() }}
-      footer={plan ? (
+      onClose={() => {
+        if (pending === 'apply') return
+        if (uncertain) onImported()
+        onClose()
+      }}
+      footer={uncertain ? <Button onClick={() => { onImported(); onClose() }}>关闭并核对站点</Button> : plan ? (
         <>
           <Button disabled={busy} onClick={() => { setError(''); setPlan(null) }}>返回修改配置</Button>
-          <Button variant="primary" loading={pending === 'apply'} disabled={!selected.size} onClick={apply}>
+          <Button variant="primary" loading={pending === 'apply'} disabled={busy || !selected.size || selected.size > 100} onClick={apply}>
             导入已选站点 ({selected.size})
           </Button>
         </>
@@ -241,13 +260,17 @@ export function NginxImportModal({ nodes, onClose, onImported }: Props) {
     >
       {error && <div ref={alert} tabIndex={-1} role="alert" className="mb-3 rounded-control bg-danger-soft p-3 text-sm break-words text-danger-text">{error}</div>}
       {plan ? (
-        <fieldset disabled={busy} className="min-w-0 space-y-3 text-sm">
+        <fieldset disabled={busy || uncertain} className="min-w-0 space-y-3 text-sm">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <p ref={summary} tabIndex={-1} aria-live="polite">
               共识别 {candidates.length} 个 server 块，可迁移 {candidates.filter(selectable).length} 个，已选 {selected.size} 个
             </p>
             <Button small disabled={!candidates.length} onClick={() => setSelected(recommendedIds(candidates))}>全选推荐项</Button>
           </div>
+          <p role="status" className="text-[13px] text-ink-2">
+            {selected.size > 100 ? '每次最多导入 100 个站点，请减少勾选。' : `导入后启用 ${enabled ? selected.size - drafts : 0} 个，停用 ${enabled ? drafts : selected.size} 个。`}
+            {!!drafts && `其中 ${drafts} 个草稿需由管理员编辑核对后才能启用。`}
+          </p>
           <Warnings items={plan.warnings} />
           <Report rows={plan.report} label="全局指令转换详情" />
           {candidates.some((c) => hasStatic(c.site.routes)) && (

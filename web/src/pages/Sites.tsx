@@ -9,6 +9,7 @@ import { useEffect, useId, useState, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import { Dialog } from '../components/Dialog'
 import { EMPTY_SITE_DRAFT, MinimalSiteFields, minimalSiteErrors, minimalSiteInput, siteIdentityErrors, splitDomains, type MinimalSiteDraft } from '../components/MinimalSiteFields'
+import { ImportReview } from '../components/ImportReview'
 import { NginxImportModal } from '../components/NginxImportModal'
 import { canAutoSlash, cleanNodes, hasAdvancedRoutes, hasStatic, managedSite, MAX_CACHE_SECONDS, MAX_ROUTES, routeErrors, routeInput, routeKind, routeLabel } from '../lib/routes'
 import { readStored } from '../lib/storage'
@@ -21,7 +22,7 @@ import { Async, Badge, Bar, Button, cx, Empty, Field, FieldGroup, IconButton, Nu
 import { useAccess, WriteOnly } from '../lib/access'
 import { api } from '../lib/api'
 import { engineStatus, type EngineMap } from '../lib/engines'
-import { collect, inRange, type Errors } from '../lib/form'
+import { collect, inRange, validIpCidr, type Errors } from '../lib/form'
 import { dateTime, dec1, int } from '../lib/format'
 import { useAction, useForm, useQuery } from '../lib/hooks'
 import { countryName, ENGINE_KEYS, engineMeta, MODES } from '../lib/meta'
@@ -309,7 +310,7 @@ function SiteCard(p: CardProps) {
         <h2 className="mr-auto min-w-0 truncate text-[15px] font-semibold" title={s.name}>
           {s.name}
         </h2>
-        <Switch checked={s.enabled} disabled={act.disabled || act.staticLocked} onChange={act.setEnabled} label={`启用站点 ${s.name}`} />
+        <Switch checked={s.enabled} disabled={act.disabled || act.staticLocked || !!s.import_review?.length} onChange={act.setEnabled} label={`启用站点 ${s.name}`} />
         <WriteOnly>
           <IconButton label={`编辑 ${s.name}`} icon={Pencil} onClick={onEdit} />
           {!act.staticLocked && <IconButton label={`删除 ${s.name}`} icon={Trash2} danger onClick={onDelete} />}
@@ -319,7 +320,8 @@ function SiteCard(p: CardProps) {
         <div className="space-y-3">
           <div className="flex flex-wrap items-center gap-1.5">
             {p.nodeLabel && <Badge icon={Server}><span className="max-w-40 truncate" title={p.nodeLabel}>{p.nodeLabel}</span></Badge>}
-            {!s.enabled && <Badge>已停用</Badge>}
+            {!!s.import_review?.length ? <Badge tone="warn">待核对草稿</Badge> : !s.enabled && <Badge>已停用</Badge>}
+            {!!s.listen_addresses?.length && <span className="num text-xs text-ink-2 [overflow-wrap:anywhere]">{s.listen_addresses.join('、')}</span>}
             <CertBadge site={s} />
             <Domains domains={s.domains ?? []} />
           </div>
@@ -371,13 +373,15 @@ function SiteRow(p: CardProps) {
   return (
     <tr>
       <td>
-        <Switch checked={s.enabled} disabled={act.disabled || act.staticLocked} onChange={act.setEnabled} label={`启用站点 ${s.name}`} />
+        <Switch checked={s.enabled} disabled={act.disabled || act.staticLocked || !!s.import_review?.length} onChange={act.setEnabled} label={`启用站点 ${s.name}`} />
       </td>
       <td className="max-w-64">
         <span className="block truncate font-medium" title={s.name}>
           {s.name}
         </span>
         {p.nodeLabel && <Badge icon={Server}><span className="max-w-40 truncate" title={p.nodeLabel}>{p.nodeLabel}</span></Badge>}
+        {!!s.import_review?.length && <Badge tone="warn">待核对草稿</Badge>}
+        {!!s.listen_addresses?.length && <span className="num block text-xs text-ink-2 [overflow-wrap:anywhere]">{s.listen_addresses.join('、')}</span>}
         <span className="num block truncate text-xs text-ink-2" title={(s.domains ?? []).join('\n')}>
           {(s.domains ?? []).join(', ')}
         </span>
@@ -741,6 +745,8 @@ function validateSite(f: SiteDraft, keySaved = false): Errors {
   const manual = f.tls_enabled && !f.auto_tls
   return collect({
     ...siteIdentityErrors(f),
+    listen_addresses: (f.listen_addresses?.length ?? 0) > 32 ? '最多填写 32 个监听地址' :
+      f.listen_addresses?.some((a) => a.includes('/') || !validIpCidr(a)) && '请填写不带端口和网段前缀的 IPv4 或 IPv6 地址',
     web: webError(f.web),
     gateway_tls: f.web?.redirect_port && (!force_https || !f.tls_enabled || f.web.redirect_port === f.listen_port || !inRange(f.web.redirect_port, 1, 65535))
       ? '额外监听需开启 HTTPS 和强制跳转，端口须与站点主端口不同'
@@ -771,7 +777,7 @@ function validateSite(f: SiteDraft, keySaved = false): Errors {
 
 type FormTab = 'basic' | 'web' | 'tls' | 'security' | 'advanced'
 const FORM_TABS: { value: FormTab; label: string; fields: RegExp }[] = [
-  { value: 'basic', label: '基础与路由', fields: /^(name$|domains$|listen_port$|node_|weight_|hc_|route)/ },
+  { value: 'basic', label: '基础与路由', fields: /^(name$|domains$|listen_port$|listen_addresses$|node_|weight_|hc_|route)/ },
   { value: 'web', label: '网关策略', fields: /^web$/ },
   { value: 'tls', label: '证书与模式', fields: /(_pem|^allow_ips|^https_port|^gateway_tls)$/ },
   { value: 'security', label: '核心安全', fields: /^(crs|geo|adaptive)_/ },
@@ -838,6 +844,8 @@ function SiteForm({ initialSite, onClose, onSaved }: { initialSite: Site | NewSi
     return {
       gateway: gatewayDraft(site),
       web: site?.web,
+      import_review: site?.import_review,
+      listen_addresses: site?.listen_addresses,
       node_id: deploymentNode(initialSite),
       name,
       listen_port,
@@ -916,6 +924,8 @@ function SiteForm({ initialSite, onClose, onSaved }: { initialSite: Site | NewSi
       {(f, set, err) => (
         <>
           <FormPanel value="basic" current={tab}>
+            <ImportReview notes={site?.import_review} reviewed={!f.import_review?.length}
+              onChange={admin ? (ok) => set({ import_review: ok ? [] : site?.import_review, enabled: ok && f.enabled }) : undefined} />
             <FieldGroup title="基本信息">
               <Field label="站点名称" required error={err.name}>
                 <input className="input" value={f.name} maxLength={80} onChange={(e) => set({ name: e.target.value })} />
@@ -923,6 +933,9 @@ function SiteForm({ initialSite, onClose, onSaved }: { initialSite: Site | NewSi
               {staticLocked && <p className="text-[13px] text-ink-2">仅超级管理员可修改绑定、路由{advancedLocked ? '、主动健康检查、证书与协议' : ''}和启用状态。</p>}
               <fieldset disabled={staticLocked} className="min-w-0 space-y-3">
                 <DeploymentField value={deploymentNode(f)} onChange={(node_id) => set({ node_id })} />
+                {(admin || !!f.listen_addresses?.length) && <Tokens label="监听 IP 地址" value={f.listen_addresses} error={err.listen_addresses}
+                  hint="多个 IPv4 或 IPv6 地址用空格分隔，不填端口。留空会监听所有网卡。"
+                  placeholder="192.0.2.10 2001:db8::10" onChange={(listen_addresses) => set({ listen_addresses })} />}
                 <div className="grid gap-3 sm:grid-cols-[1fr_9rem]">
                   <Field label="域名" required error={err.domains} hint="每行一个。支持 *.example.com，填 * 匹配任意域名。">
                     <textarea className="input num min-h-20" rows={3} spellCheck={false} placeholder="www.example.com" value={f.domains} onChange={(e) => set({ domains: e.target.value })} />
@@ -959,7 +972,7 @@ function SiteForm({ initialSite, onClose, onSaved }: { initialSite: Site | NewSi
                 )}
               </Section>
             )}
-            <Switch showLabel label="启用站点" disabled={staticLocked} checked={f.enabled} onChange={(enabled) => set({ enabled })} />
+            <Switch showLabel label="启用站点" disabled={staticLocked || !!f.import_review?.length} checked={f.enabled} onChange={(enabled) => set({ enabled })} />
           </FormPanel>
 
           {admin && (
@@ -1259,9 +1272,19 @@ function UpstreamSection({ f, set, err, site }: DraftProps) {
                   </Field>
                 </div>
               ) : r.status != null ? (
-                <Field label="返回状态码" required error={err[field + 'status']}>
-                  <NumberInput min={400} max={599} value={r.status} onValue={(status) => patch({ status })} />
-                </Field>
+                <>
+                  <Field label="返回状态码" required error={err[field + 'status']}>
+                    <NumberInput min={400} max={599} value={r.status} onValue={(status) => patch({ status })} />
+                  </Field>
+                  <Switch showLabel label="自定义响应正文" checked={!!r.status_content_type}
+                    onChange={(on) => patch({ status_content_type: on ? 'text/plain; charset=utf-8' : undefined, status_body: undefined })} />
+                  {r.status_content_type && <>
+                    <Field label="响应类型" hint="支持 text/plain、text/html 和 application/json，可指定 UTF-8。">
+                      <input className="input num" value={r.status_content_type} onChange={(e) => patch({ status_content_type: e.target.value })} />
+                    </Field>
+                    <Field label="固定响应正文"><textarea className="input num" rows={4} spellCheck={false} value={r.status_body ?? ''} onChange={(e) => patch({ status_body: e.target.value })} /></Field>
+                  </>}
+                </>
               ) : r.root != null ? (
                 <>
                   <Field label="静态目录" required error={err[field + 'root']} hint="每个部署节点都需要有这个可读的公开目录。">

@@ -195,6 +195,13 @@ INSTALLER
     preview_line="[跳过-不支持] 端口 80"
     import_nginx </dev/null >/dev/null
     printf 'root -data-dir %s -import-nginx -nginx-dry-run\n%s\n' "$data" "$chown_line" | cmp - "$proc/import"
+    : > "$proc/import"
+    preview_line="[禁用草稿] review.test 端口 80"
+    import_nginx --drafts <<<y >/dev/null
+    grep -Fxq "root -data-dir $data -import-nginx -nginx-drafts" "$proc/import"
+    : > "$proc/import"
+    import_nginx --drafts <<<n >/dev/null
+    if grep -q reload "$proc/import"; then exit 1; fi
     preview_line="[可导入] example.test 端口 80"
     : > "$proc/import"
     import_nginx <<<n >/dev/null

@@ -55,7 +55,7 @@ func TestMaintenanceResolvedIP(t *testing.T) {
 		req.RemoteAddr = "127.0.0.1:12345"
 		req.Header.Set("X-Forwarded-For", tc.ip)
 		rec := httptest.NewRecorder()
-		m.serve(site.ListenPort, rec, req)
+		m.serve(endpoint{port: site.ListenPort}, rec, req)
 		if rec.Code != tc.want || tc.want == 200 && rec.Body.String() != tc.ip {
 			t.Fatalf("ip=%s status=%d body=%s", tc.ip, rec.Code, rec.Body)
 		}

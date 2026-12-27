@@ -146,7 +146,7 @@ func TestDLPRangeRequests(t *testing.T) {
 		r.Header.Set("Range", "bytes=0-7")
 		r.Header.Set("If-Range", `"v1"`)
 		w := httptest.NewRecorder()
-		m.serve(site.ListenPort, w, r)
+		m.serve(endpoint{port: site.ListenPort}, w, r)
 		if w.Code != tc.status || w.Body.String() != tc.body || w.Header().Get("X-MoGate-DLP") != tc.mark {
 			t.Fatal(tc, w.Code, w.Header(), w.Body.String())
 		}
@@ -358,7 +358,7 @@ func TestVibeGuardChallengeHeaderPrivacy(t *testing.T) {
 		r.Header.Set("X-MoGate-Self-Test", "1")
 		r.Header.Set("User-Agent", "GPTBot")
 		w := httptest.NewRecorder()
-		m.serve(site.ListenPort, w, r)
+		m.serve(endpoint{port: site.ListenPort}, w, r)
 		h := w.Result().Header
 		if w.Code != tc.status || h.Get("X-MoGate-Event-ID") == "" || (h.Get("X-MoGate-Engine") != "") != tc.visible || (h.Get("X-MoGate-Rule-ID") != "") != tc.visible {
 			t.Fatal(tc, w.Code, h)

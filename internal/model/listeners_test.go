@@ -35,3 +35,37 @@ func TestListenerBindingScopes(t *testing.T) {
 		t.Fatal("unexpected local address collision")
 	}
 }
+
+func TestListenerAddresses(t *testing.T) {
+	for _, bad := range [][]string{
+		{""}, {"host"}, {"127.0.0.1:80"}, {"[::1]"}, {"::ffff:127.0.0.1"}, {"fe80::1%eth0"}, {"224.0.0.1"},
+		{"127.0.0.1", "0.0.0.0"}, {"::", "::1"}, {"::1", "::0:1"}, make([]string, 33),
+	} {
+		if ValidateListenAddresses(bad) == nil {
+			t.Fatalf("accepted invalid addresses %q", bad)
+		}
+	}
+	web := Site{ListenAddresses: []string{"192.0.2.1", "2001:db8::1"}, ListenPort: 443, TLSEnabled: true, HTTP3Enabled: true, Domains: []string{"app.test"}, Web: &WebConfig{RedirectPort: 80}}
+	for _, tc := range []struct {
+		addr     []string
+		conflict bool
+	}{
+		{nil, true}, {[]string{"0.0.0.0"}, true}, {[]string{"::"}, true}, {[]string{"192.0.2.1"}, true},
+		{[]string{"192.0.2.2", "2001:db8::1"}, true}, {[]string{"192.0.2.2", "2001:db8::2"}, false},
+	} {
+		for _, other := range []Site{
+			{ListenPort: 443, TLSEnabled: true, Domains: []string{"app.test"}},
+			{ListenPort: 443, Stream: &StreamConfig{Protocol: "udp"}},
+			{ListenPort: 80, Domains: []string{"app.test"}},
+		} {
+			other.ListenAddresses = tc.addr
+			for _, pair := range [][2]Site{{web, other}, {other, web}} {
+				var set ListenerSet
+				set.Add(pair[0])
+				if (set.Conflict(pair[1]) != "") != tc.conflict {
+					t.Fatalf("address conflict mismatch: %v", tc)
+				}
+			}
+		}
+	}
+}

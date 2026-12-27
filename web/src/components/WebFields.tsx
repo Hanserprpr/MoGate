@@ -36,6 +36,20 @@ function Rewrites({ value, patch }: GroupProps<HTTPPolicy>) {
     <Rules<Rewrite> label="重写规则" value={value.rewrites} initial={{ pattern: '', replacement: '', rematch: true }} max={64} onChange={(rewrites) => patch({ rewrites })}>
       {(r, set) => (
         <>
+          <Conditions value={r.when} onChange={(when) => set({ when })} />
+          {!!r.set?.length && <Rules label="变量赋值" value={r.set} initial={{ name: '', value: '' }} max={64} onChange={(items) => set({ set: items })}>
+            {(a, change) => (
+              <div className="grid gap-2 sm:grid-cols-2">
+                <Field label="变量名（不含 $）"><input className="input num" value={a.name} onChange={(e) => change({ name: e.target.value })} /></Field>
+                <Field label="赋值模板"><input className="input num" value={a.value} onChange={(e) => change({ value: e.target.value })} /></Field>
+              </div>
+            )}
+          </Rules>}
+          {r.nginx_return ? (
+            <Field label={`返回 ${r.code} 跳转`} hint="仅使用目标模板中的查询参数。">
+              <input className="input num" value={r.replacement} onChange={(e) => set({ replacement: e.target.value })} />
+            </Field>
+          ) : !r.pattern && !!r.set?.length ? <p className="text-xs text-ink-2">赋值后继续执行下一条规则。</p> : <>
           <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_11rem]">
             <Field label="正则表达式（RE2）" required>
               <input className="input num" placeholder="^/old/(.*)$" value={r.pattern} onChange={(e) => set({ pattern: e.target.value })} />
@@ -50,7 +64,7 @@ function Rewrites({ value, patch }: GroupProps<HTTPPolicy>) {
             <Switch showLabel label="丢弃原查询参数" checked={!!r.drop_query} onChange={(drop_query) => set({ drop_query })} />
             {!r.code && <Switch showLabel label="重新匹配路径" checked={!!r.rematch} onChange={(rematch) => set({ rematch })} />}
           </div>
-          <Conditions value={r.when} onChange={(when) => set({ when })} />
+          </>}
         </>
       )}
     </Rules>
@@ -125,18 +139,33 @@ function ResponseFields({ value: p, patch, local }: GroupProps<HTTPPolicy> & { l
         )}
       </Disclosure>
       <Disclosure title="自定义错误页" active={!!p.error_pages?.length} hint="为 4xx、5xx 配置 HTML 内容或指定节点上的 HTML 文件。">
+        <Field label="接管上游错误响应">
+          <select className="input" value={p.intercept_errors ?? ''} onChange={(e) => patch({ intercept_errors: e.target.value as HTTPPolicy['intercept_errors'] || undefined })}>
+            <option value="">默认或继承上级</option><option value="off">透传上游返回的错误</option><option value="on">使用错误页规则</option>
+          </select>
+        </Field>
+        {local && <Switch showLabel label="用本路径的错误页替代全部上级错误页" checked={!!p.replace_error_pages} onChange={(replace_error_pages) => patch({ replace_error_pages })} />}
         <Rules<NonNullable<HTTPPolicy['error_pages']>[number]> label="错误页" value={p.error_pages} initial={{ code: 404, html: '' }} max={32} onChange={(error_pages) => patch({ error_pages })}>
           {(page, set) => (
             <>
               <div className="grid gap-3 sm:grid-cols-2">
                 <Amount label="状态码" value={page.code} min={400} max={599} onChange={(code) => set({ code })} />
                 <Field label="页面来源">
-                  <select className="input" value={page.file == null ? 'html' : 'file'} onChange={(e) => set(e.target.value === 'file' ? { html: undefined, file: '', root: '' } : { html: '', root: undefined, file: undefined })}>
-                    <option value="html">自定义内容</option><option value="file">本地文件</option>
+                  <select className="input" value={page.named != null ? 'named' : page.file == null ? 'html' : 'file'} onChange={(e) => set({
+                    named: e.target.value === 'named' ? '@' : undefined, status: undefined,
+                    html: e.target.value === 'html' ? '' : undefined,
+                    file: e.target.value === 'file' ? '' : undefined, root: undefined,
+                  })}>
+                    <option value="html">自定义内容</option><option value="file">本地文件</option><option value="named">命名路径</option>
                   </select>
                 </Field>
               </div>
-              {page.file == null ? (
+              {page.named != null ? (
+                <>
+                  <Field label="命名路径" required><input className="input num" value={page.named} onChange={(e) => set({ named: e.target.value })} /></Field>
+                  <Amount label="返回状态码" min={400} max={599} placeholder="使用命名路径的状态码" value={page.status} onChange={(status) => set({ status })} />
+                </>
+              ) : page.file == null ? (
                 <Field label="HTML 内容" required><textarea className="input num" rows={5} spellCheck={false} value={page.html ?? ''} onChange={(e) => set({ html: e.target.value })} /></Field>
               ) : (
                 <>
@@ -199,6 +228,7 @@ export function PolicyFields({ value: p, patch, local }: GroupProps<HTTPPolicy> 
         </Disclosure>
       </FieldGroup>
       <FieldGroup title="响应与缓存" className="gap-0!">
+        {local && <Switch showLabel label="关闭此路径的访问日志" checked={!!p.access_log_off} onChange={(access_log_off) => patch({ access_log_off })} />}
         <ResponseFields value={p} patch={patch} local={local} />
       </FieldGroup>
     </div>
@@ -258,11 +288,21 @@ function Modules({ value, patch }: GroupProps<WebConfig>) {
 
 export function WebFields({ value, patch, error }: GroupProps<WebConfig> & { error?: string }) {
   const log = value.access_log
+  const ip = value.real_ip
   return (
     <>
       {error && <p className="text-sm text-danger-text" tabIndex={-1} aria-invalid role="alert">{error}</p>}
       <PolicyFields value={value} patch={patch} />
       <FieldGroup title="日志与扩展" className="gap-0!">
+        <Disclosure title="站点真实 IP" active={!!ip} hint="默认使用全局设置。覆盖后，只接受本站可信代理发送的地址。">
+          <Switch showLabel label="覆盖全局设置" checked={!!ip} onChange={(on) => patch({ real_ip: on ? { header: 'X-Real-IP', trusted_proxies: [] } : undefined })} />
+          {ip && <>
+            <Field label="真实 IP 请求头" required><input className="input num" value={ip.header} onChange={(e) => patch({ real_ip: { ...ip, header: e.target.value } })} /></Field>
+            <Tokens multiline label="可信代理 CIDR" hint="每行一个地址段，例如 192.0.2.10/32。留空仅使用直连地址。" value={ip.trusted_proxies ?? []}
+              onChange={(trusted_proxies) => patch({ real_ip: { ...ip, trusted_proxies } })} />
+            <Switch showLabel label="从右向左递归查找首个非可信地址" checked={!!ip.recursive} onChange={(recursive) => patch({ real_ip: { ...ip, recursive } })} />
+          </>}
+        </Disclosure>
         <Disclosure title="访问日志" active={!!log} hint="按站点记录请求、状态码、流量、耗时和回源结果。开启后可在运行详情中查询。">
           <Switch showLabel label="记录访问日志" checked={!!log} onChange={(v) => patch({ access_log: v ? {} : undefined })} />
           {log && (
@@ -275,6 +315,7 @@ export function WebFields({ value, patch, error }: GroupProps<WebConfig> & { err
               <Field label="自定义日志格式" hint="留空仅记录 JSON。支持 $time_iso8601、$request_id、$upstream_addr、$upstream_response_time 等。">
                 <input className="input num" placeholder={'$remote_addr "$request" $status $body_bytes_sent $request_time'} value={log.format ?? ''} onChange={(e) => patch({ access_log: { ...log, format: e.target.value } })} />
               </Field>
+              {log.format && <Switch showLabel label="结构化日志也省略模板未使用的访客 IP、查询参数和用户代理" checked={!!log.limit_client_fields} onChange={(limit_client_fields) => patch({ access_log: { ...log, limit_client_fields } })} />}
               <Switch showLabel label="同时输出到标准输出" checked={!!log.stdout} onChange={(stdout) => patch({ access_log: { ...log, stdout } })} />
             </>
           )}

@@ -85,6 +85,13 @@ func (v *content) options(d directive, scope contentScope) (string, string) {
 			break
 		}
 		switch strings.ToLower(arg) {
+		case "forwarded":
+			// ReverseProxy.Rewrite removes incoming Forwarded before building
+			// the outbound request. Never allow a custom value to replace it.
+			if h.Value != "" {
+				return "unsupported", "不能改写由墨关管理的 Forwarded 标头"
+			}
+			return "converted", "回源前自动移除 Forwarded 标头"
 		case "x-forwarded-for", "x-forwarded-proto", "x-forwarded-host", "x-real-ip", "connection", "upgrade":
 			return "changed", "墨关自动维护真实 IP、转发链和协议升级标头，不直接采用自定义值"
 		}
@@ -236,6 +243,10 @@ func (v *content) options(d directive, scope contentScope) (string, string) {
 			return "changed", "该日志模板包含未支持的变量或转义方式，如有引用将仅保留结构化日志"
 		}
 	case "access_log":
+		if scope == locationScope && arg == "off" && len(d.args) == 1 {
+			cfg.AccessLogOff = true
+			break
+		}
 		if scope == locationScope {
 			return "skipped", "访问日志按站点记录，未迁移 location 的日志文件"
 		}
@@ -250,6 +261,7 @@ func (v *content) options(d directive, scope contentScope) (string, string) {
 				return "skipped", "未能转换自定义日志模板，仅保留结构化日志，请核对格式"
 			}
 			cfg.AccessLog.Format = format
+			cfg.AccessLog.LimitClientFields = true
 		}
 		if len(d.args) > 2 {
 			return "skipped", "日志过滤与缓冲参数需人工核对，日志默认按站点记录"
@@ -278,7 +290,7 @@ func (v *content) options(d directive, scope contentScope) (string, string) {
 		}
 		cfg.Maps = append(cfg.Maps, m)
 		return "changed", "map 按配置顺序匹配，正则使用 RE2"
-	case "proxy_cache_path", "types", "default_type", "sendfile", "tcp_nopush", "tcp_nodelay", "keepalive_timeout", "server_tokens", "charset", "error_log", "resolver", "ssl_protocols", "ssl_ciphers", "ssl_session_cache", "ssl_session_timeout", "ssl_prefer_server_ciphers", "proxy_intercept_errors":
+	case "types_hash_max_size", "types_hash_bucket_size", "proxy_cache_path", "types", "sendfile", "tcp_nopush", "tcp_nodelay", "keepalive_timeout", "server_tokens", "error_log", "resolver", "ssl_protocols", "ssl_ciphers", "ssl_session_cache", "ssl_session_timeout", "ssl_prefer_server_ciphers":
 		return "changed", key + " 采用墨关默认行为，请核对原设置"
 	default:
 		return "skipped", "未自动转换 " + key + "，需要人工核对"
@@ -312,29 +324,6 @@ func (v *content) rewrite(d directive, conditions []model.RouteCondition) (strin
 	}
 	v.web.Rewrites = append(v.web.Rewrites, rule)
 	return "changed", "rewrite 使用 RE2，每轮取第一条命中规则"
-}
-
-func (v *content) conditional(d directive) (string, string) {
-	if len(d.body) != 1 || len(d.args) != 3 {
-		return "unsupported", "复杂 if 条件需要手动转换"
-	}
-	op := map[string]string{"=": "eq", "!=": "ne", "~": "regex", "~*": "iregex"}[d.arg(1)]
-	if op == "" {
-		return "unsupported", "if 条件操作不支持"
-	}
-	when := []model.RouteCondition{{Source: strings.TrimPrefix(d.arg(0), "("), Op: op, Value: strings.TrimSuffix(d.arg(2), ")")}}
-	child := d.body[0]
-	if child.name == "rewrite" {
-		return v.rewrite(child, when)
-	}
-	if child.name == "return" && len(child.args) == 2 {
-		code, _ := strconv.Atoi(child.arg(0))
-		if model.ValidRedirect(code) {
-			v.web.Rewrites = append(v.web.Rewrites, model.Rewrite{Pattern: "^/", Code: code, Replacement: child.arg(1), DropQuery: true, When: when})
-			return "changed", "if 跳转已转换为条件重写"
-		}
-	}
-	return "unsupported", "if 仅自动迁移单条重写或重定向"
 }
 
 func (v *content) appParam(d directive) (string, string) {

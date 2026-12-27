@@ -35,7 +35,24 @@ server {
     server_name app.local;
     root __ROOT__/public;
     index start.html index.html;
+    set $safe_path "/";
+    if ($request_uri ~ "^(?<raw_path>/[^?]*)") { set $safe_path $raw_path; }
+    set $key "$uri|$arg_id";
+    if ($key ~ "^/transfer/[a-z]+[|][1-9][0-9]*$") { set $safe_path "$safe_path?id=$arg_id"; }
+    if ($uri ~ "^/transfer/(?!keep/)") { return 301 "https://next.example$safe_path"; }
     rewrite ^/legacy/(.*)$ /api/$1 last;
+    location = /offline {
+        error_page 502 504 =503 @unavailable;
+        return 502;
+    }
+    location @unavailable {
+        default_type application/json;
+        charset utf-8;
+        charset_types application/json;
+        add_header Retry-After 5 always;
+        add_header Cache-Control "private, no-store" always;
+        return 503 '{"error":"unavailable"}';
+    }
     error_page 403 /error.html;
     location / { try_files $uri $uri/ /start.html; }
     location /archive/ { try_files $uri $uri/ =404; }

@@ -38,6 +38,7 @@ type DirectiveReport struct {
 }
 
 type ImportCandidate struct {
+	rejections    int
 	Report        []DirectiveReport `json:"report,omitempty"`
 	manual        bool
 	reportedPools map[string]bool
@@ -591,10 +592,10 @@ func (p *parser) convert(nodes []directive) (*ImportPlan, error) {
 	// A merged listener must not widen the redirect to other Host names.
 	// Keep independent redirects when name sets, ports or policies differ.
 	https := map[string][]int{}
-	domainKey := func(names []string) string {
-		names = slices.Clone(names)
+	domainKey := func(site model.Site) string {
+		names := slices.Clone(site.Domains)
 		slices.Sort(names)
-		return strings.Join(names, "\x00")
+		return strings.Join(names, "\x00") + "\x00\x00" + strings.Join(site.ListenAddresses, "\x00")
 	}
 	var redirects []int
 	for i, d := range servers {
@@ -603,7 +604,7 @@ func (p *parser) convert(nodes []directive) (*ImportPlan, error) {
 			return nil, err
 		}
 		if c.Site.TLSEnabled && c.Site.ListenPort == 443 && c.Supported {
-			key := domainKey(c.Site.Domains)
+			key := domainKey(c.Site)
 			https[key] = append(https[key], i)
 		}
 		if redirect && c.Supported && !c.manual {
@@ -614,7 +615,7 @@ func (p *parser) convert(nodes []directive) (*ImportPlan, error) {
 	merged := make(map[int]bool)
 	for _, i := range redirects {
 		c := all[i]
-		targets := https[domainKey(c.Site.Domains)]
+		targets := https[domainKey(c.Site)]
 		if len(targets) != 1 || c.Site.Web != nil || c.Site.ListenPort == 443 {
 			all[i].Warnings = append(all[i].Warnings, "保留独立 HTTPS 跳转，请确认目标端口和域名已提供 HTTPS 服务")
 			continue
@@ -648,7 +649,36 @@ func (p *parser) convert(nodes []directive) (*ImportPlan, error) {
 			return nil, err
 		}
 	}
+	for i := range p.plan.Candidates {
+		c := &p.plan.Candidates[i]
+		if !c.Recommended {
+			c.Site.Enabled = false
+			if c.Supported {
+				c.Site.ImportReview = reviewNotes(c)
+			}
+		}
+	}
 	return &p.plan, nil
+}
+
+// Carry actionable diagnostics through storage, without copying raw argument
+// values, certificate material or the full conversion report into a site.
+func reviewNotes(c *ImportCandidate) []string {
+	var notes []string
+	for _, row := range c.Report {
+		if row.Status != "skipped" && !(row.Status == "changed" && strings.Contains(row.Detail, "手动核对")) {
+			continue
+		}
+		if len(notes) == 16 {
+			notes = append(notes, "还有其他指令需要核对，请查看完整导入预览")
+			break
+		}
+		notes = append(notes, fmt.Sprintf("%s:%d %s · %s", filepath.Base(row.File), row.Line, row.Directive, row.Detail))
+	}
+	if len(notes) == 0 {
+		notes = append(notes, "请对照导入预览核对监听、路径和上游配置")
+	}
+	return notes
 }
 
 func listenPort(addr string) int {
@@ -707,34 +737,61 @@ func (p *parser) server(block directive, defaults content) (ImportCandidate, boo
 		c.Supported = false
 		warn("缺少有效 server_name 域名")
 	}
-	ports := map[int]bool{}
+	ports := make(map[int]*listenGroup)
 	var httpPort int
 	for _, d := range block.body {
 		if d.name != "listen" {
 			continue
 		}
 		hasListen = true
-		port := listenPort(d.arg(0))
-		if port == 0 {
-			warn("无法解析 listen 地址: " + d.arg(0))
+		address, port, err := listenAddress(d)
+		if err != nil {
+			// readContent records the source line and rejects the candidate.
 			continue
 		}
-		ssl := slices.Contains(d.args, "ssl") || port == 443 && cert != "" || slices.Contains(d.args, "quic") || slices.Contains(d.args, "http3")
-		if !ssl {
-			httpPort = port
+		quic := slices.Contains(d.args, "quic") || slices.Contains(d.args, "http3")
+		ssl := slices.Contains(d.args, "ssl") || port == 443 && cert != "" || quic
+		group := ports[port]
+		if group == nil {
+			group = &listenGroup{}
 		}
-		s.HTTP3Enabled = s.HTTP3Enabled || slices.Contains(d.args, "quic") || slices.Contains(d.args, "http3")
+		switch {
+		case quic:
+			group.quic = append(group.quic, address)
+		case ssl:
+			group.tls = append(group.tls, address)
+		default:
+			httpPort = port
+			group.plain = append(group.plain, address)
+		}
 		if len(ports) == 0 || ssl && (!s.TLSEnabled || port == 443) {
 			s.ListenPort = port
 		}
 		s.TLSEnabled = s.TLSEnabled || ssl
-		ports[port] = true
+		ports[port] = group
 	}
 	if hasListen && len(ports) == 0 {
 		c.Supported = false
 	}
+	if !hasListen {
+		s.ListenAddresses = []string{"0.0.0.0"}
+	}
+	var redirectAddresses []string
+	for port, group := range ports {
+		addresses, err := group.addresses()
+		if err != nil {
+			c.reject(err.Error())
+			continue
+		}
+		if port == s.ListenPort {
+			s.ListenAddresses = addresses
+			s.HTTP3Enabled = len(group.quic) > 0
+		} else if port == httpPort {
+			redirectAddresses = addresses
+		}
+	}
 	redirect, redirectOnly := p.convertRoutes(&c, block.body, defaults)
-	if len(ports) == 2 && redirect && s.TLSEnabled && httpPort != 0 && httpPort != s.ListenPort && s.Web != nil {
+	if len(ports) == 2 && redirect && s.TLSEnabled && httpPort != 0 && httpPort != s.ListenPort && s.Web != nil && slices.Equal(redirectAddresses, s.ListenAddresses) {
 		s.Web.RedirectPort = httpPort
 		c.RedirectMerged = true
 	} else if len(ports) > 1 {
@@ -749,6 +806,9 @@ func (p *parser) server(block directive, defaults content) (ImportCandidate, boo
 	model.NormalizeSite(s)
 	if err := model.ValidateRoutes(s.Routes); err != nil {
 		c.reject("路径分流配置无效：" + err.Error())
+	}
+	if err := model.ValidateErrorTargets(s.Web, s.Routes); err != nil {
+		c.reject(err.Error())
 	}
 	c.Recommended = c.Supported && !c.manual && len(s.Domains) > 0 && (s.Upstream != "" || len(s.Routes) > 0 || s.Web != nil && len(s.Web.Rewrites) > 0)
 	return c, !s.TLSEnabled && redirectOnly

@@ -25,24 +25,25 @@ import (
 )
 
 type AccessEntry struct {
-	Time       time.Time `json:"time"`
-	ID         string    `json:"id"`
-	IP         string    `json:"ip"`
-	Host       string    `json:"host"`
-	Method     string    `json:"method"`
-	URI        string    `json:"uri"`
-	Protocol   string    `json:"protocol"`
-	Status     int       `json:"status"`
-	Received   int64     `json:"received"`
-	Sent       int64     `json:"sent"`
-	DurationMS float64   `json:"duration_ms"`
-	Origin     string    `json:"origin,omitempty"`
-	OriginMS   float64   `json:"origin_ms,omitempty"`
-	Attempts   int       `json:"attempts,omitempty"`
-	Cache      string    `json:"cache,omitempty"`
-	Blocked    bool      `json:"blocked,omitempty"`
-	UserAgent  string    `json:"user_agent,omitempty"`
-	Line       string    `json:"line,omitempty"`
+	path, originID string
+	Time           time.Time `json:"time"`
+	ID             string    `json:"id"`
+	IP             string    `json:"ip"`
+	Host           string    `json:"host"`
+	Method         string    `json:"method"`
+	URI            string    `json:"uri"`
+	Protocol       string    `json:"protocol"`
+	Status         int       `json:"status"`
+	Received       int64     `json:"received"`
+	Sent           int64     `json:"sent"`
+	DurationMS     float64   `json:"duration_ms"`
+	Origin         string    `json:"origin,omitempty"`
+	OriginMS       float64   `json:"origin_ms,omitempty"`
+	Attempts       int       `json:"attempts,omitempty"`
+	Cache          string    `json:"cache,omitempty"`
+	Blocked        bool      `json:"blocked,omitempty"`
+	UserAgent      string    `json:"user_agent,omitempty"`
+	Line           string    `json:"line,omitempty"`
 }
 
 type AccessPage struct {
@@ -74,6 +75,10 @@ func (e AccessEntry) format(pattern string) string {
 			value = e.Method + " " + e.URI + " " + e.Protocol
 		case "request_method":
 			value = e.Method
+		case "uri":
+			value = e.path
+		case "upstream_http_x_request_id":
+			value = e.originID
 		case "request_uri":
 			value = e.URI
 		case "status":
@@ -146,7 +151,11 @@ func (a *accessLog) record(target *route, s *requestState, code int, sent, recei
 	if id == "" {
 		id = model.NewID("req")
 	}
-	entry := AccessEntry{Time: s.start.UTC(), ID: id, IP: s.ip, Host: req.Host, Method: clip(req.Method, 64), URI: safeURI(req.URL),
+	path := req.URL.Path
+	if s.effective != nil {
+		path = s.effective.Path
+	}
+	entry := AccessEntry{path: clip(path, 8192), originID: s.originID, Time: s.start.UTC(), ID: id, IP: s.ip, Host: req.Host, Method: clip(req.Method, 64), URI: safeURI(req.URL),
 		Protocol: req.Proto, Status: code, Sent: sent, Received: received, DurationMS: float64(time.Since(s.start)) / 1e6,
 		Origin: s.upstream, OriginMS: float64(s.upstreamTime) / 1e6, Attempts: s.attempts, Cache: s.cache,
 		Blocked: s.blocked, UserAgent: strings.Clone(clip(req.UserAgent(), 512))}
@@ -299,6 +308,30 @@ func (f *logFile) append(item logItem, now time.Time) error {
 	e := item.entry
 	if item.cfg.Format != "" {
 		e.Line = e.format(item.cfg.Format)
+		// Do not reintroduce client identifiers or query strings omitted by
+		// an imported custom log format in the companion structured fields.
+		if item.cfg.LimitClientFields {
+			ip, agent, query := false, false, false
+			for _, token := range tokenPattern.FindAllString(item.cfg.Format, -1) {
+				switch variableName(token) {
+				case "remote_addr":
+					ip = true
+				case "http_user_agent":
+					agent = true
+				case "request", "request_uri":
+					query = true
+				}
+			}
+			if !ip {
+				e.IP = ""
+			}
+			if !agent {
+				e.UserAgent = ""
+			}
+			if !query {
+				e.URI, _, _ = strings.Cut(e.URI, "?")
+			}
+		}
 	}
 	data, err := json.Marshal(e)
 	if err != nil {

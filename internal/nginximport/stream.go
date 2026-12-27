@@ -68,13 +68,14 @@ func (p *parser) convertStream(block directive) error {
 			status, detail := "converted", ""
 			switch option.name {
 			case "listen":
-				if site.ListenPort != 0 || slices.Contains(option.args, "ssl") || slices.Contains(option.args, "proxy_protocol") || listenPort(arg) == 0 {
+				address, port, err := listenAddress(option)
+				if err != nil {
+					status, detail = "unsupported", err.Error()
+				} else if site.ListenPort != 0 || slices.Contains(option.args, "ssl") {
 					status, detail = "unsupported", "仅支持一个有效的透明 TCP 或 UDP 监听端口"
+				} else {
+					site.ListenAddresses, site.ListenPort = []string{address}, port
 				}
-				if host, _, err := net.SplitHostPort(arg); err == nil && host != "" && host != "0.0.0.0" && host != "::" && host != "*" {
-					status, detail = "unsupported", "四层监听绑定了指定来源接口，不能自动扩大监听范围"
-				}
-				site.ListenPort = listenPort(arg)
 				if slices.Contains(option.args, "udp") {
 					cfg.Protocol = "udp"
 				}

@@ -53,9 +53,9 @@ func (c *limitedConn) Close() (err error) {
 // http.Server timeouts must never be mutated while Serve is running.
 // Reuse the listening socket for a replacement server, keeping the old
 // descriptor untouched until every bind and the settings commit succeed.
-func proxySocket(addr string, old *listener) (net.Listener, error) {
+func proxySocket(network, addr string, old *listener) (net.Listener, error) {
 	if old == nil {
-		return net.Listen("tcp", addr)
+		return net.Listen(network, addr)
 	}
 	f, err := old.Listener.(*net.TCPListener).File()
 	if err != nil {

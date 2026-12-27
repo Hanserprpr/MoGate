@@ -8,7 +8,6 @@ import (
 	"log"
 	"net"
 	"net/http"
-	"strconv"
 	"time"
 
 	"github.com/quic-go/quic-go"
@@ -43,13 +42,17 @@ func (m *Manager) certificate(v *vhosts, hello *tls.ClientHelloInfo, h3 bool) (*
 
 // Bind UDP before the SQLite commit. Existing ports resolve certificates and
 // per-host HTTP/3 permissions from the latest snapshot on each handshake.
-func (m *Manager) bindH3(next routingTable) (map[int]*h3Listener, error) {
-	var pending map[int]*h3Listener
-	for port, v := range next {
-		if !v.h3Enabled || m.http3[port] != nil {
+func (m *Manager) bindH3(next routingTable) (map[endpoint]*h3Listener, error) {
+	var pending map[endpoint]*h3Listener
+	for key, v := range next {
+		if !v.h3Enabled || m.http3[key] != nil {
 			continue
 		}
-		conn, err := net.ListenPacket("udp", net.JoinHostPort(m.bindHost, strconv.Itoa(port)))
+		network, addr, err := m.socketAddress(key, "udp")
+		var conn net.PacketConn
+		if err == nil {
+			conn, err = net.ListenPacket(network, addr)
+		}
 		if err != nil {
 			for _, h := range pending {
 				h.conn.Close()
@@ -57,35 +60,35 @@ func (m *Manager) bindH3(next routingTable) (map[int]*h3Listener, error) {
 			return nil, fmt.Errorf("HTTP/3: %w", err)
 		}
 		if pending == nil {
-			pending = make(map[int]*h3Listener)
+			pending = make(map[endpoint]*h3Listener)
 		}
-		pending[port] = &h3Listener{conn: conn, server: &http3.Server{
-			Handler:        http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { m.serve(port, w, r) }),
+		pending[key] = &h3Listener{conn: conn, server: &http3.Server{
+			Handler:        http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { m.serve(key, w, r) }),
 			MaxHeaderBytes: 64 << 10, IdleTimeout: time.Minute,
 			ConnContext: func(ctx context.Context, _ *quic.Conn) context.Context { return pacedContext(ctx) },
 			QUICConfig:  &quic.Config{Allow0RTT: false},
-			TLSConfig:   m.tlsConfig(func() *vhosts { return (*m.routes.Load())[port] }, true, nil),
+			TLSConfig:   m.tlsConfig(func() *vhosts { return (*m.routes.Load())[key] }, true, nil),
 		}}
 	}
 	return pending, nil
 }
 
-func (m *Manager) commitH3(next routingTable, pending map[int]*h3Listener) {
-	for port, h := range m.http3 {
-		if v := next[port]; v == nil || !v.h3Enabled {
-			delete(m.http3, port)
+func (m *Manager) commitH3(next routingTable, pending map[endpoint]*h3Listener) {
+	for key, h := range m.http3 {
+		if v := next[key]; v == nil || !v.h3Enabled {
+			delete(m.http3, key)
 			h.server.Close()
 			h.conn.Close()
 		}
 	}
-	for port, h := range pending {
+	for key, h := range pending {
 		if m.http3 == nil {
-			m.http3 = make(map[int]*h3Listener)
+			m.http3 = make(map[endpoint]*h3Listener)
 		}
-		m.http3[port] = h
+		m.http3[key] = h
 		go func() {
 			if err := h.server.Serve(h.conn); err != nil && !errors.Is(err, http.ErrServerClosed) && !errors.Is(err, net.ErrClosed) {
-				log.Printf("HTTP/3 port %d stopped: %v", port, err)
+				log.Printf("HTTP/3 listener %s stopped: %v", key, err)
 			}
 		}()
 	}

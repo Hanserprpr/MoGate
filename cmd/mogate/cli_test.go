@@ -459,3 +459,84 @@ func TestCLIImportNginx(t *testing.T) {
 		t.Fatal(out)
 	}
 }
+
+func TestCLIReviewableNginxDrafts(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "gateway.conf")
+	raw := `http {
+  include missing-defaults.conf;
+  log_format compact '$uri rid=$upstream_http_x_request_id';
+  server {
+   listen 192.0.2.1:8443 ssl; listen [2001:db8::1]:8443 ssl;
+   server_name portal.test;
+   set_real_ip_from 192.0.2.9; real_ip_header X-Forwarded-For;
+   access_log /var/log/nginx/app.log compact;
+   proxy_set_header Forwarded "";
+   error_page 502 504 =503 @down;
+   location @down {default_type application/json; return 503 '{"error":"down"}';}
+   location /assets/ {access_log off; proxy_pass http://static;}
+   location / {proxy_pass http://app;}
+  }
+  server {
+   listen 192.0.2.2:8443 ssl; server_name portal.test;
+   set $target "/";
+   if ($uri = /old) { set $target "/new"; }
+   if ($request_method = GET) { return 308 "https://new.example$target"; }
+   location / {return 404;}
+  }
+  server {listen 192.0.2.3:8443 ssl; server_name portal.test; deny all; proxy_pass http://private;}
+ }`
+	if err := os.WriteFile(path, []byte(raw), 0600); err != nil {
+		t.Fatal(err)
+	}
+	flags := []string{"-import-nginx", "-nginx-path", path, "-data-dir", filepath.Join(dir, "db")}
+	if _, err := config.Parse(append(flags, "-nginx-enable", "-nginx-drafts")); err == nil {
+		t.Fatal("enabled drafts accepted")
+	}
+	run := func(args ...string) string {
+		t.Helper()
+		cfg, err := config.Parse(append(flags, args...))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out strings.Builder
+		if err := runAdmin(cfg, strings.NewReader(""), &out); err != nil {
+			t.Fatal(err)
+		}
+		return out.String()
+	}
+	if preview := run("-nginx-dry-run"); strings.Count(preview, "[跳过-需核对]") != 2 || strings.Contains(preview, "[可导入]") {
+		t.Fatal(preview)
+	}
+	if out := run("-nginx-drafts"); strings.Count(out, "[禁用草稿]") != 2 || !strings.Contains(out, "[跳过-不支持]") || !strings.Contains(out, "已成功导入 2 个站点") {
+		t.Fatal(out)
+	}
+	if out := run("-nginx-drafts", "-nginx-dry-run"); strings.Count(out, "[跳过-冲突]") != 2 {
+		t.Fatal(out)
+	}
+	db, err := storage.Open(filepath.Join(dir, "db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	sites, err := db.Sites()
+	if err != nil {
+		t.Fatal(err)
+	}
+	count := 0
+	for _, site := range sites {
+		if site.Name != "portal.test" {
+			continue
+		}
+		count++
+		if site.Enabled || len(site.ImportReview) == 0 || len(site.ListenAddresses) == 0 || site.Web == nil {
+			t.Fatal(site)
+		}
+		if len(site.ListenAddresses) == 2 && (site.Web.RealIP == nil || !site.Web.AccessLog.LimitClientFields || len(site.Web.ErrorPages) != 2) {
+			t.Fatal(site.Web)
+		}
+	}
+	if count != 2 {
+		t.Fatal(count)
+	}
+}

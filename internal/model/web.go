@@ -9,9 +9,16 @@ import (
 	"strings"
 )
 
-// Web settings are optional. Keeping them in the Site document makes reload,
-// backup and managed-node distribution use the same atomic snapshot.
+// SiteRealIP replaces global address resolution for one virtual host.
+type SiteRealIP struct {
+	Header         string   `json:"header"`
+	TrustedProxies []string `json:"trusted_proxies"`
+	Recursive      bool     `json:"recursive,omitempty"`
+}
+
+// Web settings travel with the site in backups and managed-node snapshots.
 type WebConfig struct {
+	RealIP *SiteRealIP `json:"real_ip,omitempty"`
 	HTTPPolicy
 	HTTP2        bool             `json:"http2,omitempty"`
 	RedirectPort int              `json:"redirect_port,omitempty"`
@@ -32,11 +39,12 @@ type OriginTLS struct {
 }
 
 type AccessLogConfig struct {
-	Format    string `json:"format,omitempty"`
-	RotateMB  int    `json:"rotate_mb,omitempty"`
-	KeepDays  int    `json:"keep_days,omitempty"`
-	KeepFiles int    `json:"keep_files,omitempty"`
-	Stdout    bool   `json:"stdout,omitempty"`
+	LimitClientFields bool   `json:"limit_client_fields,omitempty"`
+	Format            string `json:"format,omitempty"`
+	RotateMB          int    `json:"rotate_mb,omitempty"`
+	KeepDays          int    `json:"keep_days,omitempty"`
+	KeepFiles         int    `json:"keep_files,omitempty"`
+	Stdout            bool   `json:"stdout,omitempty"`
 }
 
 const TemplateTokenPattern = `\$(?:\$|\{[A-Za-z_0-9]+\}|[0-9]+|[A-Za-z_][A-Za-z_0-9]*)`
@@ -53,7 +61,7 @@ func (cfg *AccessLogConfig) Validate() error {
 	}
 	for _, token := range logTokenPattern.FindAllString(cfg.Format, -1) {
 		switch strings.Trim(token[1:], "{}") {
-		case "$", "time_iso8601", "request_id", "remote_addr", "host", "request", "request_method", "request_uri", "status", "request_length", "body_bytes_sent", "request_time", "upstream_addr", "upstream_response_time", "upstream_cache_status", "http_user_agent":
+		case "$", "time_iso8601", "request_id", "remote_addr", "host", "request", "request_method", "request_uri", "uri", "upstream_http_x_request_id", "status", "request_length", "body_bytes_sent", "request_time", "upstream_addr", "upstream_response_time", "upstream_cache_status", "http_user_agent":
 		default:
 			return fmt.Errorf("不支持的访问日志变量 %s", token)
 		}
@@ -62,15 +70,20 @@ func (cfg *AccessLogConfig) Validate() error {
 }
 
 type HTTPPolicy struct {
-	RequestHeaders  []HeaderRule  `json:"request_headers,omitempty"`
-	ResponseHeaders []HeaderRule  `json:"response_headers,omitempty"`
-	Rewrites        []Rewrite     `json:"rewrites,omitempty"`
-	ErrorPages      []ErrorPage   `json:"error_pages,omitempty"`
-	CORS            *CORSConfig   `json:"cors,omitempty"`
-	Auth            *ExternalAuth `json:"auth,omitempty"`
-	Proxy           ProxyOptions  `json:"proxy,omitzero"`
-	Compression     *Compression  `json:"compression,omitempty"`
-	Cache           *ProxyCache   `json:"cache,omitempty"`
+	AccessLogOff    bool         `json:"access_log_off,omitempty"`
+	RequestHeaders  []HeaderRule `json:"request_headers,omitempty"`
+	ResponseHeaders []HeaderRule `json:"response_headers,omitempty"`
+	Rewrites        []Rewrite    `json:"rewrites,omitempty"`
+	ErrorPages      []ErrorPage  `json:"error_pages,omitempty"`
+	// Empty inherits. Existing native sites intercept upstream errors by
+	// default. Imported Nginx rules explicitly use "off" unless configured.
+	InterceptErrors   string        `json:"intercept_errors,omitempty"`
+	ReplaceErrorPages bool          `json:"replace_error_pages,omitempty"`
+	CORS              *CORSConfig   `json:"cors,omitempty"`
+	Auth              *ExternalAuth `json:"auth,omitempty"`
+	Proxy             ProxyOptions  `json:"proxy,omitzero"`
+	Compression       *Compression  `json:"compression,omitempty"`
+	Cache             *ProxyCache   `json:"cache,omitempty"`
 }
 
 type ProxyOptions struct {
@@ -148,15 +161,17 @@ type ProxyCache struct {
 }
 
 type ErrorPage struct {
-	Code int    `json:"code"`
-	HTML string `json:"html,omitempty"`
-	Root string `json:"root,omitempty"`
-	File string `json:"file,omitempty"`
+	Code   int    `json:"code"`
+	Named  string `json:"named,omitempty"`  // Internal status route only.
+	Status int    `json:"status,omitempty"` // Zero uses the named return status.
+	HTML   string `json:"html,omitempty"`
+	Root   string `json:"root,omitempty"`
+	File   string `json:"file,omitempty"`
 }
 
 type RouteCondition struct {
 	Source string `json:"source"`
-	Op     string `json:"op"` // eq / ne / regex / iregex / prefix
+	Op     string `json:"op"` // eq / ne / regex / iregex / nregex / niregex / prefix
 	Value  string `json:"value"`
 }
 
@@ -182,6 +197,15 @@ type Rewrite struct {
 	DropQuery   bool             `json:"drop_query,omitempty"`
 	Rematch     bool             `json:"rematch,omitempty"`
 	When        []RouteCondition `json:"when,omitempty"`
+	// Ordered assignments run once after When matches. A set-only step
+	// continues to the next rule without changing the request URI.
+	Set         []RewriteAssignment `json:"set,omitempty"`
+	NginxReturn bool                `json:"nginx_return,omitempty"`
+}
+
+type RewriteAssignment struct {
+	Name  string `json:"name"`
+	Value string `json:"value"`
 }
 
 type Redirect struct {
@@ -239,6 +263,10 @@ func (s *WebConfig) Clone() *WebConfig {
 		c.Maps[i].Cases = slices.Clone(c.Maps[i].Cases)
 	}
 	c.Modules = slices.Clone(s.Modules)
+	if s.RealIP != nil {
+		c.RealIP = new(*s.RealIP)
+		c.RealIP.TrustedProxies = slices.Clone(s.RealIP.TrustedProxies)
+	}
 	if s.AccessLog != nil {
 		c.AccessLog = new(*s.AccessLog)
 	}
@@ -259,6 +287,7 @@ func (s *HTTPPolicy) Clone() *HTTPPolicy {
 	c.Rewrites = slices.Clone(s.Rewrites)
 	for i := range c.Rewrites {
 		c.Rewrites[i].When = slices.Clone(c.Rewrites[i].When)
+		c.Rewrites[i].Set = slices.Clone(c.Rewrites[i].Set)
 	}
 	if s.CORS != nil {
 		c.CORS = new(*s.CORS)

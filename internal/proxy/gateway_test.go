@@ -34,7 +34,7 @@ func TestGatewayVisitorLogin(t *testing.T) {
 			req.AddCookie(c)
 		}
 		w := httptest.NewRecorder()
-		m.serve(site.ListenPort, w, req)
+		m.serve(endpoint{port: site.ListenPort}, w, req)
 		return w
 	}
 	for _, theme := range []string{"linear", "safeline"} {
@@ -94,7 +94,7 @@ func TestGatewayRedirectHotlinkHeaders(t *testing.T) {
 			req.Header.Set("Referer", ref)
 		}
 		w := httptest.NewRecorder()
-		m.serve(site.ListenPort, w, req)
+		m.serve(endpoint{port: site.ListenPort}, w, req)
 		return w
 	}
 	w := get("/a%2Fb?q=a%20b", "")
@@ -177,7 +177,7 @@ func TestGatewayUploadGuard(t *testing.T) {
 		req.Header.Set("Content-Type", writer.FormDataContentType())
 		req.ContentLength = -1
 		w := httptest.NewRecorder()
-		m.serve(site.ListenPort, w, req)
+		m.serve(endpoint{port: site.ListenPort}, w, req)
 		if w.Code != want {
 			t.Fatalf("%s: %d", name, w.Code)
 		}
@@ -191,7 +191,7 @@ func TestGatewayUploadGuard(t *testing.T) {
 	}
 	req := httptest.NewRequest("PUT", "http://app.local/file", strings.NewReader(strings.Repeat("a", 1<<20+1)))
 	w := httptest.NewRecorder()
-	m.serve(site.ListenPort, w, req)
+	m.serve(endpoint{port: site.ListenPort}, w, req)
 	if w.Code != 413 {
 		t.Fatal(w.Code)
 	}

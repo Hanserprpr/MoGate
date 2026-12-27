@@ -16,7 +16,9 @@ import (
 )
 
 func managedRoutes(site model.Site) bool {
-	if site.Web != nil || site.Stream != nil {
+	// Port-only Nginx blocks use the IPv4 wildcard. Keep ordinary public
+	// proxy imports available to operators, without allowing IP rebinding.
+	if site.Web != nil || site.Stream != nil || len(site.ListenAddresses) > 1 || len(site.ListenAddresses) == 1 && site.ListenAddresses[0] != "0.0.0.0" {
 		return true
 	}
 	return slices.ContainsFunc(site.Routes, func(r model.PathRoute) bool {
@@ -35,6 +37,9 @@ var staticSiteForbidden = &clientError{http.StatusForbidden, "运维员不可创
 // A more specific proxy route can hide part of a static tree. Removing that
 // route also changes which files are exposed, even if no root string changes.
 func validateOperatorRoutes(oldSite *model.Site, next model.Site) error {
+	if oldSite != nil && !slices.Equal(oldSite.ListenAddresses, next.ListenAddresses) {
+		return advancedForbidden
+	}
 	advanced := managedRoutes(next) || oldSite != nil && managedRoutes(*oldSite)
 	if advanced {
 		if oldSite == nil || !reflect.DeepEqual(next.Web, oldSite.Web) || !reflect.DeepEqual(next.Stream, oldSite.Stream) ||

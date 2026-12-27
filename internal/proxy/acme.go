@@ -40,12 +40,17 @@ type issuance struct {
 
 func prepareACME(old *acmeState, routes routingTable, s model.Settings, dir string) (*acmeState, error) {
 	domains := make(map[string]bool)
-	for _, v := range routes {
+	hosts := make(map[string]map[string]bool)
+	for key, v := range routes {
 		for host, r := range v.byName {
 			// A wildcard route (or the single-site fallback) must never authorize
 			// signing an arbitrary SNI. autocert doesn't implement DNS-01.
 			if r.site.AutoTLS && !strings.Contains(host, "*") && net.ParseIP(host) == nil && strings.Contains(host, ".") {
 				domains[host] = true
+				if hosts[key.host] == nil {
+					hosts[key.host] = make(map[string]bool)
+				}
+				hosts[key.host][host] = true
 			}
 		}
 	}
@@ -54,10 +59,14 @@ func prepareACME(old *acmeState, routes routingTable, s model.Settings, dir stri
 		if port == 0 {
 			port = 80
 		}
-		if v := routes[port]; v == nil {
-			routes[port] = &vhosts{}
-		} else if v.tlsEnabled {
-			return nil, fmt.Errorf("acme_http_port %d is already configured for HTTPS", port)
+		for addr, names := range hosts {
+			key := endpoint{addr, port}
+			if v := routes[key]; v == nil {
+				routes[key] = &vhosts{}
+			} else if v.tlsEnabled {
+				return nil, fmt.Errorf("acme_http_port %d is already configured for HTTPS", port)
+			}
+			routes[key].acmeHosts = names
 		}
 	}
 	directory := acme.LetsEncryptURL

@@ -22,28 +22,31 @@ import (
 
 type requestKey struct{}
 type requestState struct {
-	location     *pathTarget
-	policy       *compiledPolicy
-	vars         variables
-	effective    *url.URL
-	retryURL     *url.URL
-	redirect     string
-	code         int
-	authHeaders  http.Header
-	preflight    bool
-	node         origin
-	pool         *upstreamPool
-	sticky       *http.Cookie
-	cache        string
-	upstream     string
-	upstreamTime time.Duration
-	attempts     int
-	ip           string
-	request      *http.Request
-	start        time.Time
-	sink         Sink
-	blocked      bool
-	upgraded     bool
+	originResponse bool
+	fixedResponse  *pathTarget
+	originID       string
+	location       *pathTarget
+	policy         *compiledPolicy
+	vars           variables
+	effective      *url.URL
+	retryURL       *url.URL
+	redirect       string
+	code           int
+	authHeaders    http.Header
+	preflight      bool
+	node           origin
+	pool           *upstreamPool
+	sticky         *http.Cookie
+	cache          string
+	upstream       string
+	upstreamTime   time.Duration
+	attempts       int
+	ip             string
+	request        *http.Request
+	start          time.Time
+	sink           Sink
+	blocked        bool
+	upgraded       bool
 }
 
 func (m *Manager) ClientIP(r *http.Request) string {
@@ -72,8 +75,9 @@ func publishEvent(sink Sink, e *model.AttackEvent) {
 	}
 }
 
-func (m *Manager) serve(port int, w http.ResponseWriter, r *http.Request) {
-	v := (*m.routes.Load())[port]
+func (m *Manager) serve(key endpoint, w http.ResponseWriter, r *http.Request) {
+	port := key.port
+	v := (*m.routes.Load())[key]
 	if v == nil || v.tlsEnabled != (r.TLS != nil) {
 		w.Header().Set("Connection", "close")
 		http.Error(w, "Listener configuration changed", http.StatusMisdirectedRequest)
@@ -91,6 +95,12 @@ func (m *Manager) serve(port int, w http.ResponseWriter, r *http.Request) {
 	}
 	if r.TLS == nil && strings.HasPrefix(r.URL.Path, "/.well-known/acme-challenge/") {
 		if a := m.acme.Load(); a != nil && a.open && len(a.domains) > 0 {
+			// A challenge on a different interface or port must never
+			// receive a token from another site's ACME configuration.
+			if host := hostName(r.Host); a.domains[host] && !v.acmeHosts[host] {
+				http.NotFound(w, r)
+				return
+			}
 			a.handler.ServeHTTP(w, r)
 			return
 		}
@@ -113,7 +123,11 @@ func (m *Manager) serve(port int, w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	start := time.Now()
-	ip := m.ClientIP(r)
+	resolver := target.realIP
+	if resolver == nil {
+		resolver = m.resolver.Load()
+	}
+	ip := resolver.Resolve(r)
 	state := &requestState{ip: ip, request: r, start: start, sink: m.sink}
 	status := http.StatusOK
 	writer := &statusWriter{ResponseWriter: w, status: &status}
@@ -128,7 +142,9 @@ func (m *Manager) serve(port int, w http.ResponseWriter, r *http.Request) {
 			if r.Method == http.MethodHead {
 				sent = 0
 			}
-			m.access.record(target, state, status, sent, received.n.Load())
+			if state.location == nil || state.location.Policy == nil || !state.location.Policy.AccessLogOff {
+				m.access.record(target, state, status, sent, received.n.Load())
+			}
 		}()
 	}
 	defer func() {

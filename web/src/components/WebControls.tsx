@@ -111,6 +111,7 @@ export function Conditions({ value, onChange }: { value?: Condition[]; onChange:
             <select className="input" value={c.op} onChange={(e) => patch({ op: e.target.value as Condition['op'] })}>
               <option value="eq">等于</option><option value="ne">不等于</option><option value="prefix">前缀</option>
               <option value="regex">正则</option><option value="iregex">正则忽略大小写</option>
+              <option value="nregex">正则不匹配</option><option value="niregex">正则不匹配（忽略大小写）</option>
             </select>
           </Field>
           <Field label="匹配值"><input className="input num" value={c.value} onChange={(e) => patch({ value: e.target.value })} /></Field>

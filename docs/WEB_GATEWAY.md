@@ -85,6 +85,8 @@
 
 映射表可引用之前定义的变量。每个 `cases` 项可选择 `regex` 和 `ignore_case`，按顺序取第一项，未命中取 `default`。变量名使用小写字母开头，最长 48 个字符。每站最多 32 张表，每表最多 128 项。正则采用 Go RE2 语法，不支持 PCRE 回溯引用和环视断言。
 
+导入时，`set` 和同级的多条 `if` 按顺序执行。条件可使用相等、不等、正则、反向正则与变量真假判断。正则捕获可用于命中分支内的赋值。固定域名后可接保存了原始路径的变量，展开后仍会检查域名和端口。条件 `return` 只发送模板里明确指定的查询参数。正则使用 RE2，仅能拆解前缀匹配位置唯一的部分尾部负向前瞻。嵌套条件和其他不支持的表达式会阻止自动导入。
+
 重写 `code` 为 0 或省略时执行内部改写，目标必须是站内绝对路径。路径规则中的 `rematch: true` 重新匹配，内部查找最多循环 10 轮。301、302、307、308 表示浏览器跳转。重写目标未带查询串时沿用原参数，`drop_query: true` 可丢弃。路径目标 `redirect.location` 直接使用指定模板，需要保留完整路径和查询串时可写 `https://new.example$request_uri`。不要把访客提供的参数用作上游地址。
 
 ## 请求、回源与响应
@@ -156,7 +158,40 @@ Coraza 默认总上限为 1024 KiB，非文件上限为 128 KiB。提高上限�
 
 ### 错误页、压缩和缓存
 
-`error_pages` 的每项用 `code` 匹配一个 400–599 状态码，配置内联 `html` 或同时提供绝对目录 `root` 和以 `/` 开头的 `file`。仅支持不超过 128 KiB 的 HTML 文件。可用占位符 `{{status}}`、`{{message}}`、`{{uri}}` 和 `{{request_id}}`。保留原错误状态，WAF 拦截、验证和维护页仍由相应防护功能生成。
+`error_pages` 的每项用 `code` 匹配一个 400–599 状态码。内联 `html` 或绝对目录 `root` 配合以 `/` 开头的 `file` 支持不超过 128 KiB 的 HTML，保留原错误状态。可用占位符 `{{status}}`、`{{message}}`、`{{uri}}` 和 `{{request_id}}`。WAF 拦截、验证和维护页仍由相应防护功能生成。
+
+也可以用 `named` 指向返回固定错误响应的命名路径。以下禁用站点示例对应 `error_page 502 504 =503 @unavailable`。回源连接失败或超时时返回 503，应用主动返回的 502、504 原样传递。
+
+```json
+{
+  "name": "服务不可用响应",
+  "domains": ["service.example.com"],
+  "listen_port": 18083,
+  "listen_addresses": ["127.0.0.1", "::1"],
+  "mode": "observe",
+  "enabled": false,
+  "upstream": "http://127.0.0.1:9000",
+  "web": {
+    "real_ip": {"header": "X-Forwarded-For", "trusted_proxies": ["192.0.2.10/32"], "recursive": true},
+    "intercept_errors": "off",
+    "error_pages": [
+      {"code": 502, "named": "@unavailable", "status": 503},
+      {"code": 504, "named": "@unavailable", "status": 503}
+    ]
+  },
+  "routes": [{
+    "path": "@unavailable",
+    "status": 503,
+    "status_content_type": "application/json; charset=utf-8",
+    "status_body": "{\"message\":\"请稍后重试\"}",
+    "policy": {"response_headers": [{"name": "Retry-After", "value": "5"}]}
+  }]
+}
+```
+
+- `error_pages[].status` 和命名路径的 `status` 均限 400–599。省略前者时采用命名路径的状态码。内部错误处理只执行一次，不能指向另一组代理或再次重写。
+- `status_body` 按字面值输出，限 128 KiB。支持 `text/plain`、`text/html` 和 `application/json`，可选 UTF-8 字符集。导入时带变量的正文需人工处理。
+- `intercept_errors` 沿用上层设置。原有站点省略时默认拦截匹配的上游错误。导入 Nginx 错误页默认使用 `"off"`，显式指定 `proxy_intercept_errors on` 才会拦截。路径配置 `replace_error_pages: true` 时整组替换上层错误页，导入带独立 `error_page` 的路径时自动开启。
 
 `compression` 可同时打开 `gzip` 与 `brotli`。`level` 为 1–9，默认 4。`min_bytes` 按已知的 Content-Length 判断，`types` 为 MIME 类型数组，可使用 `text/*`。跳过已编码、分段、禁止转换的响应及 SSE、gRPC。静态服务还会优先协商与源文件同样新或更新的 `.gz` 和 `.br` 资源。
 
@@ -236,12 +271,19 @@ Coraza 默认总上限为 1024 KiB，非文件上限为 128 KiB。提高上限�
 
 TCP 与网站主端口或明文跳转监听互斥，UDP 与同端口 HTTP/3 互斥。不同传输协议可独立使用同一个端口号。更新四层规则会终止该规则原有会话，未修改的规则保留会话。启用前检查对应节点端口和网络防火墙。
 
+## 监听地址与真实 IP
+
+网站的 `listen_addresses` 可包含多个地址，例如 `["192.0.2.10","2001:db8::10"]`。同一端口、同一域名可在不同地址绑定独立站点。Nginx 裸端口对应 IPv4 通配地址 `0.0.0.0`，`[::]:端口` 对应 IPv6 通配地址 `::`。清空地址列表会恢复默认监听范围。通配地址不能与覆盖范围内的指定地址混用。HTTPS 和 HTTP/3 需使用相同地址集合。绑定失败会保留当前运行配置。仅绑定非回环 IP 时，本机回环自检不可用。
+
+从 `http`、`server` 导入 `set_real_ip_from`、`real_ip_header` 和 `real_ip_recursive` 后，站点单独使用 `web.real_ip`。站点定义的可信代理列表整体替代上层列表。单个地址转换为 /32 或 /128，默认头为 `X-Real-IP`。直连来源匹配可信网段时才读取该头，默认取最后一跳，递归模式从右向左查找首个不可信地址，遇到无效值即停止。路径级真实 IP、主机名代理和 PROXY 协议需手动处理。
+
 ## 访问日志与模块
 
 `web.access_log: {}` 开启访问日志，移除此对象关闭。日志涵盖匹配到该 HTTP 站点的正常请求、错误响应和拦截请求。握手失败、无匹配站点和早于站点匹配结束的请求不会产生站点访问记录。
 
 - 按站点写入数据目录下的 `access/<站点 ID 摘要>/*.jsonl`。按 UTC 日期或大小轮转，默认 `rotate_mb: 32`、`keep_days: 7`、`keep_files: 14`。配置范围分别为 1–1024 MiB、1–365 天和 1–100 个文件。控制台读取最近 8 MiB，支持关键词、状态码筛选和导出当前结果。
-- `stdout: true` 同时写标准输出，便于交给外部日志采集器。`format` 留空时使用 JSON，自定义时文件内仍保留 JSON 并增加 `line` 字段，标准输出使用自定义文本。支持 `$time_iso8601`、`$request_id`、`$remote_addr`、`$host`、`$request`、`$request_method`、`$request_uri`、`$status`、`$request_length`、`$body_bytes_sent`、`$request_time`、`$upstream_addr`、`$upstream_response_time`、`$upstream_cache_status` 和 `$http_user_agent`。长度统计不含头部，耗时按秒输出。
+- `stdout: true` 同时写标准输出，便于交给外部日志采集器。`format` 留空时使用 JSON，自定义时文件内仍保留 JSON 并增加 `line` 字段，标准输出使用自定义文本。支持 `$uri`、`$upstream_http_x_request_id`、`$time_iso8601`、`$request_id`、`$remote_addr`、`$host`、`$request`、`$request_method`、`$request_uri`、`$status`、`$request_length`、`$body_bytes_sent`、`$request_time`、`$upstream_addr`、`$upstream_response_time`、`$upstream_cache_status` 和 `$http_user_agent`。长度统计不含头部，耗时按秒输出。
+- 导入自定义模板会开启 `limit_client_fields`。未引用访客 IP、查询串或用户代理时，结构化记录会相应清空字段或去掉查询串。路径上的 `access_log off` 关闭匹配该路径后的访问日志，防护事件仍按原策略记录。
 - URI 中常见令牌、密码等查询字段会脱敏。请勿在路径、自定义参数或 User-Agent 中放入机密信息。队列容量 4096，写入跟不上时丢弃日志并增加计数，避免阻塞业务。访问记录和缓存均保存在本机，未纳入配置备份。
 - `web.modules` 按顺序启用已注册模块。内置 `request_id` 为请求和响应设置 X-Request-ID，`deny_trace` 拒绝 TRACE。开发者可在进程初始化时调用 `proxy.RegisterHTTPModule(name, fn)` 注册可信的 Go 函数，签名为 `func(http.ResponseWriter, *http.Request) bool`。返回 false 表示模块已完成响应。自定义模块须编译进服务，控制台不加载外部脚本或 Nginx 二进制模块。
 
@@ -249,8 +291,8 @@ TCP 与网站主端口或明文跳转监听互斥，UDP 与同端口 HTTP/3 互�
 
 1. 保存原配置和独立回退方案。通过「从 Nginx 导入」粘贴配置或上传文件。也可用 `sudo mogate-ctl import-nginx --dry-run` 预览本机配置。粘贴模式不会访问服务器上的 `include` 文件。扫描模式按原位置展开引用，遇到缺失、循环或过大的引用会告警。
 2. 查看站点、上游、路径和每条指令的转换结果。`converted` 表示已转换，`changed` 表示行为有差异，`skipped` 需手动复核，`unsupported` 表示该配置无法安全转换。核对域名、证书、部署节点、ACL、目标路径和尾斜杠。保留未迁移配置的原服务，直到对应行为完成验证。
-3. 迁移支持常用 `location`、`root`、目录 `alias`、`index`、`try_files`、`rewrite`、`return`、`map`、`upstream`、代理、日志、应用协议和有限的 `stream` 配置。固定认证 URL 可从专用的精确内部路径转换。严格同域名集的 HTTP 跳转可并入 443 站点。绑定特定网卡、嵌套路径、动态回源地址、复杂条件和任意第三方模块需要单独处理。配置转换不会搬运应用文件或自动启动应用进程。四层导入可保留一组允许来源后接 `deny all` 的规则，以及 `hostnames` 映射中的域名和前置通配符。混用多层来源限制或上下行不同限速时请手动核对。参考 [Nginx 四层访问控制](https://nginx.org/en/docs/stream/ngx_stream_access_module.html)和[四层域名映射](https://nginx.org/en/docs/stream/ngx_stream_map_module.html)。
-4. 默认导入禁用的站点。在空闲端口逐个验证首页、静态资源、API 查询与上传、长连接、认证拒绝、错误页、跳转、缓存和证书。检查上游收到的 URI、Host 和相关标头。四层服务额外检查允许与拒绝来源、SNI 目标和超时。确认后再调整流量入口，保留原配置供回退。
+3. 迁移支持常用 `location`、`root`、目录 `alias`、`index`、`try_files`、`rewrite`、`return`、`map`、`upstream`、代理、日志、应用协议和有限的 `stream` 配置。固定认证 URL 可从专用的精确内部路径转换。域名与监听地址集合均相同的简单 HTTP 跳转可并入 443 站点。嵌套路径、动态回源地址、复杂条件和任意第三方模块需要单独处理。配置转换不会搬运应用文件或自动启动应用进程。四层导入可保留一组允许来源后接 `deny all` 的规则，以及 `hostnames` 映射中的域名和前置通配符。混用多层来源限制或上下行不同限速时请手动核对。参考 [Nginx 四层访问控制](https://nginx.org/en/docs/stream/ngx_stream_access_module.html)和[四层域名映射](https://nginx.org/en/docs/stream/ngx_stream_map_module.html)。
+4. 使用 `sudo mogate-ctl import-nginx --drafts --dry-run` 查看待核对项。去掉 `--dry-run` 并确认后会保存可导入项和禁用草稿。管理员在站点编辑器核对差异后才能启用草稿。冲突和不支持的配置仍会跳过。在空闲端口逐个验证首页、静态资源、API 查询与上传、长连接、认证拒绝、错误页、跳转、缓存和证书。检查上游收到的 URI、Host 和相关标头。四层服务额外检查允许与拒绝来源、SNI 目标和超时。确认后再调整流量入口，保留原配置供回退。
 
 详细接口见 [API 契约](API_SPEC.md#3-防护站点管理-apiv1sites)。迁移语义可参考 [Nginx 核心模块](https://nginx.org/en/docs/http/ngx_http_core_module.html)、[变量映射](https://nginx.org/en/docs/http/ngx_http_map_module.html)和[认证子请求](https://nginx.org/en/docs/http/ngx_http_auth_request_module.html)。应用协议实现参考 [FastCGI](https://fastcgi-archives.github.io/FastCGI_Specification.html)、[uWSGI](https://uwsgi-docs.readthedocs.io/en/latest/Protocol.html) 和 [SCGI](https://python.ca/scgi/protocol.txt)。
 

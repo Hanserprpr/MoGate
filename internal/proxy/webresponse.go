@@ -109,7 +109,12 @@ func (w *contentWriter) WriteHeader(code int) {
 	h, s := w.Header(), w.state
 	w.out = w.ResponseWriter
 	if !s.blocked {
-		if err := s.headers(h, nil, s.policy.ResponseHeaders); err != nil {
+		target, status := w.route.fixedError(s, code)
+		headers := s.policy.ResponseHeaders
+		if target != nil {
+			headers = target.policy.ResponseHeaders
+		}
+		if err := s.headers(h, nil, headers); err != nil {
 			clear(h)
 			w.replaced = true
 			w.ResponseWriter.WriteHeader(400)
@@ -124,21 +129,18 @@ func (w *contentWriter) WriteHeader(code int) {
 		if s.cache != "" {
 			h.Set("X-MoGate-Cache", s.cache)
 		}
-		if code >= 400 && len(s.policy.ErrorPages) > 0 {
+		if target != nil {
+			body, typ := target.StatusBody, target.StatusContentType
+			if typ == "" {
+				body, typ = http.StatusText(status)+"\n", "text/plain; charset=utf-8"
+			}
+			w.writeError(status, typ, body)
+			return
+		}
+		if code >= 400 && len(s.policy.ErrorPages) > 0 && (!s.originResponse || s.policy.InterceptErrors != "off") {
 			if body := w.route.errorDocument(s, code); body != "" {
-				for _, name := range []string{"Content-Encoding", "Content-Range", "ETag", "Last-Modified", "Accept-Ranges", "Content-Disposition", "Trailer", "Location"} {
-					h.Del(name)
-				}
-				h.Set("Content-Type", "text/html; charset=utf-8")
 				h.Set("Cache-Control", "no-store")
-				h.Set("Content-Length", strconv.Itoa(len(body)))
-				h.Set("X-Content-Type-Options", "nosniff")
-				h.Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; img-src data:; frame-ancestors 'none'; sandbox")
-				w.replaced = true
-				w.ResponseWriter.WriteHeader(code)
-				if s.request.Method != "HEAD" {
-					_, _ = io.WriteString(w.ResponseWriter, body)
-				}
+				w.writeError(code, "text/html; charset=utf-8", body)
 				return
 			}
 		}
@@ -155,6 +157,50 @@ func (w *contentWriter) WriteHeader(code int) {
 		}
 	}
 	w.ResponseWriter.WriteHeader(code)
+}
+
+// Only status handlers can be selected here. Resolve once and stop, even
+// when the handler's status is also listed in an inherited error_page.
+func (r *route) fixedError(s *requestState, code int) (*pathTarget, int) {
+	if s.fixedResponse != nil {
+		return s.fixedResponse, code
+	}
+	if code < 400 || s.policy == nil || s.originResponse && s.policy.InterceptErrors == "off" {
+		return nil, 0
+	}
+	for _, page := range s.policy.ErrorPages {
+		if page.Code != code {
+			continue
+		}
+		t := r.named[page.Named]
+		if t == nil {
+			return nil, 0
+		}
+		if page.Status != 0 {
+			return t, page.Status
+		}
+		return t, t.Status
+	}
+	return nil, 0
+}
+
+func (w *contentWriter) writeError(code int, typ, body string) {
+	h := w.Header()
+	for _, name := range []string{"Content-Encoding", "Content-Range", "ETag", "Last-Modified", "Accept-Ranges", "Content-Disposition", "Trailer", "Location"} {
+		h.Del(name)
+	}
+	h.Set("Content-Type", typ)
+	if h.Get("Cache-Control") == "" {
+		h.Set("Cache-Control", "no-store")
+	}
+	h.Set("Content-Length", strconv.Itoa(len(body)))
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; img-src data:; frame-ancestors 'none'; sandbox")
+	w.replaced = true
+	w.ResponseWriter.WriteHeader(code)
+	if w.state.request.Method != "HEAD" {
+		_, _ = io.WriteString(w.ResponseWriter, body)
+	}
 }
 
 func (w *contentWriter) Write(p []byte) (int, error) {

@@ -2,12 +2,62 @@ package model
 
 import (
 	"fmt"
+	"net/netip"
+	"slices"
 	"strings"
 )
 
+// Empty preserves the default dual-stack listener for older configurations.
+// Explicit wildcards are family-specific and must be bound using tcp4/tcp6.
+func (s Site) BindAddresses() []string {
+	if len(s.ListenAddresses) == 0 {
+		return []string{""}
+	}
+	return s.ListenAddresses
+}
+
+func canonicalAddresses(src []string) []string {
+	out := slices.Clone(src)
+	for i, raw := range out {
+		if ip, err := netip.ParseAddr(raw); err == nil {
+			out[i] = ip.String()
+		}
+	}
+	return out
+}
+
+func ValidateListenAddresses(addresses []string) error {
+	if len(addresses) > 32 {
+		return fmt.Errorf("单个站点最多配置 32 个监听地址")
+	}
+	for i, raw := range addresses {
+		ip, err := netip.ParseAddr(raw)
+		if err != nil || ip.Zone() != "" || ip.Is4In6() || ip.IsMulticast() || raw == "255.255.255.255" {
+			return fmt.Errorf("无效的监听 IP 地址 %q", raw)
+		}
+		for _, prev := range addresses[:i] {
+			if listenAddressesOverlap(prev, raw) {
+				return fmt.Errorf("监听地址 %q 和 %q 重复或重叠", prev, raw)
+			}
+		}
+	}
+	return nil
+}
+
+func listenAddressesOverlap(a, b string) bool {
+	if a == "" || b == "" || a == b {
+		return true
+	}
+	x, _ := netip.ParseAddr(a)
+	y, _ := netip.ParseAddr(b)
+	return x == y || x.BitLen() == y.BitLen() && (x.IsUnspecified() || y.IsUnspecified())
+}
+
 // ListenerSet models deployment scope independently of the local sockets.
 // It is used by import previews and by the hub before distributing a policy.
-type ListenerSet struct{ owners map[socket]*bindings }
+type ListenerSet struct {
+	owners map[socket]map[string]*bindings
+}
 
 type socket struct {
 	node    string
@@ -16,8 +66,8 @@ type socket struct {
 	anyNode bool
 }
 type bindings struct {
-	opaque, http, tls, h3 string
-	domains               map[string]string
+	owner, opaque, http, tls, h3 string
+	domains                      map[string]string
 }
 type listener struct {
 	port             int
@@ -61,7 +111,7 @@ func bindingDomain(d string) string {
 
 func (set *ListenerSet) Add(site Site) {
 	if set.owners == nil {
-		set.owners = make(map[socket]*bindings)
+		set.owners = make(map[socket]map[string]*bindings)
 	}
 	name := site.Name
 	if name == "" {
@@ -69,24 +119,29 @@ func (set *ListenerSet) Add(site Site) {
 	}
 	for _, l := range listeners(site) {
 		for _, key := range l.keys(site.NodeID, true) {
-			b := set.owners[key]
-			if b == nil {
-				b = &bindings{domains: map[string]string{}}
-				set.owners[key] = b
+			if set.owners[key] == nil {
+				set.owners[key] = make(map[string]*bindings)
 			}
-			switch {
-			case l.opaque:
-				b.opaque = name
-			case l.udp:
-				b.h3 = name
-			default:
-				if l.tls {
-					b.tls = name
-				} else {
-					b.http = name
+			for _, addr := range site.BindAddresses() {
+				b := set.owners[key][addr]
+				if b == nil {
+					b = &bindings{owner: name, domains: map[string]string{}}
+					set.owners[key][addr] = b
 				}
-				for _, d := range site.Domains {
-					b.domains[bindingDomain(d)] = name
+				switch {
+				case l.opaque:
+					b.opaque = name
+				case l.udp:
+					b.h3 = name
+				default:
+					if l.tls {
+						b.tls = name
+					} else {
+						b.http = name
+					}
+					for _, d := range site.Domains {
+						b.domains[bindingDomain(d)] = name
+					}
 				}
 			}
 		}
@@ -96,35 +151,48 @@ func (set *ListenerSet) Add(site Site) {
 func (set *ListenerSet) Conflict(site Site) string {
 	for _, l := range listeners(site) {
 		for _, key := range l.keys(site.NodeID, false) {
-			b := set.owners[key]
-			if b == nil {
-				continue
-			}
-			name, subject := b.opaque, "TCP"
-			switch {
-			case l.udp:
-				subject = "UDP"
-				if l.opaque && b.h3 != "" {
-					name = b.h3
-				}
-			case b.opaque != "":
-			case (l.opaque || l.tls) && b.http != "":
-				name = b.http
-			case (l.opaque || !l.tls) && b.tls != "":
-				name = b.tls
-			case !l.opaque:
-				for _, d := range site.Domains {
-					if n := b.domains[bindingDomain(d)]; n != "" {
-						name = n
-						subject = "域名 " + d
-						break
+			for _, addr := range site.BindAddresses() {
+				for other, b := range set.owners[key] {
+					if !listenAddressesOverlap(addr, other) {
+						continue
+					}
+					if addr != other {
+						return fmt.Sprintf("端口 %d 的监听范围与站点「%s」重叠，请将通配和指定地址分开配置", l.port, b.owner)
+					}
+					if conflict := b.conflict(l, site.Domains); conflict != "" {
+						return conflict
 					}
 				}
 			}
-			if name != "" {
-				return fmt.Sprintf("%s 与站点「%s」的监听端口 %d 冲突", subject, name, l.port)
+		}
+	}
+	return ""
+}
+
+func (b *bindings) conflict(l listener, domains []string) string {
+	name, subject := b.opaque, "TCP"
+	switch {
+	case l.udp:
+		subject = "UDP"
+		if l.opaque && b.h3 != "" {
+			name = b.h3
+		}
+	case b.opaque != "":
+	case (l.opaque || l.tls) && b.http != "":
+		name = b.http
+	case (l.opaque || !l.tls) && b.tls != "":
+		name = b.tls
+	case !l.opaque:
+		for _, d := range domains {
+			if n := b.domains[bindingDomain(d)]; n != "" {
+				name = n
+				subject = "域名 " + d
+				break
 			}
 		}
+	}
+	if name != "" {
+		return fmt.Sprintf("%s 与站点「%s」的监听端口 %d 冲突", subject, name, l.port)
 	}
 	return ""
 }

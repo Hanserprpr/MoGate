@@ -34,7 +34,7 @@ func TestVisitorPageThemes(t *testing.T) {
 
 	get := func(host string) *httptest.ResponseRecorder {
 		rec := httptest.NewRecorder()
-		m.serve(block.ListenPort, rec, httptest.NewRequest("GET", "http://"+host+".local/", nil))
+		m.serve(endpoint{port: block.ListenPort}, rec, httptest.NewRequest("GET", "http://"+host+".local/", nil))
 		return rec
 	}
 	if got := get("waiting"); got.Code != 204 {

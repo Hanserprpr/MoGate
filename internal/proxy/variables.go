@@ -21,12 +21,15 @@ type variables struct {
 	request   *http.Request
 	effective *url.URL
 	query     url.Values
+	rawQuery  map[string]string
 	ip        string
 	id        string
 	port      int
 	proxyHost string
 	custom    map[string]string
 	captures  []string
+	named     *regexp.Regexp
+	nginxIf   bool
 }
 
 func variableName(s string) string { return strings.Trim(s[1:], "{}") }
@@ -110,6 +113,22 @@ func (v *variables) value(k string) string {
 		return req.Header.Get(name)
 	}
 	if arg, ok := strings.CutPrefix(k, "arg_"); ok {
+		// nginx $arg_name selects the first wire value and never URL-decodes
+		// it. Do not change decoded arguments in native route templates.
+		if v.nginxIf {
+			if v.rawQuery == nil {
+				v.rawQuery = make(map[string]string)
+				for pair := range strings.SplitSeq(u.RawQuery, "&") {
+					if key, value, ok := strings.Cut(pair, "="); ok {
+						key = strings.ToLower(key)
+						if _, seen := v.rawQuery[key]; !seen {
+							v.rawQuery[key] = value
+						}
+					}
+				}
+			}
+			return v.rawQuery[strings.ToLower(arg)]
+		}
 		if v.query == nil {
 			v.query = u.Query()
 		}
@@ -117,6 +136,11 @@ func (v *variables) value(k string) string {
 	}
 	if n, err := strconv.Atoi(k); err == nil && n > 0 && n < len(v.captures) {
 		return v.captures[n]
+	}
+	if v.named != nil {
+		if n := v.named.SubexpIndex(k); n > 0 && n < len(v.captures) {
+			return v.captures[n]
+		}
 	}
 	return v.custom[k]
 }
@@ -127,6 +151,7 @@ func (s *requestState) setEffective(u *url.URL) {
 	s.effective = u
 	s.vars.effective = u
 	s.vars.query = nil
+	s.vars.rawQuery = nil
 }
 
 func (v *variables) expand(s string) (string, error) {
@@ -280,8 +305,8 @@ func compileConditions(input []model.RouteCondition, names map[string]bool) ([]c
 		item := condition{RouteCondition: c}
 		switch c.Op {
 		case "eq", "ne", "prefix":
-		case "regex", "iregex":
-			re, err := expression(c.Value, c.Op == "iregex")
+		case "regex", "iregex", "nregex", "niregex":
+			re, err := expression(c.Value, c.Op == "iregex" || c.Op == "niregex")
 			if err != nil {
 				return nil, err
 			}
@@ -301,8 +326,20 @@ func matchesAll(conditions []condition, v *variables) (bool, error) {
 			return false, err
 		}
 		if c.Op == "eq" && actual != c.Value || c.Op == "ne" && actual == c.Value ||
-			c.Op == "prefix" && !strings.HasPrefix(actual, c.Value) || c.pattern != nil && !c.pattern.MatchString(actual) {
+			c.Op == "prefix" && !strings.HasPrefix(actual, c.Value) {
 			return false, nil
+		}
+		if c.pattern != nil {
+			negative := c.Op == "nregex" || c.Op == "niregex"
+			if v.nginxIf && !negative {
+				v.captures = c.pattern.FindStringSubmatch(actual)
+				if v.captures == nil {
+					return false, nil
+				}
+				v.named = c.pattern
+			} else if c.pattern.MatchString(actual) == negative {
+				return false, nil
+			}
 		}
 	}
 	return true, nil

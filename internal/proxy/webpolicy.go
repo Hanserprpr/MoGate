@@ -22,8 +22,9 @@ type compiledPolicy struct {
 
 type rewriteRule struct {
 	model.Rewrite
-	re         *regexp.Regexp
-	conditions []condition
+	re           *regexp.Regexp
+	conditions   []condition
+	returnOrigin string
 }
 
 func validField(name string, request bool) bool {
@@ -136,8 +137,11 @@ func checkLocation(dest string, names map[string]bool, groups int, external bool
 	return fmt.Errorf("重写目标必须是本地绝对路径，跳转也可使用固定 HTTP(S) 地址")
 }
 
-func compilePolicy(p model.HTTPPolicy, names map[string]bool) (*compiledPolicy, error) {
+func compilePolicy(p model.HTTPPolicy, names, mapNames map[string]bool) (*compiledPolicy, error) {
 	c := &compiledPolicy{HTTPPolicy: p}
+	if err := c.compileRewrites(names, mapNames); err != nil {
+		return nil, err
+	}
 	if err := validateProxy(p.Proxy); err != nil {
 		return nil, err
 	}
@@ -185,28 +189,21 @@ func compilePolicy(p model.HTTPPolicy, names map[string]bool) (*compiledPolicy, 
 			c.cache = newResponseCache(*cache)
 		}
 	}
-	if len(p.Rewrites) > 64 || len(p.ErrorPages) > 32 {
-		return nil, fmt.Errorf("最多允许 64 条重写和 32 个错误页")
+	if len(p.ErrorPages) > 32 {
+		return nil, fmt.Errorf("最多允许 32 个错误页")
 	}
-	for _, rule := range p.Rewrites {
-		re, err := expression(rule.Pattern, rule.IgnoreCase)
-		if err != nil {
-			return nil, err
-		}
-		if rule.Code != 0 && !model.ValidRedirect(rule.Code) {
-			return nil, fmt.Errorf("重写状态码无效")
-		}
-		if err := checkLocation(rule.Replacement, names, re.NumSubexp(), rule.Code != 0); err != nil {
-			return nil, err
-		}
-		conditions, err := compileConditions(rule.When, names)
-		if err != nil {
-			return nil, err
-		}
-		c.rewrites = append(c.rewrites, rewriteRule{rule, re, conditions})
+	if p.InterceptErrors != "" && p.InterceptErrors != "on" && p.InterceptErrors != "off" {
+		return nil, fmt.Errorf("intercept_errors 仅支持 on 或 off")
 	}
 	for _, page := range p.ErrorPages {
-		if page.Code < 400 || page.Code > 599 || len(page.HTML) > 128<<10 ||
+		if page.Named != "" {
+			if page.Code < 400 || page.Code > 599 || page.Status != 0 && (page.Status < 400 || page.Status > 599) ||
+				page.HTML != "" || page.Root != "" || page.File != "" {
+				return nil, fmt.Errorf("命名错误页仅支持 4xx/5xx 状态码，不可同时指定 HTML 或文件")
+			}
+			continue
+		}
+		if page.Code < 400 || page.Code > 599 || page.Status != 0 || len(page.HTML) > 128<<10 ||
 			(page.HTML == "") == (page.File == "") || page.File != "" && (!model.ValidDocumentRoot(page.Root) || !strings.HasPrefix(page.File, "/") ||
 			!validRoutePath(page.File) || strings.Contains(page.File, "/.") || !isErrorDocument(page.File)) {
 			return nil, fmt.Errorf("错误页需使用 400 到 599 状态码及 HTML 内容或站点内 HTML 文件")
@@ -229,7 +226,14 @@ func inheritPolicy(base model.HTTPPolicy, local *model.HTTPPolicy) model.HTTPPol
 	}
 	base.RequestHeaders = slices.Concat(base.RequestHeaders, local.RequestHeaders)
 	base.ResponseHeaders = slices.Concat(base.ResponseHeaders, local.ResponseHeaders)
-	base.ErrorPages = slices.Concat(local.ErrorPages, base.ErrorPages)
+	if local.ReplaceErrorPages {
+		base.ErrorPages = local.ErrorPages
+	} else {
+		base.ErrorPages = slices.Concat(local.ErrorPages, base.ErrorPages)
+	}
+	if local.InterceptErrors != "" {
+		base.InterceptErrors = local.InterceptErrors
+	}
 	base.Rewrites = local.Rewrites
 	if local.CORS != nil {
 		base.CORS = local.CORS

@@ -1,6 +1,7 @@
 package nginximport
 
 import (
+	"maps"
 	"net"
 	"reflect"
 	"slices"
@@ -12,6 +13,7 @@ import (
 
 func (c *ImportCandidate) reject(message string) {
 	c.Supported = false
+	c.rejections++
 	c.Warnings = append(c.Warnings, message)
 }
 
@@ -31,7 +33,11 @@ const (
 )
 
 type content struct {
+	assigned                   map[string]bool
+	localTrust                 bool
 	status                     int
+	statusBody                 string
+	format                     responseFormat
 	unsupported, manual        bool
 	report                     []DirectiveReport
 	root, index, target        string
@@ -72,7 +78,9 @@ func httpsRedirect(d directive) int {
 func (c *ImportCandidate) readContent(nodes []directive, parent content, scope contentScope, label string) content {
 	v := content{root: parent.root, index: parent.index, indexes: parent.indexes, cacheSeconds: parent.cacheSeconds, autoIndex: parent.autoIndex}
 	v.cacheDefaults, v.cacheEnabled, v.formats = parent.cacheDefaults, parent.cacheEnabled, parent.formats
+	v.format = parent.format
 	v.inheritedCompression = parent.web.Compression
+	v.assigned = parent.assigned
 	v.retryOff, v.triesSet = parent.retryOff, parent.triesSet
 	if scope == httpScope {
 		v.formats = make(map[string]string)
@@ -92,6 +100,7 @@ func (c *ImportCandidate) readContent(nodes []directive, parent content, scope c
 	// Nginx inherits each header directive group only if that directive
 	// is absent at the child level. proxy_hide_header is independent.
 	added := func(h model.HeaderRule) bool { return h.Op == "add" }
+	ownNames := false
 	inheritedRequest := len(parent.web.RequestHeaders) != 0
 	inheritedResponse := slices.ContainsFunc(parent.web.ResponseHeaders, added)
 	for _, d := range nodes {
@@ -107,7 +116,18 @@ func (c *ImportCandidate) readContent(nodes []directive, parent content, scope c
 			shadowed, inheritedResponse = true, false
 			v.web.ResponseHeaders = slices.DeleteFunc(v.web.ResponseHeaders, added)
 		}
+		beforeRules := len(v.web.Rewrites)
 		status, detail := v.directive(d, scope)
+		if rules := v.web.Rewrites; len(rules) > beforeRules && len(rules[len(rules)-1].Set) != 0 {
+			if !ownNames {
+				v.assigned = make(map[string]bool, len(parent.assigned)+1)
+				maps.Copy(v.assigned, parent.assigned)
+				ownNames = true
+			}
+			for _, set := range rules[len(rules)-1].Set {
+				v.assigned[set.Name] = true
+			}
+		}
 		if shadowed && scope == locationScope && status != "unsupported" {
 			// A native path policy runs after the site policy. It cannot
 			// reset a header group for this location alone.
@@ -115,7 +135,7 @@ func (c *ImportCandidate) readContent(nodes []directive, parent content, scope c
 			status = "changed"
 			detail = strings.TrimSpace(detail + " " + label + " 设置了 " + d.name + "，Nginx 不继承上层同组指令。墨关会先执行站点标头规则，请手动核对。")
 		}
-		if d.name == "error_page" && status == "changed" {
+		if d.name == "error_page" && status == "converted" {
 			v.errorRows = append(v.errorRows, len(c.Report))
 		}
 		if status == "unsupported" {
@@ -143,25 +163,7 @@ func (c *ImportCandidate) readContent(nodes []directive, parent content, scope c
 			v.web.Cache = nil
 		}
 	}
-	for i, d := range v.errorDirectives {
-		reject := func(message string) {
-			c.reject(message)
-			c.Report[v.errorRows[i]] = report(d, label, "unsupported", message)
-		}
-		file := d.arg(len(d.args) - 1)
-		if v.root == "" || !strings.HasPrefix(file, "/") || !(strings.HasSuffix(file, ".htm") || strings.HasSuffix(file, ".html")) {
-			reject("error_page 需要可确定的静态 root 和本地 HTML 文件")
-			continue
-		}
-		for _, value := range d.args[:len(d.args)-1] {
-			code, err := strconv.Atoi(value)
-			if err != nil || code < 400 || code > 599 {
-				reject("error_page 只支持固定的 4xx/5xx 状态码")
-				continue
-			}
-			v.web.ErrorPages = append(v.web.ErrorPages, model.ErrorPage{Code: code, Root: v.root, File: file})
-		}
-	}
+	v.importErrors(c, parent, scope, label)
 	if v.web.HTTP2 && scope == locationScope {
 		if c.Site.Web == nil {
 			c.Site.Web = new(model.WebConfig)
@@ -174,13 +176,12 @@ func (c *ImportCandidate) readContent(nodes []directive, parent content, scope c
 func (v *content) directive(d directive, scope contentScope) (string, string) {
 	arg := d.arg(0)
 	switch d.name {
+	case "set_real_ip_from", "real_ip_header", "real_ip_recursive":
+		return v.realIPDirective(d, scope)
 	case "listen", "server_name":
 		if d.name == "listen" {
-			if host, _, err := net.SplitHostPort(arg); err == nil && host != "" && host != "::" && host != "0.0.0.0" && host != "*" {
-				return "unsupported", "监听绑定了特定接口，不能自动扩大到所有网卡"
-			}
-			if slices.Contains(d.args, "proxy_protocol") || listenPort(arg) == 0 {
-				return "unsupported", "监听地址或 PROXY 协议需要手动处理"
+			if _, _, err := listenAddress(d); err != nil {
+				return "unsupported", err.Error()
 			}
 		}
 		if d.name == "listen" && (slices.Contains(d.args, "http2") || slices.Contains(d.args, "grpc")) {
@@ -240,6 +241,12 @@ func (v *content) directive(d directive, scope contentScope) (string, string) {
 			v.web.HTTP2 = true
 			return "changed", "gRPC 将使用 HTTP/2 转发，消息检查需在防护设置中单独开启"
 		}
+	case "set":
+		set, ok := assignment(d)
+		if !ok || scope == httpScope {
+			return "unsupported", "set 需要站点或路径内的变量名和单个赋值模板"
+		}
+		v.web.Rewrites = append(v.web.Rewrites, model.Rewrite{Set: []model.RewriteAssignment{set}})
 	case "return", "rewrite":
 		if code := httpsRedirect(d); scope == serverScope && code != 0 {
 			v.redirect = true
@@ -248,18 +255,33 @@ func (v *content) directive(d directive, scope contentScope) (string, string) {
 		}
 		if d.name == "return" {
 			code, err := strconv.Atoi(arg)
-			if err == nil && code >= 400 && code < 600 && len(d.args) == 1 {
+			if err == nil && code >= 400 && code < 600 && len(d.args) <= 2 {
+				if v.status != 0 || v.redirectTo != nil || strings.Contains(d.arg(1), "$") {
+					return "unsupported", "错误响应只允许单个 return 和不含变量的固定正文"
+				}
+				v.statusBody = d.arg(1)
 				v.status = code
 				break
 			}
 			if err != nil || !model.ValidRedirect(code) || len(d.args) != 2 {
-				return "unsupported", "return 仅自动迁移 301、302、307、308 和固定目标"
+				return "unsupported", "return 仅支持 301、302、307、308 固定跳转或 4xx/5xx 固定响应"
+			}
+			if v.usesAssignment(d.arg(1)) {
+				v.web.Rewrites = append(v.web.Rewrites, model.Rewrite{NginxReturn: true, Code: code, Replacement: d.arg(1), DropQuery: true})
+				// A local route still requires a fallback. This return is unconditional.
+				if scope == locationScope {
+					v.status = 404
+				}
+				break
 			}
 			v.redirectTo = &model.Redirect{Code: code, Location: d.arg(1)}
 		} else {
 			return v.rewrite(d, nil)
 		}
 	case "if":
+		if scope == httpScope {
+			return "unsupported", "if 仅能在站点或路径内转换"
+		}
 		if scope == serverScope && len(d.body) == 1 && httpsRedirect(d.body[0]) != 0 && strings.Join(d.args, " ") == "($scheme = http)" {
 			v.redirect = true
 			v.web.RedirectCode = httpsRedirect(d.body[0])
@@ -281,12 +303,30 @@ func (v *content) directive(d directive, scope contentScope) (string, string) {
 		if arg != "index.php" {
 			return "unsupported", "fastcgi_index 请改用 index 和固定 PHP 入口"
 		}
+	case "proxy_intercept_errors":
+		if len(d.args) != 1 || arg != "on" && arg != "off" {
+			return "unsupported", "proxy_intercept_errors 只允许 on 或 off"
+		}
+		v.web.InterceptErrors = arg
+	case "default_type", "charset", "charset_types":
+		if arg == "" || d.name != "charset_types" && len(d.args) != 1 {
+			return "unsupported", d.name + " 参数无效"
+		}
+		switch d.name {
+		case "default_type":
+			v.format.mediaType = strings.ToLower(arg)
+		case "charset":
+			v.format.charset = strings.ToLower(arg)
+		case "charset_types":
+			v.format.types = d.args
+		}
+		return "converted", "仅用于固定 return 正文"
 	case "error_page":
 		if len(d.args) < 2 {
 			return "unsupported", "error_page 缺少路径或状态码"
 		}
 		v.errorDirectives = append(v.errorDirectives, d)
-		return "changed", "error_page 转为静态 HTML 错误页，保留原状态码"
+		return "converted", ""
 	case "deny", "allow", "internal", "auth_request", "limit_except", "secure_link", "auth_basic", "proxy_pass_request_body", "satisfy", "ssl_verify_client", "ssl_client_certificate", "proxy_ssl_certificate", "proxy_ssl_certificate_key", "proxy_ssl_trusted_certificate":
 		if arg == "off" && (d.name == "auth_basic" || d.name == "ssl_verify_client" || d.name == "auth_request") {
 			return "changed", "请确认未依赖上层认证例外"
@@ -326,6 +366,9 @@ func (p *parser) addRoute(c *ImportCandidate, r model.PathRoute, v content, loca
 	switch {
 	case v.status != 0:
 		r.Status = v.status
+		if v.statusBody != "" {
+			r.StatusBody, r.StatusContentType = v.statusBody, v.format.contentType()
+		}
 	case v.redirectTo != nil:
 		r.Redirect = v.redirectTo
 	case v.app.Protocol != "":
@@ -437,14 +480,14 @@ func (p *parser) convertRoutes(c *ImportCandidate, nodes []directive, defaults c
 			}
 			hasDefault = true
 		}
-		before := len(c.Warnings)
+		before, rejected := len(c.Warnings), c.rejections
 		local := c.readContent(d.body, base, locationScope, label)
 		p.addRoute(c, r, local, true)
 		status, detail := "converted", ""
 		if len(c.Warnings) > before {
 			status = "changed"
 			detail = c.Warnings[len(c.Warnings)-1]
-			if !c.Supported {
+			if c.rejections > rejected {
 				status = "unsupported"
 			}
 		}
@@ -467,7 +510,8 @@ func (p *parser) convertRoutes(c *ImportCandidate, nodes []directive, defaults c
 	if !hasDefault && (base.root != "" || base.target != "" || base.tryFiles != nil || base.app.Protocol != "" || base.redirectTo != nil || base.status != 0) {
 		p.addRoute(c, model.PathRoute{Path: "/"}, base, false)
 	}
-	if len(c.Site.Routes) == 0 && len(c.Site.Upstreams) == 0 && c.Supported && len(base.web.Rewrites) == 0 {
+	if len(c.Site.Routes) == 0 && len(c.Site.Upstreams) == 0 && c.Supported &&
+		!slices.ContainsFunc(base.web.Rewrites, func(r model.Rewrite) bool { return r.Pattern != "" || r.NginxReturn }) {
 		c.reject("未找到静态目录或代理目标")
 	}
 	return base.redirect, false

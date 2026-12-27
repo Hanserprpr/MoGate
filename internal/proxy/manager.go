@@ -12,7 +12,6 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -54,9 +53,9 @@ type Manager struct {
 	probeSlots   chan struct{}
 	probes       sync.WaitGroup
 	mu           sync.Mutex
-	listeners    map[int]*listener
+	listeners    map[endpoint]*listener
 	streams      map[streamKey]*streamSocket
-	http3        map[int]*h3Listener
+	http3        map[endpoint]*h3Listener
 	draining     map[*http.Server]struct{}
 	closed       bool
 }
@@ -65,9 +64,10 @@ type Manager struct {
 // including chains across different site ports and DNS aliases.
 var via = "1.1 " + model.NewID("mogate")
 
-type routingTable map[int]*vhosts
+type routingTable map[endpoint]*vhosts
 
 type vhosts struct {
+	acmeHosts  map[string]bool
 	byName     map[string]*route
 	only       *route
 	tlsEnabled bool
@@ -76,6 +76,7 @@ type vhosts struct {
 }
 
 type route struct {
+	realIP           *RealIPResolver
 	clientCAs        *x509.CertPool
 	originTLS        *tls.Config
 	customTransports []*http.Transport
@@ -113,7 +114,7 @@ func New(p *engine.Pipeline, sink Sink) *Manager {
 	m := &Manager{
 		pipeline: p, sink: sink, transport: tr, rooms: waitingroom.New(), dataDir: "data",
 		monitors: make(map[*upstreamPool]context.CancelFunc), probeSlots: make(chan struct{}, 16),
-		listeners: make(map[int]*listener), draining: make(map[*http.Server]struct{}),
+		listeners: make(map[endpoint]*listener), draining: make(map[*http.Server]struct{}),
 	}
 	m.routes.Store(&routingTable{})
 	settings := model.Settings{ACMEHTTPPort: 80, ACMEStaging: true, MaxConnsPerIP: 128}
@@ -141,7 +142,7 @@ func (m *Manager) Ports() []int {
 	t := *m.routes.Load()
 	ports := make([]int, 0, len(t))
 	for p := range t {
-		ports = append(ports, p)
+		ports = append(ports, p.port)
 	}
 	for k := range m.streams {
 		ports = append(ports, k.port)
@@ -199,6 +200,9 @@ func compile(site model.Site, tr http.RoundTripper) (*route, error) {
 	if err := coraza.ValidateOverride(site.CRSOverride); err != nil {
 		return nil, err
 	}
+	if err := model.ValidateListenAddresses(site.ListenAddresses); err != nil {
+		return nil, err
+	}
 	if site.ListenPort < 1 || site.ListenPort > 65535 {
 		return nil, errors.New("invalid listen_port")
 	}
@@ -226,6 +230,13 @@ func compile(site model.Site, tr http.RoundTripper) (*route, error) {
 		}
 		if port := site.Web.RedirectPort; port != 0 && (!site.TLSEnabled || !site.ForceHTTPS || port < 1 || port > 65535 || port == site.ListenPort) {
 			return nil, errors.New("HTTP 跳转端口需要启用 HTTPS 和强制跳转，并与 HTTPS 端口不同")
+		}
+		if site.Web.RealIP != nil {
+			resolver, err := siteRealIPResolver(*site.Web.RealIP)
+			if err != nil {
+				return nil, err
+			}
+			r.realIP = resolver
 		}
 		if err := site.Web.AccessLog.Validate(); err != nil {
 			return nil, err
@@ -287,6 +298,9 @@ func compile(site model.Site, tr http.RoundTripper) (*route, error) {
 			}
 		},
 		ModifyResponse: func(resp *http.Response) error {
+			if state, ok := resp.Request.Context().Value(requestKey{}).(*requestState); ok && site.Web != nil && site.Web.AccessLog != nil {
+				state.originID = clip(resp.Header.Get("X-Request-Id"), 256)
+			}
 			if resp.StatusCode == http.StatusSwitchingProtocols {
 				if state, ok := resp.Request.Context().Value(requestKey{}).(*requestState); ok {
 					state.upgraded = true
@@ -300,7 +314,23 @@ func compile(site model.Site, tr http.RoundTripper) (*route, error) {
 			if site.TLSEnabled && site.HTTP3Enabled {
 				resp.Header.Del("Alt-Svc")
 			}
-			return r.inspectResponse(resp)
+			if err := r.inspectResponse(resp); err != nil {
+				return err
+			}
+			if resp.StatusCode >= 400 {
+				if s, ok := resp.Request.Context().Value(requestKey{}).(*requestState); ok && !s.blocked {
+					s.originResponse = true
+					if target, _ := r.fixedError(s, resp.StatusCode); target != nil {
+						// Do not copy an intercepted origin's cookies, trailers or
+						// potentially streaming body into a local error response.
+						_ = resp.Body.Close()
+						resp.Body, resp.Trailer, resp.ContentLength = http.NoBody, nil, 0
+						clear(resp.Header)
+						applySecurityHeaders(resp, site)
+					}
+				}
+			}
+			return nil
 		},
 	}
 	return r, nil
@@ -358,20 +388,25 @@ func stripPassCookie(h http.Header) {
 }
 
 func (t routingTable) add(r *route) error {
-	if err := t.addHost(r, r.site.ListenPort, r.site.TLSEnabled); err != nil {
-		return err
-	}
-	if r.site.Web != nil && r.site.Web.RedirectPort != 0 {
-		return t.addHost(r, r.site.Web.RedirectPort, false)
+	for _, addr := range r.site.BindAddresses() {
+		if err := t.addHost(r, endpoint{addr, r.site.ListenPort}, r.site.TLSEnabled); err != nil {
+			return err
+		}
+		if r.site.Web != nil && r.site.Web.RedirectPort != 0 {
+			if err := t.addHost(r, endpoint{addr, r.site.Web.RedirectPort}, false); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
 }
 
-func (t routingTable) addHost(r *route, port int, tlsEnabled bool) error {
-	v := t[port]
+func (t routingTable) addHost(r *route, key endpoint, tlsEnabled bool) error {
+	port := key.port
+	v := t[key]
 	if v == nil {
 		v = &vhosts{byName: make(map[string]*route), only: r, tlsEnabled: tlsEnabled}
-		t[port] = v
+		t[key] = v
 	} else {
 		if v.tlsEnabled != tlsEnabled {
 			return fmt.Errorf("port %d cannot mix HTTP and HTTPS", port)
@@ -437,14 +472,18 @@ func (m *Manager) reloadLocked(sites []model.Site, settings model.Settings, data
 		if !site.Enabled {
 			continue
 		}
+		if len(site.ImportReview) != 0 {
+			return fmt.Errorf("site %s: 待核对的导入草稿不能启用", site.ID)
+		}
 		if site.Stream != nil {
+			model.NormalizeSite(&site)
 			r, err := validateStreamSite(site)
 			if err != nil {
 				return fmt.Errorf("site %s: %w", site.ID, err)
 			}
-			key := streamKey{r.cfg.Protocol, site.ListenPort}
+			key := streamKey{r.cfg.Protocol, endpoint{site.BindAddresses()[0], site.ListenPort}}
 			if streams[key] != nil {
-				return fmt.Errorf("重复的四层监听 %s %d", key.protocol, key.port)
+				return fmt.Errorf("重复的四层监听 %s %s", key.protocol, key.endpoint)
 			}
 			streams[key] = r
 			continue
@@ -511,7 +550,10 @@ func (m *Manager) reloadLocked(sites []model.Site, settings model.Settings, data
 	if err != nil {
 		return err
 	}
-	pendingStreams, err := m.bindStreams(next, streams)
+	if err := validateSocketSet(next, streams); err != nil {
+		return err
+	}
+	pendingStreams, err := m.bindStreams(streams)
 	if err != nil {
 		return err
 	}
@@ -524,7 +566,7 @@ func (m *Manager) reloadLocked(sites []model.Site, settings model.Settings, data
 	if err != nil {
 		return err
 	}
-	newListeners := make(map[int]*listener)
+	newListeners := make(map[endpoint]*listener)
 	defer func() {
 		for _, h := range newH3 {
 			h.conn.Close()
@@ -534,12 +576,16 @@ func (m *Manager) reloadLocked(sites []model.Site, settings model.Settings, data
 		}
 	}()
 	timeout := time.Duration(settings.SlowHeaderTimeoutSec) * time.Second
-	for port, v := range next {
-		old := m.listeners[port]
+	for key, v := range next {
+		old := m.listeners[key]
 		if old != nil && old.server.ReadHeaderTimeout == timeout && (old.server.Protocols != nil) == v.inspectRPC {
 			continue
 		}
-		ln, err := proxySocket(net.JoinHostPort(m.bindHost, strconv.Itoa(port)), old)
+		network, addr, err := m.socketAddress(key, "tcp")
+		if err != nil {
+			return err
+		}
+		ln, err := proxySocket(network, addr, old)
 		if err != nil {
 			return err
 		}
@@ -550,12 +596,12 @@ func (m *Manager) reloadLocked(sites []model.Site, settings model.Settings, data
 			protocols.SetHTTP2(true)
 			protocols.SetUnencryptedHTTP2(true)
 		}
-		newListeners[port] = &listener{
-			Listener: ln, manager: m, port: port,
+		newListeners[key] = &listener{
+			Listener: ln, manager: m, key: key,
 			ready: make(chan acceptResult), done: make(chan struct{}),
 			server: &http.Server{
 				Protocols:         protocols,
-				Handler:           http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { m.serve(port, w, r) }),
+				Handler:           http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { m.serve(key, w, r) }),
 				ConnContext:       func(ctx context.Context, c net.Conn) context.Context { return pacedContext(fingerprintContext(ctx, c)) },
 				ConnState:         framingState,
 				ReadHeaderTimeout: timeout, ReadTimeout: 60 * time.Second,
@@ -592,17 +638,17 @@ func (m *Manager) reloadLocked(sites []model.Site, settings model.Settings, data
 	m.commitH3(next, newH3)
 	newH3 = nil
 	m.syncProbes(probes)
-	for port, l := range newListeners {
-		if old := m.listeners[port]; old != nil {
+	for key, l := range newListeners {
+		if old := m.listeners[key]; old != nil {
 			m.retire(old)
 		}
-		m.listeners[port] = l
+		m.listeners[key] = l
 		go l.run()
 	}
 	newListeners = nil
-	for port, l := range m.listeners {
-		if next[port] == nil {
-			delete(m.listeners, port)
+	for key, l := range m.listeners {
+		if next[key] == nil {
+			delete(m.listeners, key)
 			m.retire(l)
 		}
 	}
@@ -613,7 +659,7 @@ func (m *Manager) reloadLocked(sites []model.Site, settings model.Settings, data
 // still consult the latest routing table on every request.
 type listener struct {
 	net.Listener
-	port      int
+	key       endpoint
 	server    *http.Server
 	manager   *Manager
 	closeOnce sync.Once
@@ -669,7 +715,7 @@ func (l *listener) acceptLoop() {
 			raw.Close()
 			continue
 		}
-		v := (*l.manager.routes.Load())[l.port]
+		v := (*l.manager.routes.Load())[l.key]
 		if v != nil && v.tlsEnabled {
 			protos := []string{"http/1.1", acme.ALPNProto}
 			if v.inspectRPC {
@@ -712,7 +758,7 @@ func (l *listener) negotiate(ctx context.Context, tc *tls.Conn) {
 func (l *listener) run() {
 	go l.acceptLoop()
 	if err := l.server.Serve(l); err != nil && !errors.Is(err, http.ErrServerClosed) && !errors.Is(err, net.ErrClosed) {
-		log.Printf("proxy port %d stopped: %v", l.port, err)
+		log.Printf("proxy listener %s stopped: %v", l.key, err)
 	}
 }
 

@@ -96,10 +96,15 @@ sha256sum -c --ignore-missing SHA256SUMS && tar -xzf mogate-linux-amd64.tar.gz &
 
 ```bash
 sudo mogate-ctl import-nginx --dry-run
+sudo mogate-ctl import-nginx --drafts --dry-run
 sudo mogate-ctl import-nginx --path '/etc/nginx/conf.d/*.conf' --certs
 ```
 
 `--dry-run` 仅预览。`--path` 支持文件、目录或通配符，多个路径用逗号分隔。`--certs` 会以 root 读取配置引用的证书和私钥并在导入时保存到数据库，仅对可信配置使用。默认导入为禁用状态，网站使用观察模式，四层转发使用透传模式。建议先在空闲端口验证，确认后再切换原端口。
+
+管理菜单第 10 项会同时预览可导入站点和待核对草稿。命令行加 `--drafts` 可获得相同行为，不能和 `--enable` 同用。确认后，草稿保持禁用。管理员可在「编辑站点」核对未转换的指令，解除草稿限制。冲突和不支持的站点仍会跳过。
+
+从 v1.4.0 起，导入时可保留指定监听 IP 和站点级可信代理。正式与演练环境共用域名和端口时，务必保留各自的地址。使用新字段前，请先将主控和所有目标节点升级至 v1.4.0 或更高版本，避免旧节点忽略绑定范围或转发策略。
 
 ### 托管前端并转发 API
 

@@ -209,7 +209,7 @@ func importNginx(cfg config.Config, out io.Writer) (result error) {
 	if err != nil {
 		return err
 	}
-	ready := printNginxPlan(out, plan, sites, cmd.NginxNode)
+	ready := printNginxPlan(out, plan, sites, cmd.NginxNode, cmd.NginxDrafts)
 	if cmd.NginxDryRun {
 		fmt.Fprintln(out, "预览模式（--dry-run），未写入任何站点。")
 		return nil
@@ -256,7 +256,7 @@ func printImportSummary(out io.Writer, ready []model.Site, enabled bool, httpMod
 	fmt.Fprintf(out, "%d 个 TCP/UDP 站点使用四层透传，不执行 HTTP 防护。", streams)
 }
 
-func printNginxPlan(out io.Writer, plan *nginximport.ImportPlan, existing []model.Site, node string) []model.Site {
+func printNginxPlan(out io.Writer, plan *nginximport.ImportPlan, existing []model.Site, node string, drafts bool) []model.Site {
 	fmt.Fprintf(out, "已扫描 %d 个配置文件：\n", len(plan.ScannedFiles))
 	for _, path := range plan.ScannedFiles {
 		fmt.Fprintln(out, "  ", path)
@@ -279,7 +279,11 @@ func printNginxPlan(out io.Writer, plan *nginximport.ImportPlan, existing []mode
 		if c.Supported && !c.Recommended {
 			status = "跳过-需核对"
 		}
-		if c.Recommended {
+		draft := c.Supported && !c.Recommended && len(s.ImportReview) > 0
+		if c.Recommended || drafts && draft {
+			if draft {
+				s.Enabled = false
+			}
 			s.NodeID = node
 			if conflict := bindings.Conflict(s); conflict != "" {
 				c.Conflicts = append(c.Conflicts, conflict)
@@ -290,9 +294,13 @@ func printNginxPlan(out io.Writer, plan *nginximport.ImportPlan, existing []mode
 			if len(c.Conflicts) > 0 {
 				status = "跳过-冲突"
 			} else if err := proxy.ValidateSite(s); err != nil {
+				status = "跳过-不支持"
 				c.Warnings = append(c.Warnings, err.Error())
 			} else {
 				status = "可导入"
+				if draft {
+					status = "禁用草稿"
+				}
 				ready = append(ready, s)
 				bindings.Add(s)
 			}
@@ -321,6 +329,13 @@ func printNginxPlan(out io.Writer, plan *nginximport.ImportPlan, existing []mode
 			dest = "按重写规则处理，未匹配返回 404"
 		}
 		fmt.Fprintf(out, "[%s] %s 端口 %d [%s] → %s\n", status, strings.Join(s.Domains, ", "), s.ListenPort, badge, dest)
+		if len(s.ListenAddresses) > 0 {
+			fmt.Fprintln(out, "  监听地址", strings.Join(s.ListenAddresses, ", "))
+		}
+		if s.Web != nil && s.Web.RealIP != nil {
+			ip := s.Web.RealIP
+			fmt.Fprintf(out, "  真实 IP 请求头 %s，递归 %t，可信代理 %v\n", ip.Header, ip.Recursive, ip.TrustedProxies)
+		}
 		for _, r := range s.Routes {
 			match := "前缀"
 			if !r.Regex && strings.HasPrefix(r.Path, "@") {

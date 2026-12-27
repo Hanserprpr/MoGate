@@ -23,7 +23,7 @@ import (
 // credential cookies or TLS termination are applied to opaque bytes.
 type streamKey struct {
 	protocol string
-	port     int
+	endpoint
 }
 type streamSocket struct {
 	tcp  net.Listener
@@ -64,6 +64,12 @@ func (m *Manager) StreamStatus(id string) StreamStats {
 }
 
 func validateStreamSite(site model.Site) (*streamRule, error) {
+	if err := model.ValidateListenAddresses(site.ListenAddresses); err != nil {
+		return nil, err
+	}
+	if len(site.ListenAddresses) > 1 {
+		return nil, errors.New("四层转发每个站点仅支持一个监听地址")
+	}
 	cfg := *site.Stream.Clone()
 	if site.ListenPort < 1 || site.ListenPort > 65535 || cfg.Protocol != "tcp" && cfg.Protocol != "udp" {
 		return nil, errors.New("四层转发需要 TCP 或 UDP 协议及有效端口")
@@ -100,7 +106,7 @@ func validateStreamSite(site model.Site) (*streamRule, error) {
 		host, port, _ := net.SplitHostPort(addr)
 		n, _ := strconv.Atoi(port)
 		ip := net.ParseIP(host)
-		return n != site.ListenPort || !(strings.EqualFold(host, "localhost") || ip.IsLoopback() || ip.IsUnspecified())
+		return n != site.ListenPort || !(strings.EqualFold(host, "localhost") || ip.IsLoopback() || ip.IsUnspecified() || ip != nil && ip.Equal(net.ParseIP(site.BindAddresses()[0])))
 	}
 	if (cfg.Target != "" || len(cfg.SNI) == 0) && !validate(cfg.Target) {
 		return nil, errors.New("四层目标需要固定的主机:端口，不能指向当前监听端口")
@@ -164,28 +170,21 @@ func (s *streamSocket) close() {
 
 // New sockets are bound before the SQLite transaction, but workers do not
 // start until the transaction succeeds. Unchanged rules retain sessions.
-func (m *Manager) bindStreams(next routingTable, rules map[streamKey]*streamRule) (map[streamKey]*streamSocket, error) {
+func (m *Manager) bindStreams(rules map[streamKey]*streamRule) (map[streamKey]*streamSocket, error) {
 	pending := make(map[streamKey]*streamSocket)
 	for k := range rules {
-		if v := next[k.port]; v != nil && (k.protocol == "tcp" || v.h3Enabled) {
-			for _, sock := range pending {
-				sock.close()
-			}
-			return nil, fmt.Errorf("%s %d 与 HTTP 或 HTTP/3 监听冲突", k.protocol, k.port)
-		}
 		if m.streams[k] != nil {
 			continue
 		}
-		addr := net.JoinHostPort(m.bindHost, strconv.Itoa(k.port))
+		network, addr, err := m.socketAddress(k.endpoint, k.protocol)
 		s := &streamSocket{}
-		var err error
-		if k.protocol == "tcp" {
-			s.tcp, err = net.Listen("tcp", addr)
-		} else {
+		if err == nil && k.protocol == "tcp" {
+			s.tcp, err = net.Listen(network, addr)
+		} else if err == nil {
 			var a *net.UDPAddr
-			a, err = net.ResolveUDPAddr("udp", addr)
+			a, err = net.ResolveUDPAddr(network, addr)
 			if err == nil {
-				s.udp, err = net.ListenUDP("udp", a)
+				s.udp, err = net.ListenUDP(network, a)
 			}
 		}
 		if err != nil {

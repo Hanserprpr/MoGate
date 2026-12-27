@@ -19,7 +19,7 @@ func TestParseHTTP(t *testing.T) {
  http {
  server {listen [::]:80 default_server;server_name App.test;return 308 https://$host$request_uri;}
  server {server_name app.test;rewrite ^ https://app.test permanent;}
- server {listen 80;listen [::]:443 ssl http2;listen 443 quic;
+ server {listen 80;listen 443 ssl http2;listen 443 quic;
  server_name "" _ "app.test" '*.example.test' ~^bad;
  ssl_certificate /no.pem;ssl_certificate_key /no.key;
  location /api { proxy_pass http://different; }
@@ -108,7 +108,7 @@ func TestLocalDiscovery(t *testing.T) {
 		t.Fatal(p, err)
 	}
 	s := p.Candidates[0].Site
-	if s.ListenPort != 8080 || s.Mode != "protect" || !s.Enabled || s.Upstream != "http://localhost:90" {
+	if s.ListenPort != 8080 || s.Mode != "protect" || s.Enabled || !strings.Contains(strings.Join(s.ImportReview, " "), "include") || s.Upstream != "http://localhost:90" {
 		t.Fatal(s)
 	}
 }

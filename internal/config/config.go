@@ -61,6 +61,7 @@ type AdminCommand struct {
 	NginxPath   string
 	NginxMode   string
 	NginxEnable bool
+	NginxDrafts bool
 	NginxCerts  bool
 	NginxDryRun bool
 	NginxNode   string
@@ -100,6 +101,7 @@ func Parse(args []string) (Config, error) {
 	imp := AdminCommand{Name: "import-nginx"}
 	f.StringVar(&imp.NginxPath, "nginx-path", "", "comma-separated files, directories or globs (default: auto-discover)")
 	f.StringVar(&imp.NginxMode, "nginx-mode", "observe", "imported site mode: observe or protect")
+	f.BoolVar(&imp.NginxDrafts, "nginx-drafts", false, "also save reviewable sites as disabled drafts")
 	f.BoolVar(&imp.NginxEnable, "nginx-enable", false, "enable imported sites immediately")
 	f.BoolVar(&imp.NginxCerts, "nginx-certs", false, "read local TLS certificate and key files")
 	f.BoolVar(&imp.NginxDryRun, "nginx-dry-run", false, "preview Nginx sites without writing SQLite")
@@ -174,6 +176,9 @@ func Parse(args []string) (Config, error) {
 	}
 	switch {
 	case *nginx:
+		if imp.NginxDrafts && imp.NginxEnable {
+			return c, errors.New("-nginx-drafts cannot be combined with -nginx-enable")
+		}
 		if imp.NginxMode != "observe" && imp.NginxMode != "protect" {
 			return c, errors.New("-nginx-mode must be observe or protect")
 		}

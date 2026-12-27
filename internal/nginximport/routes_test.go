@@ -94,7 +94,7 @@ func TestUnsupportedLocationNeverAutoImportsPartialSite(t *testing.T) {
 		"location /x { root relative; }":                "绝对目录",
 		"location /x { deny all; }":                     "deny",
 		"location /x { internal; }":                     "internal",
-		"location /x { return 403 custom_body; }":       "return",
+		"location /x { return 403 '$request_uri'; }":    "return",
 		"location /x { } location /x { }":               "重复",
 		"location / { } location / { }":                 "重复",
 		"location / { } location /x { alias /; }":       "根目录",
@@ -103,6 +103,31 @@ func TestUnsupportedLocationNeverAutoImportsPartialSite(t *testing.T) {
 		if c.Recommended || c.Supported || !strings.Contains(strings.Join(c.Warnings, " "), warning) {
 			t.Errorf("%s: supported=%v warnings=%v", body, c.Supported, c.Warnings)
 		}
+	}
+}
+
+func TestReturnFixedBodyAndInheritedErrorPolicy(t *testing.T) {
+	c := parseSite(t, `http {
+		default_type text/plain;
+		charset utf-8;
+		proxy_intercept_errors on;
+		error_page 500 = @parent;
+		server {
+			server_name app.test;
+			error_page 502 504 =503 @msg;
+			location @msg { return 503 custom_body; }
+			location /x { return 403 custom_body; }
+			location / { proxy_intercept_errors off; proxy_pass http://app; }
+		}
+	}`)
+	if !c.Recommended || len(c.Site.Routes) != 3 || c.Site.Web == nil || len(c.Site.Web.ErrorPages) != 2 ||
+		c.Site.Web.ErrorPages[0].Named != "@msg" || c.Site.Web.ErrorPages[1].Status != 503 ||
+		c.Site.Web.InterceptErrors != "on" || c.Site.Routes[2].Policy.InterceptErrors != "off" {
+		t.Fatal(c)
+	}
+	r := c.Site.Routes[1]
+	if r.StatusBody != "custom_body" || r.Status != 403 || r.StatusContentType != "text/plain; charset=utf-8" {
+		t.Fatal(r)
 	}
 }
 

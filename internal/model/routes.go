@@ -3,38 +3,42 @@ package model
 import (
 	"encoding/json"
 	"fmt"
+	"mime"
 	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
+	"unicode/utf8"
 )
 
 // PathRoute has one target. Literal aliases strip the prefix, while a
 // regular expression always keeps the entire path for the target.
 type PathRoute struct {
-	Status        int              `json:"status,omitempty"`
-	Path          string           `json:"path"`
-	Exact         bool             `json:"exact,omitempty"`
-	Regex         bool             `json:"regex,omitempty"`
-	IgnoreCase    bool             `json:"ignore_case,omitempty"`
-	Priority      bool             `json:"priority,omitempty"`
-	When          []RouteCondition `json:"when,omitempty"`
-	Root          string           `json:"root,omitempty"`
-	Alias         bool             `json:"alias,omitempty"`
-	Index         string           `json:"index,omitempty"`
-	Indexes       []string         `json:"indexes,omitempty"`
-	AutoIndex     bool             `json:"autoindex,omitempty"`
-	TryFiles      []string         `json:"try_files,omitempty"`
-	SPA           bool             `json:"spa,omitempty"`
-	CacheSeconds  int              `json:"cache_seconds,omitempty"`
-	Upstreams     []Upstream       `json:"upstreams,omitempty"`
-	StripPrefix   bool             `json:"strip_prefix,omitempty"`
-	AutoSlash     bool             `json:"auto_slash,omitempty"`
-	AutoSlashCode int              `json:"auto_slash_code,omitempty"` // 0 keeps the original 301 behavior
-	App           *AppGateway      `json:"app,omitempty"`
-	Redirect      *Redirect        `json:"redirect,omitempty"`
-	Policy        *HTTPPolicy      `json:"policy,omitempty"`
+	Status            int              `json:"status,omitempty"`
+	StatusBody        string           `json:"status_body,omitempty"`
+	StatusContentType string           `json:"status_content_type,omitempty"`
+	Path              string           `json:"path"`
+	Exact             bool             `json:"exact,omitempty"`
+	Regex             bool             `json:"regex,omitempty"`
+	IgnoreCase        bool             `json:"ignore_case,omitempty"`
+	Priority          bool             `json:"priority,omitempty"`
+	When              []RouteCondition `json:"when,omitempty"`
+	Root              string           `json:"root,omitempty"`
+	Alias             bool             `json:"alias,omitempty"`
+	Index             string           `json:"index,omitempty"`
+	Indexes           []string         `json:"indexes,omitempty"`
+	AutoIndex         bool             `json:"autoindex,omitempty"`
+	TryFiles          []string         `json:"try_files,omitempty"`
+	SPA               bool             `json:"spa,omitempty"`
+	CacheSeconds      int              `json:"cache_seconds,omitempty"`
+	Upstreams         []Upstream       `json:"upstreams,omitempty"`
+	StripPrefix       bool             `json:"strip_prefix,omitempty"`
+	AutoSlash         bool             `json:"auto_slash,omitempty"`
+	AutoSlashCode     int              `json:"auto_slash_code,omitempty"` // 0 keeps the original 301 behavior
+	App               *AppGateway      `json:"app,omitempty"`
+	Redirect          *Redirect        `json:"redirect,omitempty"`
+	Policy            *HTTPPolicy      `json:"policy,omitempty"`
 }
 
 func normalizeUpstreams(nodes []Upstream) []Upstream {
@@ -56,6 +60,40 @@ func ValidDocumentRoot(root string) bool {
 
 func ValidRedirect(code int) bool {
 	return code == 301 || code == 302 || code == 307 || code == 308
+}
+
+// Error handlers are terminal literal responses. Never replay the client's
+// request (especially writes) to a second backend, or recurse into error_page.
+func ValidateErrorTargets(web *WebConfig, routes []PathRoute) error {
+	named := make(map[string]bool)
+	for _, r := range routes {
+		if !r.Regex && strings.HasPrefix(r.Path, "@") && r.Status != 0 && len(r.When) == 0 &&
+			(r.Policy == nil || r.Policy.Auth == nil && len(r.Policy.Rewrites) == 0 && len(r.Policy.ErrorPages) == 0) {
+			named[r.Path] = true
+		}
+	}
+	check := func(p *HTTPPolicy) error {
+		if p == nil {
+			return nil
+		}
+		for _, page := range p.ErrorPages {
+			if page.Named != "" && !named[page.Named] {
+				return fmt.Errorf("error_page %d 需要指向已定义且仅返回固定错误响应的命名路径 %q", page.Code, page.Named)
+			}
+		}
+		return nil
+	}
+	if web != nil {
+		if err := check(&web.HTTPPolicy); err != nil {
+			return err
+		}
+	}
+	for _, r := range routes {
+		if err := check(r.Policy); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func ValidateRoutes(routes []PathRoute) error {
@@ -113,6 +151,15 @@ func ValidateRoutes(routes []PathRoute) error {
 		}
 		if r.Status != 0 && (r.Status < 400 || r.Status > 599) {
 			return fmt.Errorf("路径 %q 仅支持返回 400 到 599 状态码", r.Path)
+		}
+		if r.StatusBody != "" || r.StatusContentType != "" {
+			typ, params, err := mime.ParseMediaType(r.StatusContentType)
+			if r.Status == 0 || len(r.StatusBody) > 128<<10 || !utf8.ValidString(r.StatusBody) ||
+				err != nil || len(r.StatusContentType) > 128 || strings.ContainsAny(r.StatusContentType, "\x00\r\n") ||
+				(typ != "text/plain" && typ != "text/html" && typ != "application/json") ||
+				len(params) > 0 && (len(params) != 1 || !strings.EqualFold(params["charset"], "utf-8")) {
+				return fmt.Errorf("路径 %q 的错误响应需要 4xx/5xx 状态码，正文限 128 KiB UTF-8 文本、HTML 或 JSON", r.Path)
+			}
 		}
 		if r.Redirect != nil && (!ValidRedirect(r.Redirect.Code) || r.Redirect.Location == "") {
 			return fmt.Errorf("路径 %q 跳转地址或状态码无效", r.Path)

@@ -166,3 +166,25 @@ server {
 		f.call("POST", nginxScanLocalPath, `{}`, 403)
 	}
 }
+
+func TestNginxReviewDraft(t *testing.T) {
+	f := setup(t)
+	config := fmt.Sprintf("server {listen %d; server_name review.test; custom_module missing; proxy_pass http://localhost:9000;}", freePort(t))
+	plan := f.call("POST", nginxPreviewPath, fmt.Sprintf(`{"config":%q,"default_enabled":true}`, config), 200)
+	candidate := plan["candidates"].([]any)[0].(map[string]any)
+	site := candidate["site"].(map[string]any)
+	if site["enabled"] != false || !strings.Contains(fmt.Sprint(site["import_review"]), "custom_module") {
+		t.Fatal(candidate)
+	}
+	batch := func(enabled bool) string {
+		site["enabled"] = enabled
+		b, _ := json.Marshal(map[string]any{"sites": []any{site}})
+		return string(b)
+	}
+	f.call("POST", nginxApplyPath, batch(true), 400)
+	saved := f.call("POST", nginxApplyPath, batch(false), 200)["items"].([]any)[0].(map[string]any)
+	f.call("POST", nginxApplyPath, batch(false), 400)
+	path := "/sites/" + saved["id"].(string)
+	f.call("PUT", path, `{"enabled":true}`, 400)
+	f.call("PUT", path, `{"import_review":[],"enabled":true}`, 200)
+}
