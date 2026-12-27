@@ -65,6 +65,7 @@ var auditActions = map[string]string{
 	"POST /events/{id}/ban-ip":                "event.ban",
 	"POST /events/{id}/whitelist":             "event.whitelist",
 	"POST /sites":                             "site.create",
+	"POST /sites/batch":                       "site.batch",
 	"PUT /sites/{id}":                         "site.update",
 	"PATCH /sites/{id}/mode":                  "site.mode",
 	"DELETE /sites/{id}":                      "site.delete",
@@ -130,6 +131,7 @@ func (s *Server) audited(pattern string, fn endpoint) endpoint {
 			entry.Username = currentUser(r).Username
 		}
 		data, err := fn(r)
+		var batchIDs []string
 		if err == nil {
 			entry.Status = "success"
 			switch v := data.(type) {
@@ -150,6 +152,9 @@ func (s *Server) audited(pattern string, fn endpoint) endpoint {
 			case model.Site:
 				entry.Target = v.Name
 				entry.Detail = pattern + " " + v.ID + " mode=" + v.Mode
+			case siteBatchResult:
+				batchIDs = v.ids
+				entry.Detail = pattern + " " + v.operation + " updated=" + strconv.Itoa(v.Updated)
 			case model.IPRule:
 				entry.Target = v.IPCIDR
 				entry.Detail = pattern + " " + v.ID + " " + v.ListType
@@ -163,6 +168,14 @@ func (s *Server) audited(pattern string, fn endpoint) endpoint {
 		}
 		entry.Username = auditLabel(entry.Username)
 		entry.Target = auditLabel(entry.Target)
+		if len(batchIDs) != 0 {
+			// Limit each verified ID separately so later targets remain searchable.
+			labels := make([]string, len(batchIDs))
+			for i, id := range batchIDs {
+				labels[i] = auditLabel(id)
+			}
+			entry.Target = strings.Join(labels, ",")
+		}
 		entry.Detail = auditLabel(entry.Detail)
 		if entry.Target == "" {
 			entry.Target = path

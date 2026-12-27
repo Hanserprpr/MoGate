@@ -283,9 +283,13 @@ func (s *Server) routes() {
 		fn = s.audited(pattern, protected(method, path, fn))
 		s.mux.HandleFunc(method+" /api/v1"+path, func(w http.ResponseWriter, r *http.Request) {
 			data, err := fn(r)
-			if notify && err == nil {
-				if _, bumpErr := s.Store.BumpPolicyRevision(); bumpErr != nil {
-					log.Printf("fleet: policy committed but revision update failed: %v", bumpErr)
+			// Site batches persist their revision in the same transaction.
+			batch, batched := data.(siteBatchResult)
+			if notify && err == nil && (!batched || batch.Updated > 0) {
+				if !batched {
+					if _, bumpErr := s.Store.BumpPolicyRevision(); bumpErr != nil {
+						log.Printf("fleet: policy committed but revision update failed: %v", bumpErr)
+					}
 				}
 				s.cluster.Load().Notify()
 			}
@@ -334,6 +338,7 @@ func (s *Server) routes() {
 	route("POST /sites/{id}/dlp-preview", s.dlpPreview)
 	route("GET /system/dlp/stats", s.dlpStats)
 	route("GET /sites", s.listSites)
+	route("POST /sites/batch", s.changeSiteBatch)
 	s.registerNginxPreview()
 	route("POST /sites/import/nginx/apply", s.applyNginxImport)
 	route("GET /sites/{id}/cert/status", s.certStatus)

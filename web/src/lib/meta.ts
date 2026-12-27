@@ -134,6 +134,7 @@ const AUDIT_LABELS: Record<string, string> = {
   'event.whitelist': '一键加白',
   'site.create': '新建站点',
   'site.update': '编辑站点',
+  'site.batch': '批量管理站点',
   'site.mode': '切换模式或引擎',
   'site.delete': '删除站点',
   'site.waiting_room.clear': '清空等候室',

@@ -1,3 +1,4 @@
+import { GroupedSites } from '../components/GroupedSites'
 import { DeploymentField } from '../components/DeploymentField'
 import { RuntimeDialog } from '../components/SiteRuntime'
 import { StreamForm, StreamPanel } from '../components/StreamPanel'
@@ -89,6 +90,7 @@ const modeLabel = (m: (typeof MODES)[number]) =>
   )
 
 interface CardProps {
+  checkbox: ReactNode
   site: Site
   nodeLabel?: string
   engines: EngineMap | undefined
@@ -152,11 +154,13 @@ export default function Sites() {
     })
     if (ok && (await run('delete', () => api.del(`/sites/${s.id}`), `已删除站点「${s.name}」`))) void q.reload()
   }
-  const props = (s: Site): CardProps => ({
+  const peak = sites.reduce((max, s) => Math.max(max, s.requests_24h), 1)
+  const props = (s: Site, checkbox: ReactNode): CardProps => ({
+    checkbox,
     site: s,
     nodeLabel: showNodes ? nodeLabel(deploymentNode(s)) : undefined,
     engines,
-    peak: Math.max(1, ...(q.data?.items ?? []).map((x) => x.requests_24h)),
+    peak,
     onUpdate: (next) => q.setData((d) => ({ items: (d.items ?? []).map((x) => (x.id === next.id ? next : x)) })),
     onRuntime: () => setRuntime(s),
     onEdit: () => setEditing(s),
@@ -206,37 +210,41 @@ export default function Sites() {
                 填写域名和监听端口，选择托管静态文件、代理后端服务，或按请求路径分流。
               </Empty>
             </div>
-          ) : view === 'grid' ? (
-            <div className="grid gap-4 lg:grid-cols-2 2xl:grid-cols-3">
-              {visible.map((s) => (
-                <SiteCard key={s.id} {...props(s)} />
-              ))}
-            </div>
           ) : (
-            <div className="card overflow-x-auto">
-              <table className="tbl tbl-pinned min-w-[1300px]">
-                <caption className="sr-only">防护站点</caption>
-                <thead>
-                  <tr>
-                    <th scope="col">启用</th>
-                    <th scope="col">站点</th>
-                    <th scope="col">监听与路由</th>
-                    <th scope="col">防护模式</th>
-                    <th scope="col">防护能力</th>
-                    <th scope="col" className="text-right!">24h 请求</th>
-                    <th scope="col" className="text-right!">24h 拦截</th>
-                    <th scope="col">
-                      <span className="sr-only">操作</span>
-                    </th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {visible.map((s) => (
-                    <SiteRow key={s.id} {...props(s)} />
+            <GroupedSites key={nodeId} sites={visible} grid={view === 'grid'} nodeLabel={nodeLabel} reload={reload} stale={!!q.error}>
+              {(members, label, checkbox) => view === 'grid' ? (
+                <div className={cx('grid gap-4', members.length > 1 && 'lg:grid-cols-2', members.length > 2 && '2xl:grid-cols-3')}>
+                  {members.map((s) => (
+                    <SiteCard key={s.id} {...props(s, checkbox(s))} />
                   ))}
-                </tbody>
-              </table>
-            </div>
+                </div>
+              ) : (
+                <div className="card overflow-x-auto">
+                  <table className="tbl tbl-pinned min-w-[1300px]">
+                    <caption className="sr-only">{label} 防护站点</caption>
+                    <thead>
+                      <tr>
+                        <th scope="col">站点状态</th>
+                        <th scope="col">站点</th>
+                        <th scope="col">监听与路由</th>
+                        <th scope="col">防护模式</th>
+                        <th scope="col">防护能力</th>
+                        <th scope="col" className="text-right!">24h 请求</th>
+                        <th scope="col" className="text-right!">24h 拦截</th>
+                        <th scope="col">
+                          <span className="sr-only">操作</span>
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {members.map((s) => (
+                        <SiteRow key={s.id} {...props(s, checkbox(s))} />
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </GroupedSites>
           )
         }
       </Async>
@@ -301,15 +309,15 @@ function SiteCard(p: CardProps) {
   const days = certDaysLeft(s.cert_expires_at)
   const rate = s.requests_24h ? s.blocked_24h / s.requests_24h : 0
   return (
-    <article className="card flex min-w-0 flex-col" style={tone(s.enabled ? MODE_COLOR[s.mode] : '--text-muted')} aria-label={s.name}>
-      <header className="flex items-center gap-2 px-5 py-3.5">
-        <span className="tile relative mr-1">
+    <article className="card flex min-w-0 scroll-mt-40 flex-col" style={tone(s.enabled ? MODE_COLOR[s.mode] : '--text-muted')} aria-label={s.name}>
+      <header className="flex items-center gap-2 px-3 py-3.5 sm:px-5">
+        {p.checkbox || <span className="tile relative mr-1">
           <Globe size={17} aria-hidden />
           <span className={cx('lamp absolute right-0 bottom-0 size-2! ring-2 ring-surface', s.enabled && s.mode === 'protect' && 'animate-pulse-dot')} aria-hidden />
-        </span>
-        <h2 className="mr-auto min-w-0 truncate text-[15px] font-semibold" title={s.name}>
-          {s.name}
-        </h2>
+        </span>}
+        <h3 className="mr-auto min-w-0 truncate text-[15px] font-semibold" title={s.name}>
+          {s.name === s.domains?.[0] ? `${s.tls_enabled ? 'HTTPS' : 'HTTP'} :${s.listen_port}` : s.name}
+        </h3>
         <Switch checked={s.enabled} disabled={act.disabled || act.staticLocked || !!s.import_review?.length} onChange={act.setEnabled} label={`启用站点 ${s.name}`} />
         <WriteOnly>
           <IconButton label={`编辑 ${s.name}`} icon={Pencil} onClick={onEdit} />
@@ -371,9 +379,12 @@ function SiteRow(p: CardProps) {
   const { site: s, onEdit, onDelete } = p
   const act = useSiteActions(p)
   return (
-    <tr>
+    <tr className="scroll-mt-40">
       <td>
-        <Switch checked={s.enabled} disabled={act.disabled || act.staticLocked || !!s.import_review?.length} onChange={act.setEnabled} label={`启用站点 ${s.name}`} />
+        <div className="flex items-center gap-1">
+          {p.checkbox}
+          <Switch checked={s.enabled} disabled={act.disabled || act.staticLocked || !!s.import_review?.length} onChange={act.setEnabled} label={`启用站点 ${s.name}`} />
+        </div>
       </td>
       <td className="max-w-64">
         <span className="block truncate font-medium" title={s.name}>
