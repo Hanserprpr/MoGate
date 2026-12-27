@@ -294,6 +294,14 @@ TCP 与网站主端口或明文跳转监听互斥，UDP 与同端口 HTTP/3 互�
 3. 迁移支持常用 `location`、`root`、目录 `alias`、`index`、`try_files`、`rewrite`、`return`、`map`、`upstream`、代理、日志、应用协议和有限的 `stream` 配置。固定认证 URL 可从专用的精确内部路径转换。域名与监听地址集合均相同的简单 HTTP 跳转可并入 443 站点。嵌套路径、动态回源地址、复杂条件和任意第三方模块需要单独处理。配置转换不会搬运应用文件或自动启动应用进程。四层导入可保留一组允许来源后接 `deny all` 的规则，以及 `hostnames` 映射中的域名和前置通配符。混用多层来源限制或上下行不同限速时请手动核对。参考 [Nginx 四层访问控制](https://nginx.org/en/docs/stream/ngx_stream_access_module.html)和[四层域名映射](https://nginx.org/en/docs/stream/ngx_stream_map_module.html)。
 4. 使用 `sudo mogate-ctl import-nginx --drafts --dry-run` 查看待核对项。去掉 `--dry-run` 并确认后会保存可导入项和禁用草稿。管理员在站点编辑器核对差异后才能启用草稿。冲突和不支持的配置仍会跳过。在空闲端口逐个验证首页、静态资源、API 查询与上传、长连接、认证拒绝、错误页、跳转、缓存和证书。检查上游收到的 URI、Host 和相关标头。四层服务额外检查允许与拒绝来源、SNI 目标和超时。确认后再调整流量入口，保留原配置供回退。
 
+### 从受管节点提交到主控
+
+1. 将主控升级到 v1.5.0 或更高版本，再升级目标节点。主控通过反向代理提供服务时，确认代理允许 `POST /api/v1/fleet/import-nginx`，转发节点身份和认证请求头，并按需配置请求体上限。仅信任可接触站点及密钥的主控与 HTTPS 终止代理。
+2. 在运行 Nginx 的节点执行 `sudo mogate-ctl fleet status` 和 `sudo mogate-ctl import-nginx --certs --dry-run`。核对首行的受管节点 ID 与主控地址。预览只发送监听信息用于检查冲突，不上传证书、私钥或路由。未显示受管节点时先检查接入状态。
+3. 在节点运行 `sudo mogate-ctl import-nginx --certs`。确认后会提交可导入的站点、路由和已读取的证书私钥。省略 `--certs` 则不从本机导入证书。需要保存待核对项时加 `--drafts`。使用 `--yes` 会跳过交互确认，包括密钥传输提示，请先核对预览。
+4. 收到主控保存数量和策略版本后，打开主控「站点管理」，按目标节点查看禁用站点。节点通过后续心跳获取策略，导入命令不会重启节点或停止 Nginx。核对监听地址、回源、证书与续期安排后再切换流量。节点不允许直接启用站点。
+5. 若未收到明确回执，先检查主控站点列表并重新预览。已保存的相同监听会显示冲突。主控连接失败时不会改成本地导入。升级不会自动搬移旧版节点的本地配置，需按原 Nginx 配置重新预览。
+
 详细接口见 [API 契约](API_SPEC.md#3-防护站点管理-apiv1sites)。迁移语义可参考 [Nginx 核心模块](https://nginx.org/en/docs/http/ngx_http_core_module.html)、[变量映射](https://nginx.org/en/docs/http/ngx_http_map_module.html)和[认证子请求](https://nginx.org/en/docs/http/ngx_http_auth_request_module.html)。应用协议实现参考 [FastCGI](https://fastcgi-archives.github.io/FastCGI_Specification.html)、[uWSGI](https://uwsgi-docs.readthedocs.io/en/latest/Protocol.html) 和 [SCGI](https://python.ca/scgi/protocol.txt)。
 
 ## 本地验证

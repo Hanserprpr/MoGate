@@ -147,6 +147,12 @@ Site 对象：
 
 向 `POST /api/v1/sites/import/nginx/preview` 提交 `{"config":"server { server_name app.example.com; root /srv/app/dist; }"}`，或由管理员向 `POST /api/v1/sites/import/nginx/scan-local` 提交 `{}`。默认生成禁用、观察模式的候选项。检查 `candidates[].supported`、`recommended`、`warnings`、`conflicts` 与 `site.routes` 后，将选定的完整 `site` 对象组成 `{"sites":[...]}` 提交到 `POST /api/v1/sites/import/nginx/apply`，每批 1 至 100 项。
 
+**Fleet 受管节点导入（v1.5.0）**　节点通过 HTTPS 调用主控 `POST /api/v1/fleet/import-nginx`。使用 `X-MoGate-Node-ID` 和 `Authorization: Bearer <节点令牌>`。目标由节点凭据决定，禁止指定其他节点或启用站点。单次请求最多 8 MiB，最多 100 个站点。
+
+- 预检提交 `{"dry_run":true,"sites":[{"domains":["example.test"],"listen_port":80,"listen_addresses":["127.0.0.1"]}]}`。允许空数组。只发送监听相关字段，包括 TLS、HTTP/3、重定向端口或四层协议。不可上传证书和私钥。返回 `data.conflicts` 标记与已分配到该节点的站点、全局站点及同批站点冲突的下标，从 0 起算。
+- 正式提交 `{"dry_run":false,"sites":[...]}`，使用非空完整站点数组。仅提交无冲突项，`enabled` 必须为 `false`。主控重新校验站点并生成 ID，批量新增、审计和策略版本递增在同一事务内完成。受管节点和全局站点的配置合计上限为 32 MiB。
+- 成功返回 `data`，例如 `{"node_id":"node-example","dry_run":false,"imported":1,"policy_revision":42,"conflicts":[]}`。预检的 `imported` 为 0。HTTP 400 表示输入或配置错误，401/403 表示认证或权限问题，409 表示提交冲突或紧急防护中，413 表示超限。回执不含证书和私钥。网络中断时先重新预检，避免重复提交。
+
 计划及候选项的 `report[]` 提供 `file`、`line`、`scope`、`directive`、`status`、`detail`。状态为 `converted`、`changed`、`skipped` 或 `unsupported`。未转换的指令需要人工核对。建议仅预选 `supported && recommended && !conflicts?.length` 的项目。普通 `proxy_pass` 不含 URI 时保留原路径，含 URI 时替换匹配部分。导入不会复制静态文件或执行 Nginx 配置。
 
 `supported: true` 且 `recommended: false` 的待核对候选项携带 `site.import_review` 字符串数组和 `enabled: false`。原样提交会保存为禁用草稿。管理员逐项核对后，可用 `PUT /api/v1/sites/{id}` 提交 `{"import_review":[]}` 解除限制。批量导入草稿时，会在写入前重新检查与已有站点及同批配置的监听冲突。关闭自动证书申请时，可以先保存禁用的 HTTPS 站点，再上传证书或开放申请后启用。

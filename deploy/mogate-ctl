@@ -23,6 +23,7 @@ usage() {
     echo '      mogate-ctl import-nginx [--path PATH] [--mode observe|protect] [--enable | --drafts] [--certs] [--dry-run] [--verbose] [--yes]'
     echo '      默认显示站点摘要和需核对的问题，--verbose 显示完整转换报告。'
     echo '      默认预览并确认后导入，站点保持禁用。--certs 以 root 读取本机证书和私钥。'
+    echo '      受管节点向主控提交禁用站点，不能用 --enable。--certs 会随提交发送证书和私钥。'
     echo '      mogate-ctl disable-2fa [username]（仅支持 admin）'
     echo '      mogate-ctl crowdsec|openappsec enable|disable|status'
     echo '      mogate-ctl fleet join|leave|status [--hub URL --token TOKEN --pin SHA256 --name NAME --group GROUP]'
@@ -41,12 +42,14 @@ as_service() {
 configure() { as_service "$waf" -data-dir "$data" "$@"; }
 # SQLite may open WAL/SHM files even for a read-only preview.
 nginx_with_certs() (
-    trap 'chown -h mogate:mogate "$data"/mogate.db "$data"/mogate.db-wal "$data"/mogate.db-shm "$data"/mogate.db-journal 2>/dev/null || true' EXIT
+    if [[ ! -e $data/fleet-agent.json && ! -L $data/fleet-agent.json ]]; then
+        trap 'chown -h mogate:mogate "$data"/mogate.db "$data"/mogate.db-wal "$data"/mogate.db-shm "$data"/mogate.db-journal 2>/dev/null || true' EXIT
+    fi
     "$waf" -data-dir "$data" "$@"
 )
 
 import_nginx() {
-    local dry=false yes=false preview
+    local dry=false yes=false certs=false preview
     local args=(-import-nginx)
     while (( $# )); do
         case "$1" in
@@ -57,7 +60,7 @@ import_nginx() {
             --path=?*|--mode=?*) args+=("-nginx-${1#--}") ;;
             --enable) args+=(-nginx-enable) ;;
             --drafts) args+=(-nginx-drafts) ;;
-            --certs) args+=(-nginx-certs) ;;
+            --certs) certs=true; args+=(-nginx-certs) ;;
             --verbose) args+=(-nginx-verbose) ;;
             --dry-run) dry=true ;;
             --yes) yes=true ;;
@@ -68,7 +71,13 @@ import_nginx() {
     preview=$(nginx_with_certs "${args[@]}" -nginx-dry-run) || return $?
     printf '%s\n' "$preview"
     if $dry; then return 0; fi
-    local prompt="确认导入以上可迁移站点吗？"
+    local prompt="确认导入以上可迁移站点吗？" target=local first
+    first=${preview%%$'\n'*}
+    if [[ $first == '[受管节点] '* ]]; then
+        target=${first#* }
+    elif [[ -e $data/fleet-agent.json || -L $data/fleet-agent.json ]]; then
+        fail "未确认主控目标，请检查受管节点状态及墨关版本，未执行导入。"
+    fi
     if grep -q '^\[禁用草稿\]' <<< "$preview"; then
         prompt="确认导入可迁移站点，并将待核对项保存为禁用草稿吗？"
     elif ! grep -q '^\[可导入\]' <<< "$preview"; then
@@ -78,6 +87,10 @@ import_nginx() {
         echo "没有可自动导入的新站点，无需执行写入。"
         return 0
     fi
+    if [[ $target != local ]]; then
+        prompt="确认将以上站点以禁用状态提交到主控吗？"
+        if $certs; then prompt="确认通过 HTTPS 将站点及已读取的证书和私钥提交到主控吗？"; fi
+    fi
     if ! $yes && ! confirm "${prompt}[y/N，默认 N 直接回车取消]"; then
         echo "已取消导入。"
         return 0
@@ -85,13 +98,14 @@ import_nginx() {
     # The save pass validates the live configuration again. Only fold a
     # byte-for-byte repeat of the preview, never a changed plan or an error.
     local saved shown rc=0
-    saved=$(nginx_with_certs "${args[@]}") || rc=$?
+    saved=$(MOGATE_IMPORT_EXPECT_NODE="$target" nginx_with_certs "${args[@]}") || rc=$?
     if (( rc == 0 )) && [[ $preview == *$'\n'预览模式* ]]; then
         shown=${preview%$'\n'*}$'\n'
         saved=${saved#"$shown"}
     fi
     if [[ -n $saved ]]; then printf '%s\n' "$saved"; fi
     if (( rc != 0 )); then return "$rc"; fi
+    if [[ $target != local ]]; then return 0; fi
     service_action reload-or-restart
 }
 

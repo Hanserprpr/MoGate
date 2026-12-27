@@ -182,6 +182,13 @@ func previewNginxSites(dir string) ([]model.Site, error) {
 
 func importNginx(cfg config.Config, out io.Writer) (result error) {
 	cmd := cfg.Command
+	agent, err := nginxImportAgent(cfg)
+	if err != nil {
+		return err
+	}
+	if agent != nil {
+		cmd.NginxNode = agent.NodeID
+	}
 	var paths []string
 	for part := range strings.SplitSeq(cmd.NginxPath, ",") {
 		if path := strings.TrimSpace(part); path != "" {
@@ -196,9 +203,12 @@ func importNginx(cfg config.Config, out io.Writer) (result error) {
 	}
 	var store *storage.Store
 	var sites []model.Site
-	if cmd.NginxDryRun {
+	switch {
+	case agent != nil:
+		// The node database is a replica. Only the Hub owns site bindings.
+	case cmd.NginxDryRun:
 		sites, err = previewNginxSites(cfg.DataDir)
-	} else {
+	default:
 		store, err = storage.OpenWithOptions(cfg.DataDir, storage.InitOptions{AdminPassword: os.Getenv("MOGATE_ADMIN_PASSWORD")})
 		if err != nil {
 			return err
@@ -209,13 +219,33 @@ func importNginx(cfg config.Config, out io.Writer) (result error) {
 	if err != nil {
 		return err
 	}
-	ready := printNginxPlan(out, plan, sites, cmd.NginxNode, cmd.NginxDrafts, cmd.NginxVerbose)
+	selection := selectNginxSites(plan, sites, cmd.NginxNode, cmd.NginxDrafts)
+	if agent != nil {
+		if err := selection.checkHub(*agent, plan); err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "[受管节点] %s %s\n", agent.NodeID, agent.HubURL)
+		fmt.Fprintln(out, "站点将以禁用状态保存到主控，由管理员核对后启用。")
+		if cmd.NginxCerts {
+			fmt.Fprintln(out, "预览不上传证书或私钥。确认导入后，已读取的证书和私钥将通过 HTTPS 提交给主控。")
+		}
+	}
+	printNginxPlan(out, plan, selection.status, cmd.NginxVerbose)
+	ready := selection.ready
 	if cmd.NginxDryRun {
 		fmt.Fprintln(out, "预览模式（--dry-run），未写入任何站点。")
 		return nil
 	}
 	if len(ready) == 0 {
 		fmt.Fprintln(out, "未找到可导入的新站点。")
+		return nil
+	}
+	if agent != nil {
+		response, err := fleet.ImportNginx(context.Background(), *agent, ready, false)
+		if err != nil {
+			return fmt.Errorf("未能确认主控导入结果，请在主控核对或重新预览，本机未写入站点：%w", err)
+		}
+		fmt.Fprintf(out, "主控已保存 %d 个禁用站点，策略版本 %d。请在主控「站点管理」中核对后启用。\n", response.Imported, response.PolicyRevision)
 		return nil
 	}
 	for i, site := range ready {
@@ -256,36 +286,23 @@ func printImportSummary(out io.Writer, ready []model.Site, enabled bool, httpMod
 	fmt.Fprintf(out, "%d 个 TCP/UDP 站点使用四层透传，不执行 HTTP 防护。", streams)
 }
 
-func printNginxPlan(out io.Writer, plan *nginximport.ImportPlan, existing []model.Site, node string, drafts, verbose bool) []model.Site {
-	summary := newNginxSummary()
-	if verbose {
-		fmt.Fprintf(out, "已扫描 %d 个配置文件：\n", len(plan.ScannedFiles))
-		for _, path := range plan.ScannedFiles {
-			fmt.Fprintln(out, "  ", path)
-		}
-		for _, row := range plan.Report {
-			fmt.Fprintf(out, "  %s:%d %s %s %s\n", row.File, row.Line, row.Scope, row.Directive, row.Detail)
-		}
-		for _, warning := range plan.Warnings {
-			fmt.Fprintln(out, "警告：", warning)
-		}
-	} else {
-		summary.addReport(plan.Report)
-		// Stream servers without a proxy target have a report but no candidate.
-		for _, row := range plan.Report {
-			if row.Status == "unsupported" && row.Directive == "server" {
-				summary.counts["跳过-不支持"]++
-			}
-		}
-		fmt.Fprintf(out, "墨关 MoGate · Nginx 导入\n已扫描 %d 个配置文件，发现 %d 个站点。\n", len(plan.ScannedFiles), len(plan.Candidates)+summary.counts["跳过-不支持"])
-	}
+// Keep the original report index of each selected site. Hub conflicts are
+// indexed within the validated batch, not the unfiltered Nginx configuration.
+type nginxSelection struct {
+	status  []string
+	ready   []model.Site
+	indexes []int
+}
+
+func selectNginxSites(plan *nginximport.ImportPlan, existing []model.Site, node string, drafts bool) nginxSelection {
 	var bindings model.ListenerSet
 	for _, s := range existing {
 		bindings.Add(s)
 	}
-	var ready []model.Site
+	selection := nginxSelection{status: make([]string, len(plan.Candidates))}
 	now := time.Now().UTC()
-	for _, c := range plan.Candidates {
+	for i := range plan.Candidates {
+		c := &plan.Candidates[i]
 		s := c.Site
 		status := "跳过-不支持"
 		if c.Supported && !c.Recommended {
@@ -313,10 +330,42 @@ func printNginxPlan(out io.Writer, plan *nginximport.ImportPlan, existing []mode
 				if draft {
 					status = "禁用草稿"
 				}
-				ready = append(ready, s)
+				selection.ready = append(selection.ready, s)
+				selection.indexes = append(selection.indexes, i)
 				bindings.Add(s)
 			}
 		}
+		selection.status[i] = status
+	}
+	return selection
+}
+
+func printNginxPlan(out io.Writer, plan *nginximport.ImportPlan, statuses []string, verbose bool) {
+	summary := newNginxSummary()
+	if verbose {
+		fmt.Fprintf(out, "已扫描 %d 个配置文件：\n", len(plan.ScannedFiles))
+		for _, path := range plan.ScannedFiles {
+			fmt.Fprintln(out, "  ", path)
+		}
+		for _, row := range plan.Report {
+			fmt.Fprintf(out, "  %s:%d %s %s %s\n", row.File, row.Line, row.Scope, row.Directive, row.Detail)
+		}
+		for _, warning := range plan.Warnings {
+			fmt.Fprintln(out, "警告：", warning)
+		}
+	} else {
+		summary.addReport(plan.Report)
+		// Stream servers without a proxy target have a report but no candidate.
+		for _, row := range plan.Report {
+			if row.Status == "unsupported" && row.Directive == "server" {
+				summary.counts["跳过-不支持"]++
+			}
+		}
+		fmt.Fprintf(out, "墨关 MoGate · Nginx 导入\n已扫描 %d 个配置文件，发现 %d 个站点。\n", len(plan.ScannedFiles), len(plan.Candidates)+summary.counts["跳过-不支持"])
+	}
+	for i, c := range plan.Candidates {
+		s := c.Site
+		status := statuses[i]
 		badge := "HTTP"
 		if s.Stream != nil {
 			badge = strings.ToUpper(s.Stream.Protocol)
@@ -376,7 +425,6 @@ func printNginxPlan(out io.Writer, plan *nginximport.ImportPlan, existing []mode
 	if !verbose {
 		summary.print(out, plan.Warnings)
 	}
-	return ready
 }
 
 func upstreamSummary(nodes []model.Upstream) string {

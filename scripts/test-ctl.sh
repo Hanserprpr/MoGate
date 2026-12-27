@@ -175,7 +175,8 @@ INSTALLER
 )
 # Exercise import-nginx without root, a real service or ownership changes.
 (
-    data=$proc
+    data=$proc/import-data
+    mkdir "$data"
     waf=mock_mogate
     path="$proc/nginx conf/*.conf"
     mock_mogate() {
@@ -230,5 +231,34 @@ INSTALLER
     grep -Fxq "root -data-dir $data -import-nginx -nginx-certs" "$proc/import"
     if grep -q reload "$proc/import"; then exit 1; fi
     if (import_nginx --path) >/dev/null 2>&1; then exit 1; fi
+
+    # A managed confirmation must keep its Hub and never touch the replica.
+    : > "$data/fleet-agent.json"
+    : > "$proc/import"
+    if (import_nginx --yes) >/dev/null 2>&1; then exit 1; fi
+    [[ $(wc -l < "$proc/import") -eq 1 ]]
+    preview_line=$'[受管节点] node-edge https://hub.example.test\n[可导入] example.test :443 [TLS/本地证书]'
+    mock_mogate() {
+        if [[ $* == *-nginx-dry-run* ]]; then
+            printf '%s\n' "$preview_line" '预览模式（--dry-run），未写入任何站点。'
+        else
+            printf '%s\n' "${MOGATE_IMPORT_EXPECT_NODE:-missing}" >> "$proc/import"
+            printf '%s\n' "$preview_line" '主控已保存 1 个禁用站点'
+            return "$save_result"
+        fi
+    }
+    : > "$proc/import"
+    import_nginx --certs <<<n >/dev/null
+    import_nginx --certs --dry-run >/dev/null
+    [[ ! -s $proc/import ]]
+    save_result=0
+    import_nginx --certs <<<y > "$proc/output"
+    printf '%s\n' 'node-edge https://hub.example.test' | cmp - "$proc/import"
+    [[ $(grep -c '受管节点' "$proc/output") == 1 ]]
+    grep -q '主控已保存' "$proc/output"
+    save_result=19
+    result=0
+    import_nginx --certs --yes >/dev/null || result=$?
+    [[ $result == 19 && $(wc -l < "$proc/import") -eq 2 ]]
 )
 echo "mogate-ctl tests passed"

@@ -30,9 +30,13 @@ const (
 )
 
 func LoadAgentConfig(dataDir string) (*model.FleetAgentConfig, error) {
-	data, err := os.ReadFile(filepath.Join(dataDir, agentFile))
+	name := filepath.Join(dataDir, agentFile)
+	data, err := os.ReadFile(name)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
+		// A broken credentials link must not silently turn an agent into a Hub.
+		if _, statErr := os.Lstat(name); errors.Is(statErr, os.ErrNotExist) {
+			return nil, nil
+		}
 	}
 	if err != nil {
 		return nil, err
@@ -136,6 +140,15 @@ func request(ctx context.Context, client *http.Client, cfg model.FleetAgentConfi
 	return send(ctx, client, cfg, endpoint, raw, output)
 }
 
+type hubStatusError struct {
+	endpoint string
+	status   int
+}
+
+func (e *hubStatusError) Error() string {
+	return fmt.Sprintf("fleet %s: HTTP %d", e.endpoint, e.status)
+}
+
 // Never include the Hub's error body in logs or CLI errors. It could echo credentials.
 func send(ctx context.Context, client *http.Client, cfg model.FleetAgentConfig, endpoint string, input []byte, output any) error {
 	var body io.Reader
@@ -160,7 +173,7 @@ func send(ctx context.Context, client *http.Client, cfg model.FleetAgentConfig, 
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("fleet %s: HTTP %d", endpoint, resp.StatusCode)
+		return &hubStatusError{endpoint, resp.StatusCode}
 	}
 	var envelope struct {
 		Code *int            `json:"code"`

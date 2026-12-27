@@ -237,6 +237,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method == "POST" && r.URL.Path == "/api/v1/system/backup/import" {
 		limit = 32 << 20
 	}
+	if r.Method == "POST" && r.URL.Path == "/api/v1/fleet/import-nginx" {
+		limit = model.FleetImportMaxBytes
+	}
 	r.Body = http.MaxBytesReader(w, r.Body, limit)
 	if r.URL.Path == "/internal/echo" {
 		echo(w, r)

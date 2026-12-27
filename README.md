@@ -92,7 +92,7 @@ sha256sum -c --ignore-missing SHA256SUMS && tar -xzf mogate-linux-amd64.tar.gz &
 
 运行 `sudo mogate-ctl upgrade` 更新到最新版本。可加 `--mirror https://gh-proxy.com/` 通过镜像下载发布包，或加 `--version v1.0.1` 指定版本。
 
-`sudo mogate-ctl import-nginx` 自动扫描原生 Nginx、宝塔和 1Panel 的常见配置路径，预览后确认导入并重载墨关。也可在控制台「站点管理 → 从 Nginx 导入」粘贴配置。
+`sudo mogate-ctl import-nginx` 自动扫描原生 Nginx、宝塔和 1Panel 的常见配置路径，单机和主控本机在确认后保存并重载。受管节点会将站点提交给已接入的主控。也可在控制台「站点管理 → 从 Nginx 导入」粘贴配置。
 
 ```bash
 sudo mogate-ctl import-nginx --dry-run
@@ -103,6 +103,8 @@ sudo mogate-ctl import-nginx --path '/etc/nginx/conf.d/*.conf' --certs
 `--dry-run` 仅预览。`--path` 支持文件、目录或通配符，多个路径用逗号分隔。`--certs` 会以 root 读取配置引用的证书和私钥并在导入时保存到数据库，仅对可信配置使用。默认导入为禁用状态，网站使用观察模式，四层转发使用透传模式。建议先在空闲端口验证，确认后再切换原端口。
 
 管理菜单第 10 项会同时预览可导入站点和待核对草稿。命令行加 `--drafts` 可获得相同行为，不能和 `--enable` 同用。确认后，草稿保持禁用。管理员可在「编辑站点」核对未转换的指令，解除草稿限制。冲突和不支持的站点仍会跳过。
+
+**受管节点导入（v1.5.0 起）**　先升级主控，再升级执行导入的节点。用 `sudo mogate-ctl fleet status` 确认接入信息，在节点执行 `sudo mogate-ctl import-nginx --certs --dry-run` 核对首行的节点 ID、主控 HTTPS 地址及监听范围。去掉 `--dry-run` 并确认后，站点和读取成功的证书、私钥会保存到主控。请仅向可信主控提交。主控「站点管理」中按该节点核对禁用站点，再安排启用。受管导入不支持 `--enable`，主控不可用时停止导入，不改写本机副本。旧版仅写在节点本地的站点不会自动上传。
 
 从 v1.4.0 起，导入时可保留指定监听 IP 和站点级可信代理。正式与演练环境共用域名和端口时，务必保留各自的地址。使用新字段前，请先将主控和所有目标节点升级至 v1.4.0 或更高版本，避免旧节点忽略绑定范围或转发策略。
 

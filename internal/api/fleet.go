@@ -245,6 +245,8 @@ func (s *Server) serveFleetNode(w http.ResponseWriter, r *http.Request) bool {
 		fn = s.fleetHeartbeat
 	case "GET /api/v1/fleet/snapshot":
 		fn = s.fleetSnapshot
+	case "POST /api/v1/fleet/import-nginx":
+		fn = s.fleetImportNginx
 	case "POST /api/v1/fleet/events":
 		fn = s.fleetEvents
 	default:

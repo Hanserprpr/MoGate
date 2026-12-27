@@ -312,6 +312,8 @@ func TestFleetCLIAndDaemon(t *testing.T) {
 		registered.EngineVersion != semantic.Version() || registered.Version != model.Version {
 		t.Fatal("unexpected registration metadata", err)
 	}
+	imported := testFleetNginxImport(t, db, nodeCfg.DataDir, *node)
+	checkFleetNginxList(t, client, *node, len(imported))
 	local := prepare(nodeCfg.DataDir)
 	start(nodeCfg)
 	for deadline := time.Now().Add(15 * time.Second); ; time.Sleep(30 * time.Millisecond) {
@@ -326,6 +328,7 @@ func TestFleetCLIAndDaemon(t *testing.T) {
 			t.Fatal("initial Hub policy was not persisted")
 		}
 	}
+	checkFleetNginxSnapshot(t, local, imported)
 	leave, err := config.Parse([]string{"-data-dir", nodeCfg.DataDir, "-fleet-leave"})
 	if err != nil {
 		t.Fatal(err)
