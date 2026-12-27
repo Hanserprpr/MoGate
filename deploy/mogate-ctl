@@ -1,0 +1,408 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+
+prefix=/opt/mogate
+deploy=$prefix/deploy
+data=/var/lib/mogate
+waf=$prefix/bin/mogate
+unit=mogate
+
+fail() { echo "错误：$*" >&2; exit 1; }
+confirm() {
+    local answer
+    read -r -p "$1 " answer && [[ $answer == [yY] || $answer == yes ]]
+}
+usage() {
+    echo '用法：mogate-ctl [status|start|stop|restart|logs|reset-password|uninstall]'
+    echo '      mogate-ctl disable-2fa [username]（仅支持 admin）'
+    echo '      mogate-ctl crowdsec|openappsec enable|disable|status'
+    echo '      mogate-ctl fleet join|leave|status [--hub URL --token TOKEN --pin SHA256 --name NAME --group GROUP]'
+    echo '      交互时可省略 --token，按提示隐藏输入一次性令牌。自签名主控证书需提供 --pin。'
+}
+
+# Keep the SQLite WAL and log paths owned by the service account, even when
+# the daemon is stopped. Pass secrets over stdin instead of command arguments.
+as_service() {
+    if command -v runuser >/dev/null; then
+        runuser -u mogate -- "$@"
+    else
+        su -s /bin/sh -c 'exec "$@"' mogate sh "$@"
+    fi
+}
+configure() { as_service "$waf" -data-dir "$data" "$@"; }
+service_action() {
+    if [[ $init == systemd ]]; then
+        systemctl "$1" "$unit"
+    else
+        local action=$1
+        if [[ $action == reload-or-restart ]]; then action=restart; fi
+        rc-service "$unit" "$action"
+    fi
+}
+# Read the effective systemd ExecStart / EnvironmentFile or OpenRC arguments.
+# Do not source root-owned config or print unrelated environment secrets.
+admin_status() {
+    local proc=$1 arg next="" admin=:9443 signed=false cert="" scheme=http host probe port url
+    local curl_opts=() wget_opts=()
+    while IFS= read -r -d '' arg; do
+        case "$arg" in
+            MOGATE_ADMIN_TLS_SELF_SIGNED=*) signed=${arg#*=} ;;
+            MOGATE_ADMIN_TLS_CERT=*) cert=${arg#*=} ;;
+        esac
+    done < "$proc/environ"
+    while IFS= read -r -d '' arg; do
+        if [[ -n $next ]]; then arg="$next=$arg"; next=""; fi
+        arg=${arg#-}
+        case "${arg#-}" in
+            admin-addr|admin-tls-cert) next=$arg ;;
+            admin-addr=*) admin=${arg#*=} ;;
+            admin-tls-cert=*) cert=${arg#*=} ;;
+            admin-tls-self-signed) signed=true ;;
+            admin-tls-self-signed=*) signed=${arg#*=} ;;
+        esac
+    done < "$proc/cmdline"
+    if [[ -n $cert || $signed =~ ^(1|[tT]|true|True|TRUE)$ ]]; then
+        scheme=https
+        curl_opts+=(-k)
+        wget_opts+=(--no-check-certificate)
+    fi
+    host=${admin%:*}
+    port=${admin##*:}
+    probe=$host
+    case "$host" in
+        ''|0.0.0.0|'[::]')
+            probe=127.0.0.1
+            if [[ $host == '[::]' ]]; then probe='[::1]'; fi
+            host=$(hostname -I 2>/dev/null | awk '{print $1}' || true)
+            host=${host:-$(hostname)}
+            if [[ $host == *:* ]]; then host="[$host]"; fi ;;
+    esac
+    echo "控制台  $scheme://$host:$port"
+    url="$scheme://$probe:$port/api/v1/health"
+    if command -v curl >/dev/null; then
+        curl -q --noproxy '*' --max-time 3 -fsS "${curl_opts[@]}" "$url" >/dev/null
+    elif command -v wget >/dev/null; then
+        no_proxy='*' wget -T 3 -q -O - "${wget_opts[@]}" "$url" >/dev/null
+    elif [[ $scheme == http ]]; then
+        local addr=${probe#\[} line
+        exec 3<>"/dev/tcp/${addr%\]}/$port"
+        printf 'GET /api/v1/health HTTP/1.0\r\nHost: %s\r\n\r\n' "$probe" >&3
+        IFS= read -r -t 3 line <&3
+        exec 3>&-
+        [[ $line == HTTP/*" 200 "* ]] || fail "健康检查失败。"
+    else
+        fail "HTTPS 健康检查需要 curl 或 wget。"
+    fi
+    echo "健康检查通过。"
+}
+status() {
+    local pid
+    if [[ $init == systemd ]]; then
+        systemctl is-active "$unit"
+        pid=$(systemctl show "$unit" --property=MainPID)
+        pid=${pid#MainPID=}
+    else
+        rc-service "$unit" status
+        pid=$(cat /run/mogate.pid)
+    fi
+    [[ $pid =~ ^[1-9][0-9]*$ && -r /proc/$pid/status ]] || fail "无法读取服务主进程。"
+    awk '/^VmRSS:/ {printf "墨关 MoGate 进程 %s · 内存占用 %.1f MiB\n", pid, $2/1024}' pid="$pid" "/proc/$pid/status"
+    admin_status "/proc/$pid"
+}
+check_docker() {
+    docker compose version >/dev/null 2>&1 || fail "请先安装 Docker Engine 与 Compose 插件：https://docs.docker.com/engine/install/"
+    docker info >/dev/null 2>&1 || fail "请先启动 Docker 服务（systemctl start docker 或 rc-service docker start）。"
+}
+compose() {
+    local engine=$1
+    shift
+    local options=(-p "mogate-$engine" -f "$deploy/docker-compose.$engine.yml")
+    if [[ $engine == openappsec && -f $deploy/.openappsec.env ]]; then
+        options+=(--env-file "$deploy/.openappsec.env")
+    fi
+    # Do not let inherited settings override our saved token or bind mounts.
+    env -u OPENAPPSEC_TOKEN MOGATE_DATA="$data" MOGATE_CROWDSEC_LOG="$data/crowdsec-mogate.jsonl" \
+        docker compose "${options[@]}" "$@"
+}
+start_sidecar() {
+    touch "$deploy/.$1.managed"
+    compose "$1" up -d
+}
+stop_sidecar() {
+    compose "$1" down
+    rm -f "$deploy/.$1.managed"
+}
+cscli() { compose crowdsec exec -T crowdsec cscli "$@"; }
+crowdsec_enable() {
+    local log_path=$data/crowdsec-mogate.jsonl key i
+    as_service touch "$log_path"
+    start_sidecar crowdsec
+    echo "正在等待 CrowdSec LAPI 就绪…"
+    for ((i=0; i<60; i++)); do
+        if cscli lapi status >/dev/null 2>&1; then break; fi
+        sleep 2
+    done
+    (( i < 60 )) || fail "LAPI 启动超时，请检查 CrowdSec 容器日志。"
+    if ! key=$(cscli bouncers add mogate -o raw 2>/dev/null); then
+        # An existing bouncer's key cannot be read back from LAPI.
+        cscli bouncers delete mogate
+        key=$(cscli bouncers add mogate -o raw)
+    fi
+    [[ -n $key && $key != *[[:space:]]* ]] || fail "未获取有效的 bouncer 密钥。"
+    printf '%s\n' "$key" | configure -configure-crowdsec -cs-enable=true \
+        -cs-lapi-url http://127.0.0.1:8081 -cs-api-key-stdin -cs-feedback=true -cs-log-path "$log_path"
+    service_action reload-or-restart
+    echo "CrowdSec 联动已开启，请在目标站点启用 CrowdSec 防护。"
+}
+openappsec_enable() {
+    local free token="" logs=$data/openappsec/logs tmp
+    case $(uname -m) in
+        aarch64|arm64) echo "当前官方镜像为 linux/amd64，ARM 主机需配置 Docker amd64 模拟支持。" >&2 ;;
+    esac
+    free=$(awk '/^MemAvailable:/ {print int($2/1024)}' /proc/meminfo)
+    if (( free < 1200 )); then
+        confirm "仅剩 ${free:-0} MiB 可用内存，低于建议的 1200 MiB，仍要启用吗？[y/N]" || return 1
+    fi
+    echo "可在 https://my.openappsec.io 获取官方 Agent Token。"
+    echo "粘贴官方 Token 可连接管理平台；直接回车跳过将使用内置开源基础模型。高级模型是否生效以 Agent 状态为准。"
+    if [[ -t 0 ]]; then
+        read -r -s -p 'Agent Token（可选）：' token
+        echo
+    else
+        token=${OPENAPPSEC_TOKEN:-}
+    fi
+    [[ $token != *[[:space:]]* && $token != *"'"* && $token != *'"'* && $token != *'\'* ]] || fail "Token 含有非法字符。"
+    tmp=$(mktemp "$deploy/.openappsec.env.XXXXXX")
+    chmod 600 "$tmp"
+    printf "OPENAPPSEC_TOKEN='%s'\nMOGATE_DATA='%s'\n" "$token" "$data" > "$tmp"
+    mv -f "$tmp" "$deploy/.openappsec.env"
+    as_service mkdir -p "$logs"
+    as_service chmod 2750 "$logs"
+    if command -v setfacl >/dev/null; then
+        as_service setfacl -m d:u:mogate:rx "$logs" || echo "请检查日志目录 ACL。"
+    fi
+    start_sidecar openappsec
+    local args=(-configure-openappsec -oa-enable=true -oa-mode detect -oa-log-path "$logs/cp-nano-http-transaction-handler.log*")
+    if [[ -n $token ]]; then
+        printf '%s\n' "$token" | configure "${args[@]}" -oa-token-stdin
+    else
+        configure "${args[@]}" -oa-clear-token
+    fi
+    service_action reload-or-restart
+    echo "open-appsec 已启动，当前为检测模式。请运行 mogate-ctl openappsec status 核对 Agent 状态。"
+    echo "请核对 $deploy/openappsec/nginx/default.conf 的真实源站（默认 127.0.0.1:9000），"
+    echo "确认后将目标站点上游指向 http://127.0.0.1:18081，流量才会经过 ML 引擎。"
+}
+sidecar() {
+    local engine=$1 action=$2
+    check_docker
+    case "$action" in
+        enable)
+            if [[ $engine == crowdsec ]]; then crowdsec_enable; else openappsec_enable; fi ;;
+        disable)
+            if [[ $engine == crowdsec ]]; then
+                configure -configure-crowdsec -cs-enable=false -cs-feedback=false
+            else
+                echo "请确保站点上游已从 127.0.0.1:18081 切回真实源站，以免服务中断。" >&2
+                configure -configure-openappsec -oa-enable=false
+            fi
+            service_action reload-or-restart
+            stop_sidecar "$engine"
+            echo "$engine 已关闭，已保留配置和数据。" ;;
+        status)
+            compose "$engine" ps -a --format 'table {{.Service}}\t{{.State}}\t{{.Status}}'
+            if [[ -f $deploy/.$engine.managed ]]; then
+                if [[ $engine == crowdsec ]]; then
+                    cscli lapi status
+                else
+                    compose openappsec exec -T appsec-agent open-appsec-ctl --status
+                fi
+            fi ;;
+        *) usage >&2; exit 2 ;;
+    esac
+}
+fleet_status() {
+    local file=$data/fleet-agent.json
+    if [[ ! -f $file ]]; then
+        echo "当前为单机/主控模式（未接入远端主控）"
+        return
+    fi
+    # Only display scalar metadata. Never echo raw credentials or parser errors.
+    if command -v jq >/dev/null; then
+        jq -es 'select(length == 1) | .[0] | select(type == "object") |
+            {hub_url, node_id, node_name, joined_at} |
+            select(all(.[]; type != "array" and type != "object"))' "$file" 2>/dev/null ||
+            fail "无法读取节点接入信息。"
+    elif command -v python3 >/dev/null; then
+        python3 -I -c '
+import json, sys
+agent = json.load(sys.stdin)
+info = {k: agent.get(k) for k in ("hub_url", "node_id", "node_name", "joined_at")}
+if any(isinstance(v, (dict, list)) for v in info.values()):
+    sys.exit(1)
+print(json.dumps(info, ensure_ascii=False, indent=2))
+' < "$file" 2>/dev/null || fail "无法读取节点接入信息。"
+    else
+        fail "查看节点接入信息需要 jq 或 python3。"
+    fi
+}
+fleet_join() {
+    local hub="" token="" pin="" name="" group="" option value
+    while (( $# )); do
+        option=${1%%=*}
+        if [[ $1 == *=* ]]; then
+            value=${1#*=}
+        else
+            [[ $# -ge 2 && $2 != --* ]] || fail "请为接入参数提供值。"
+            value=$2
+            shift
+        fi
+        case "$option" in
+            --hub) hub=$value ;;
+            --token) token=$value ;;
+            --pin) pin=$value ;;
+            --name) name=$value ;;
+            --group) group=$value ;;
+            *) usage >&2; return 2 ;;
+        esac
+        shift
+    done
+    if [[ -t 0 && -z $hub ]]; then
+        IFS= read -r -p '主控 HTTPS 地址：' hub || return 1
+    fi
+    [[ -n $hub ]] || fail "请提供主控地址 --hub。"
+    if [[ -t 0 && -z $token ]]; then
+        IFS= read -rs -p '一次性接入令牌：' token || return 1
+        echo >&2
+    fi
+    [[ -n $token && $token != *[[:space:]]* ]] || fail "请提供有效的一次性接入令牌 --token。"
+    local args=(-fleet-join -fleet-hub "$hub" -fleet-token-stdin)
+    if [[ -n $pin ]]; then args+=(-fleet-pin "$pin"); fi
+    if [[ -n $name ]]; then args+=(-fleet-name "$name"); fi
+    if [[ -n $group ]]; then args+=(-fleet-group "$group"); fi
+    printf '%s\n' "$token" | configure "${args[@]}" || return 1
+    service_action restart || return 1
+    echo "已接入远端主控，墨关 MoGate 服务已重启。"
+}
+fleet_cmd() {
+    case "${1:-}" in
+        join) shift; fleet_join "$@" ;;
+        leave)
+            (( $# == 1 )) || fail "fleet leave 不接受额外参数。"
+            configure -fleet-leave || return 1
+            service_action restart || return 1
+            echo "已退出远端主控并恢复单机模式，墨关 MoGate 服务已重启。" ;;
+        status)
+            (( $# == 1 )) || fail "fleet status 不接受额外参数。"
+            fleet_status ;;
+        *) usage >&2; return 2 ;;
+    esac
+}
+disable_2fa() {
+    [[ $# -le 1 && ${1-admin} == admin ]] || fail "当前仅支持为 admin 关闭 2FA，未执行任何更改。"
+    if ! confirm "确认应急关闭 admin 的 2FA 双因素认证并清除原有密钥？[y/N]"; then
+        echo "已取消，2FA 设置未更改。"
+        return 0
+    fi
+    configure -disable-2fa
+    echo "已关闭 admin 的 2FA 双因素认证，请登录后尽快重新绑定。"
+}
+reset_password() {
+    local password
+    IFS= read -r -s -p '请输入 admin 新密码（至少 8 个字符，最多 72 字节）：' password
+    echo
+    (( ${#password} >= 8 && ${#password} <= 72 )) || fail "密码至少 8 个字符，最多 72 字节。"
+    printf '%s\n' "$password" | configure -reset-password-stdin
+    echo "管理员密码已重置。"
+}
+uninstall() {
+    local engine
+    confirm "确认停止服务并卸载 墨关 MoGate？[y/N]" || return 0
+    for engine in crowdsec openappsec; do
+        if [[ -f $deploy/.$engine.managed ]]; then
+            check_docker
+            stop_sidecar "$engine"
+        fi
+    done
+    if [[ $init == systemd ]]; then
+        systemctl disable --now "$unit"
+        rm -f /etc/systemd/system/mogate.service
+        systemctl daemon-reload
+    else
+        if rc-service "$unit" status >/dev/null; then rc-service "$unit" stop; fi
+        rc-update del "$unit" default
+        rm -f /etc/init.d/mogate
+    fi
+    if confirm "同时永久删除 $data 下的数据库、证书和日志？[y/N]"; then
+        rm -rf -- "$data"
+    else
+        echo "已保留 $data。"
+    fi
+    rm -rf -- "$prefix"
+    rm -f /usr/local/bin/mogate-ctl
+    echo "已卸载 墨关 MoGate。Docker 命名卷和服务账号已保留。"
+}
+menu() {
+    local choice action
+    local actions=()
+    while true; do
+        cat <<'MENU'
+
+  墨关 MoGate · 管理菜单
+  1. 查看运行状态与内存占用
+  2. 重启 / 启动 / 停止服务
+  3. 查看实时运行日志
+  4. 一键开启 / 关闭 CrowdSec 联动
+  5. 一键开启 / 关闭 open-appsec ML
+  6. 重置管理员密码
+  7. 干净卸载 墨关 MoGate
+  8. 应急关闭 2FA 双因素认证
+  0. 退出
+MENU
+        read -r -p '请选择：' choice || return 0
+        case "$choice" in
+            0) return 0 ;;
+            1) set -- status ;;
+            2)
+                read -r -p '1.重启  2.启动  3.停止：' action
+                [[ $action == [123] ]] || continue
+                actions=("" restart start stop)
+                set -- "${actions[action]}" ;;
+            3) set -- logs ;;
+            4|5)
+                read -r -p '1.开启  2.关闭  3.查看状态：' action
+                [[ $action == [123] ]] || continue
+                actions=("" enable disable status)
+                if [[ $choice == 4 ]]; then set -- crowdsec; else set -- openappsec; fi
+                set -- "$1" "${actions[action]}" ;;
+            6) set -- reset-password ;;
+            7) uninstall; return ;;
+            8) set -- disable-2fa ;;
+            *) echo "请输入 0–8。"; continue ;;
+        esac
+        "$0" "$@" || echo "操作未完成，请查看上方提示。"
+    done
+}
+
+# Allow the status and recovery helpers to be tested without managing a service.
+if [[ ${BASH_SOURCE[0]} != "$0" ]]; then return 0; fi
+if [[ ${1:-} == --help || ${1:-} == -h ]]; then usage; exit 0; fi
+if (( EUID != 0 )); then
+    command -v sudo >/dev/null || fail "请使用 root 身份运行。"
+    exec sudo -- "$0" "$@"
+fi
+if [[ -f /etc/init.d/mogate && ! -d /run/systemd/system ]]; then init=openrc; else init=systemd; fi
+case "${1:-}" in
+    "") menu ;;
+    status) status ;;
+    restart|start|stop) service_action "$1" ;;
+    logs)
+        if [[ $init == systemd ]]; then journalctl -fu "$unit"; else tail -f /var/log/mogate.log; fi ;;
+    crowdsec|openappsec) sidecar "$1" "${2:-}" ;;
+    fleet) shift; fleet_cmd "$@" ;;
+    reset-password) reset_password ;;
+    disable-2fa) shift; disable_2fa "$@" ;;
+    uninstall) uninstall ;;
+    *) usage >&2; exit 2 ;;
+esac

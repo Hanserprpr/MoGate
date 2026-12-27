@@ -1,0 +1,27 @@
+import { useQuery } from '../lib/hooks'
+import type { Site } from '../lib/types'
+
+export const useSites = () => useQuery<{ items: Site[] | null }>('/sites')
+
+export function siteName(sites: Site[] | null | undefined, id: string): string {
+  if (!id || id === '*') return '全部站点'
+  return sites?.find((s) => s.id === id)?.name ?? '已删除的站点'
+}
+
+/** 规则生效范围。空值表示全部站点；其余属性由 Field 注入。 */
+export function SiteSelect({ value, onValue, allLabel = '全部站点', ...rest }: { value: string; onValue: (id: string) => void; allLabel?: string; id?: string }) {
+  const { data } = useSites()
+  const items = data?.items ?? []
+  const current = value === '*' ? '' : value
+  return (
+    <select className="input" value={current} onChange={(e) => onValue(e.target.value)} {...rest}>
+      <option value="">{allLabel}</option>
+      {current && !items.some((s) => s.id === current) && <option value={current}>{data ? '已删除的站点' : '加载中'}</option>}
+      {items.map((s) => (
+        <option key={s.id} value={s.id}>
+          {s.name}
+        </option>
+      ))}
+    </select>
+  )
+}

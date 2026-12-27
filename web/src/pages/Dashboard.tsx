@@ -1,0 +1,183 @@
+import { ScrollText } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { Link, useSearchParams } from 'react-router-dom'
+import { ActionTag, AttackTag } from '../components/badges'
+import { useFleet } from '../components/Layout'
+import { OnboardingModal } from '../components/OnboardingModal'
+import { useAccess } from '../lib/access'
+import { ForensicDrawer } from '../components/ForensicDrawer'
+import { Async, Empty, Panel, Segmented, Skeleton, SkeletonRows } from '../components/ui'
+import { qs } from '../lib/api'
+import { dec1, dec2, shortDateTime } from '../lib/format'
+import type { EngineMap } from '../lib/engines'
+import { useQuery } from '../lib/hooks'
+import { useLive } from '../lib/live'
+import { RANGES } from '../lib/timeline'
+import type { EventPage, Overview, Range, Site } from '../lib/types'
+import { AttackTypes, Contribution } from './dashboard/Breakdown'
+import { GeoPanel } from './dashboard/GeoPanel'
+import { Kpis } from './dashboard/Kpis'
+import { Pipeline } from './dashboard/Pipeline'
+import { StatusBar } from './dashboard/StatusBar'
+import { Stream } from './dashboard/Stream'
+import { Threats } from './dashboard/Threats'
+import { Traffic } from './dashboard/Traffic'
+
+const ONBOARDING_KEY = 'mogate.onboarding_done'
+
+export default function Dashboard() {
+  const [params, setParams] = useSearchParams()
+  const nodeId = params.get('node_id') ?? ''
+  const nodes = useFleet().data?.items ?? []
+  return (
+    <div className="space-y-4">
+      {(nodes.length > 0 || nodeId) && (
+        <label className="flex items-center justify-end gap-2 text-[13px] whitespace-nowrap text-ink-2">
+          节点视图
+          <select aria-label="节点视图" className="input min-w-0 w-auto! max-w-56 text-[13px]!" value={nodeId} onChange={(e) => {
+            const next = new URLSearchParams(params)
+            if (e.target.value) next.set('node_id', e.target.value)
+            else next.delete('node_id')
+            setParams(next, { replace: true })
+          }}>
+            <option value="">全网汇总</option>
+            <option value="local">主控本机</option>
+            {nodeId && nodeId !== 'local' && !nodes.some((n) => n.id === nodeId) && <option value={nodeId}>{nodeId}</option>}
+            {nodes.map((n) => <option key={n.id} value={n.id}>{n.name || n.id}</option>)}
+          </select>
+        </label>
+      )}
+      {/* 节点切换时清除上一节点的数据和弹窗，避免查询失败时误显示旧统计。 */}
+      <OverviewView key={nodeId} nodeId={nodeId} />
+    </div>
+  )
+}
+
+function OverviewView({ nodeId }: { nodeId: string }) {
+  const [params, setParams] = useSearchParams()
+  const fleet = useFleet().data
+  const node = fleet?.items?.find((n) => n.id === nodeId)
+  const range = (RANGES.find((r) => r.value === params.get('range'))?.value ?? '24h') as Range
+  const onRange = (r: Range) => setParams((prev) => {
+    const next = new URLSearchParams(prev)
+    next.set('range', r)
+    return next
+  }, { replace: true })
+  const q = useQuery<Overview>(`/dashboard/overview${qs({ range, node_id: nodeId })}`, { interval: 15_000 })
+  const engines = useQuery<EngineMap>('/engines', { interval: 60_000 })
+  const recent = useQuery<EventPage>(`/events${qs({ page: 1, page_size: 30, node_id: nodeId })}`, { interval: nodeId ? 15_000 : undefined })
+  const { data: siteData, reload: reloadSites } = useQuery<{ items: Site[] | null }>('/sites', { interval: 30_000 })
+  const sites = siteData?.items ?? undefined
+  const scopedSites = nodeId ? sites?.filter((s) => s.node_id === '*' || (s.node_id || 'local') === nodeId) : sites
+  const { readOnly } = useAccess()
+  const [onboarding, setOnboarding] = useState(false)
+  useEffect(() => {
+    if (!nodeId && !readOnly && sites?.length === 1 && sites[0].id === 'site-1' && localStorage.getItem(ONBOARDING_KEY) !== '1') {
+      setOnboarding(true)
+    }
+  }, [sites, readOnly, nodeId])
+  useEffect(() => {
+    window.addEventListener('mogate:emergency-changed', reloadSites)
+    return () => window.removeEventListener('mogate:emergency-changed', reloadSites)
+  }, [reloadSites])
+  const latest = useLive((s) => s.events.find((e) => !nodeId || (e.node_id || 'local') === nodeId)?.id)
+  const [openId, setOpenId] = useState<string | null>(null)
+
+  // 攻击密集时合并刷新，避免每条事件都重新统计
+  const { reload } = q
+  useEffect(() => {
+    if (!latest) return
+    const id = setTimeout(reload, 1500)
+    return () => clearTimeout(id)
+  }, [latest, reload])
+
+  const rangeLabel = RANGES.find((r) => r.value === range)!.label
+
+  return (
+    <div className="space-y-4">
+      <Async q={q} skeleton={<DashboardSkeleton />}>
+        {(d) => (
+          <>
+            {nodeId !== 'local' && (nodeId || fleet?.items?.length) ? (
+              <section aria-label="节点状态" className="card flex flex-wrap items-center gap-4 px-5 py-3 text-[13px] text-ink-2">
+                <h2 className="mr-auto font-medium break-all text-ink">{nodeId ? node?.name || nodeId : `全网汇总 · ${fleet?.summary.online_nodes} 个节点在线`}</h2>
+                <span>QPS <strong className="num text-ink">{dec1(nodeId ? node?.qps ?? d.kpi.qps : fleet?.summary.total_qps)}</strong></span>
+                <span>拦截率 <strong className="num text-ink">{dec2(d.kpi.block_rate)}%</strong></span>
+                {!readOnly && !nodeId && <button type="button" className="min-h-9 hover:text-accent-text" onClick={() => setOnboarding(true)}>新手引导</button>}
+                <Segmented label="时间范围" value={range} options={RANGES.map((r) => ({ value: r.value, label: r.value, title: r.label }))} onChange={onRange} />
+              </section>
+            ) : (
+              <StatusBar onGuide={readOnly ? undefined : () => setOnboarding(true)} d={d} sites={scopedSites} range={range} rangeLabel={rangeLabel} onRange={onRange} />
+            )}
+            <Kpis d={d} range={range} rangeLabel={rangeLabel} />
+            <div className="grid gap-4 xl:grid-cols-12">
+              <Traffic d={d} range={range} />
+              {nodeId ? <NodeEvents recent={recent} nodeId={nodeId} onOpen={setOpenId} />
+                : <Stream initial={recent.data?.items ?? []} loading={recent.loading && !recent.data} onOpen={setOpenId} />}
+            </div>
+            <Pipeline d={d} engines={engines.data} sites={scopedSites} rangeLabel={rangeLabel} />
+            <div className="grid gap-4 lg:grid-cols-2 min-[87.5rem]:grid-cols-3">
+              <Contribution d={d} />
+              <AttackTypes d={d} range={range} />
+              <Threats d={d} range={range} onBanned={q.reload} />
+              <GeoPanel d={d} rangeLabel={rangeLabel} />
+            </div>
+          </>
+        )}
+      </Async>
+      {!readOnly && onboarding && (
+        <OnboardingModal sites={sites ?? []} onChanged={() => { void reloadSites(); void q.reload(); void recent.reload() }}
+          onClose={() => {
+            localStorage.setItem(ONBOARDING_KEY, '1')
+            setOnboarding(false)
+          }} />
+      )}
+      {openId && <ForensicDrawer key={openId} id={openId} onClose={() => setOpenId(null)} onChanged={q.reload} />}
+    </div>
+  )
+}
+
+// 全网实时流会合并未筛选的 SSE 事件，单节点视图只展示服务端按节点筛选的结果。
+function NodeEvents({ recent, nodeId, onOpen }: { recent: ReturnType<typeof useQuery<EventPage>>; nodeId: string; onOpen: (id: string) => void }) {
+  return (
+    <Panel title="近期攻击事件" icon={ScrollText} className="xl:col-span-4" bodyClass="h-[400px] overflow-y-auto"
+      actions={<Link className="text-[13px] text-accent-text" to={`/events${qs({ node_id: nodeId })}`}>查看日志</Link>}>
+      <Async q={recent} skeleton={<div className="p-5"><SkeletonRows rows={7} /></div>}>
+        {({ items }) => items?.length ? (
+          <ul className="divide-y divide-line">
+            {items.map((e) => (
+              <li key={e.id}>
+                <button type="button" className="block w-full px-5 py-3 text-left -outline-offset-2 hover:bg-hover" onClick={() => onOpen(e.id)}>
+                  <span className="flex flex-wrap items-center gap-2">
+                    <span className="num mr-auto text-xs text-ink-2">{shortDateTime(e.timestamp)}</span>
+                    <AttackTag type={e.attack_type} /><ActionTag action={e.action} />
+                  </span>
+                  <span className="num mt-1 block truncate text-xs">{e.client_ip} · {e.method} {e.uri}</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        ) : <Empty icon={ScrollText} title="该节点暂无攻击事件" />}
+      </Async>
+    </Panel>
+  )
+}
+
+function DashboardSkeleton() {
+  return (
+    <div role="status" className="space-y-4">
+      <span className="sr-only">加载中</span>
+      <Skeleton className="h-[72px]" />
+      <div className="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
+        {[0, 1, 2, 3].map((i) => (
+          <Skeleton key={i} className="h-44" />
+        ))}
+      </div>
+      <div className="grid gap-4 xl:grid-cols-12">
+        <Skeleton className="h-[420px] xl:col-span-8" />
+        <Skeleton className="h-[420px] xl:col-span-4" />
+      </div>
+      <Skeleton className="h-22" />
+    </div>
+  )
+}

@@ -1,0 +1,45 @@
+<noscript><p>此验证需要 JavaScript。请启用 JavaScript 和 Cookie 后刷新页面。</p></noscript>
+<script nonce="{{.Nonce}}">
+(async () => {
+  const token = {{.Token}}, difficulty = {{.Difficulty}}, retry = {{.Retry}};
+  const el = id => document.getElementById(id);
+  try {
+    if (!globalThis.crypto?.subtle) throw Error("请使用支持 Web Crypto 的浏览器，并通过 HTTPS 访问。");
+    if (!navigator.cookieEnabled) throw Error("请允许网站使用 Cookie，然后刷新页面。");
+    const encoder = new TextEncoder(), start = performance.now(), batch = 128;
+    let last = start, attempts = 0, nonce;
+    while (nonce === undefined) {
+      const hashes = await Promise.all(Array.from({length:batch}, (_,i) =>
+        crypto.subtle.digest("SHA-256", encoder.encode(token + ":" + (attempts+i)))));
+      const found = hashes.findIndex(hash => (new DataView(hash).getUint32(0) >>> (32-difficulty)) === 0);
+      if (found >= 0) nonce = attempts + found;
+      attempts += batch;
+      const now = performance.now();
+      if (now-last > 80 || found >= 0) {
+        // The bar estimates the probability of success after N actual attempts.
+        el("work").value = Math.min(.99, 1-Math.exp(-attempts / 2**difficulty));
+        el("percent").textContent = Math.floor(el("work").value * 100) + "%";
+        el("count").textContent = attempts.toLocaleString() + " HASHES";
+        el("rate").textContent = Math.round(attempts*1000/Math.max(1,now-start)).toLocaleString() + " H/s";
+        last = now;
+      }
+    }
+    el("message").textContent = "计算完成，正在核验结果。";
+    const response = await fetch("/__mogate_pow/verify", {
+      method:"POST", headers:{"Content-Type":"application/json"}, credentials:"same-origin",
+      body:JSON.stringify({token, nonce})
+    });
+    if (!response.ok || !(await response.json()).ok) throw Error("验证已失效，请刷新页面重试。");
+    el("work").value = 1;
+    el("percent").textContent = "100%";
+    el("state").textContent = "浏览器已通过安全校验";
+    el("title").textContent = "验证成功";
+    el("message").textContent = retry ? "即将进入网站。" : "请返回上一页，重新提交请求。";
+    if (retry) location.reload();
+  } catch (error) {
+    el("state").textContent = "安全校验未完成";
+    el("title").textContent = "验证未完成";
+    el("message").textContent = error.message || "请检查网络并刷新页面。";
+  }
+})();
+</script>

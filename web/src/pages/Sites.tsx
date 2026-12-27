@@ -1,0 +1,1262 @@
+import { ArrowRight, Bot, CircleAlert, EarthLock, ExternalLink, FileLock2, Globe, HeartPulse, Hourglass, LayoutGrid, Lock, Pencil, Plus, ScanEye, Server, ShieldCheck, Table2, Trash2, Wrench, type LucideIcon } from 'lucide-react'
+import { useEffect, useId, useState, type ReactNode } from 'react'
+import { Link } from 'react-router-dom'
+import { Dialog } from '../components/Dialog'
+import { EMPTY_SITE_DRAFT, MinimalSiteFields, minimalSiteErrors, minimalSiteInput, siteIdentityErrors, splitDomains, type MinimalSiteDraft } from '../components/MinimalSiteFields'
+import { readStored } from '../lib/storage'
+import { confirmAction, confirmDiscard } from '../components/Feedback'
+import { FormDialog } from '../components/FormDialog'
+import { useFleet } from '../components/Layout'
+import { CrsFields, DlpFields, GatewayFields, GeoFields, PowFields, ProtocolFields, VibeGuardFields } from '../components/ProtectionFields'
+import { EncryptFlags, MaintenanceFields, WaitingRoomFields } from '../components/SiteFeatures'
+import { Async, Badge, Bar, Button, cx, Empty, Field, IconButton, NumberInput, Segmented, Skeleton, Switch, Tabs, tone } from '../components/ui'
+import { useAccess, WriteOnly } from '../lib/access'
+import { api } from '../lib/api'
+import { engineStatus, type EngineMap } from '../lib/engines'
+import { collect, inRange, type Errors } from '../lib/form'
+import { dateTime, dec1, int } from '../lib/format'
+import { useAction, useForm, useQuery } from '../lib/hooks'
+import { countryName, ENGINE_KEYS, engineMeta, MODES } from '../lib/meta'
+import {
+  allowIpsError,
+  botChallenge,
+  certDaysLeft,
+  certMeta,
+  crsErrors,
+  crsOverride,
+  DEFAULT_CRS,
+  DEFAULT_HEALTH_CHECK,
+  DEFAULT_MAINTENANCE,
+  DEFAULT_POW,
+  deploymentNode,
+  dlpConfig,
+  dynamicEncrypt,
+  fullSettings,
+  gatewayDraft,
+  gatewayInput,
+  type GatewayDraft,
+  geoErrors,
+  geoRule,
+  healthCheck,
+  healthErrors,
+  maintenanceConfig,
+  NODE_STATE,
+  nodeState,
+  pathsError,
+  powErrors,
+  roomErrors,
+  roomStats,
+  splitIps,
+  splitPaths,
+  upstreamErrors,
+  upstreams,
+  VIBE_LIMITS,
+  vibeGuard,
+  vibeInput,
+  vibePreset,
+  waitingRoom,
+} from '../lib/site'
+import type { CertStatus, EngineFlags, GatewayConfig, Settings, Site, SiteInput, SiteMode, Upstream } from '../lib/types'
+
+const VIEW_KEY = 'mogate.sites.view'
+type View = 'grid' | 'table'
+type NewSiteDraft = MinimalSiteDraft & { node_id: string }
+
+const MODE_TONE: Record<SiteMode, string> = {
+  protect: 'bg-accent-soft text-accent-text',
+  observe: 'bg-warn-soft text-warn-text',
+  maintenance: 'bg-maint-soft text-maint-text',
+  bypass: 'bg-(--bg-selected) text-ink shadow-xs',
+}
+const MODE_COLOR: Record<SiteMode, string> = { protect: '--accent-primary', observe: '--status-warning', maintenance: '--status-maintenance', bypass: '--text-muted' }
+const modeLabel = (m: (typeof MODES)[number]) =>
+  m.value === 'maintenance' ? (
+    <span className="inline-flex items-center gap-1">
+      <Wrench size={12} aria-hidden />
+      {m.label}
+    </span>
+  ) : (
+    m.label
+  )
+
+interface CardProps {
+  site: Site
+  nodeLabel?: string
+  engines: EngineMap | undefined
+  /** 全部站点中最高的 24h 请求数，用于流量条归一 */
+  peak: number
+  onUpdate: (s: Site) => void
+  onEdit: () => void
+  onDelete: () => void
+}
+
+export default function Sites() {
+  const q = useQuery<{ items: Site[] | null }>('/sites', { interval: 30_000 })
+  const nodes = useFleet().data?.items ?? []
+  const [nodeId, setNodeId] = useState('')
+  const sites = q.data?.items ?? []
+  const names = new Map(nodes.map((n) => [n.id, n.name || n.id]))
+  // 节点列表暂不可用时，仍可按已有部署 ID 筛选站点。
+  for (const id of [...sites.map(deploymentNode), nodeId]) {
+    if (id && id !== 'local' && !names.has(id)) names.set(id, id === '*' ? '全网节点' : id)
+  }
+  const showNodes = !!nodeId || names.size > 0
+  const nodeLabel = (id: string) => !id ? '本机' : id === '*' ? '全网节点' : names.get(id) || id
+  const visible = nodeId ? sites.filter((s) => (deploymentNode(s) || 'local') === nodeId) : sites
+  const engines = useQuery<EngineMap>('/engines').data
+  const { run } = useAction()
+  const [view, setView] = useState<View>(() => (readStored(VIEW_KEY) === 'table' ? 'table' : 'grid'))
+  const [editing, setEditing] = useState<Site | NewSiteDraft | 'new' | null>(null)
+  const { reload } = q
+  useEffect(() => {
+    window.addEventListener('mogate:emergency-changed', reload)
+    return () => window.removeEventListener('mogate:emergency-changed', reload)
+  }, [reload])
+
+  const changeView = (v: View) => {
+    localStorage.setItem(VIEW_KEY, v)
+    setView(v)
+  }
+  const remove = async (s: Site) => {
+    const ok = await confirmAction({
+      title: `删除站点「${s.name}」？`,
+      body: `端口 ${s.listen_port} 上的 ${(s.domains ?? []).join('、')} 将停止转发，访问会失败。历史攻击日志会保留。此操作无法撤销。`,
+      action: '删除站点',
+      danger: true,
+    })
+    if (ok && (await run('delete', () => api.del(`/sites/${s.id}`), `已删除站点「${s.name}」`))) void q.reload()
+  }
+  const props = (s: Site): CardProps => ({
+    site: s,
+    nodeLabel: showNodes ? nodeLabel(deploymentNode(s)) : undefined,
+    engines,
+    peak: Math.max(1, ...(q.data?.items ?? []).map((x) => x.requests_24h)),
+    onUpdate: (next) => q.setData((d) => ({ items: (d.items ?? []).map((x) => (x.id === next.id ? next : x)) })),
+    onEdit: () => setEditing(s),
+    onDelete: () => remove(s),
+  })
+
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center gap-3">
+        <p className="mr-auto text-[13px] text-ink-2">
+          {q.data && (
+            <>
+              共 <span className="num text-ink">{visible.length}</span> 个站点
+            </>
+          )}
+        </p>
+        {showNodes && (
+          <label className="flex min-w-0 items-center gap-2 text-[13px] whitespace-nowrap text-ink-2">
+            节点筛选
+            <select aria-label="节点筛选" className="input min-w-0 w-auto! max-w-52 text-[13px]!" value={nodeId} onChange={(e) => setNodeId(e.target.value)}>
+              <option value="">全部节点</option>
+              <option value="local">仅本机</option>
+              {Array.from(names, ([id, name]) => <option key={id} value={id}>{name}</option>)}
+            </select>
+          </label>
+        )}
+        <Segmented<View>
+          label="视图"
+          value={view}
+          onChange={changeView}
+          options={[
+            { value: 'grid', label: <ViewLabel icon={LayoutGrid} text="卡片" /> },
+            { value: 'table', label: <ViewLabel icon={Table2} text="表格" /> },
+          ]}
+        />
+        <WriteOnly>
+          <Button variant="primary" icon={Plus} onClick={() => setEditing('new')}>
+            添加站点
+          </Button>
+        </WriteOnly>
+      </div>
+
+      <Async q={q} skeleton={<div className="grid gap-4 lg:grid-cols-2 2xl:grid-cols-3">{[0, 1, 2].map((i) => <Skeleton key={i} className="h-96" />)}</div>}>
+        {() =>
+          !visible.length && nodeId ? (
+            <div className="card">
+              <Empty icon={Server} title="该节点暂无站点" action={<Button onClick={() => setNodeId('')}>查看全部站点</Button>} />
+            </div>
+          ) : !sites.length ? (
+            <div className="card">
+              <Empty icon={Globe} title="还没有防护站点" action={<WriteOnly><Button variant="primary" icon={Plus} onClick={() => setEditing('new')}>添加站点</Button></WriteOnly>}>
+                填写域名、监听端口和上游地址后，流量会先经过检测再转发给你的服务。
+              </Empty>
+            </div>
+          ) : view === 'grid' ? (
+            <div className="grid gap-4 lg:grid-cols-2 2xl:grid-cols-3">
+              {visible.map((s) => (
+                <SiteCard key={s.id} {...props(s)} />
+              ))}
+            </div>
+          ) : (
+            <div className="card overflow-x-auto">
+              <table className="tbl tbl-pinned min-w-[1300px]">
+                <caption className="sr-only">防护站点</caption>
+                <thead>
+                  <tr>
+                    <th scope="col">启用</th>
+                    <th scope="col">站点</th>
+                    <th scope="col">监听与上游</th>
+                    <th scope="col">防护模式</th>
+                    <th scope="col">防护能力</th>
+                    <th scope="col" className="text-right!">24h 请求</th>
+                    <th scope="col" className="text-right!">24h 拦截</th>
+                    <th scope="col">
+                      <span className="sr-only">操作</span>
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {visible.map((s) => (
+                    <SiteRow key={s.id} {...props(s)} />
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )
+        }
+      </Async>
+
+      {editing === 'new' ? (
+        <MinimalCreate onAdvanced={setEditing} onClose={() => setEditing(null)} onSaved={q.reload} />
+      ) : editing && (
+        <SiteForm initialSite={editing} onClose={() => setEditing(null)} onSaved={q.reload} />
+      )}
+    </div>
+  )
+}
+
+const ViewLabel = ({ icon: Icon, text }: { icon: typeof Table2; text: string }) => (
+  <span className="inline-flex items-center gap-1.5">
+    <Icon size={14} aria-hidden />
+    {text}
+  </span>
+)
+
+function useSiteActions({ site, onUpdate }: CardProps) {
+  const { pending, run } = useAction()
+  const { readOnly } = useAccess()
+  const apply = (key: string, fn: () => Promise<Site>, msg: string) =>
+    // 统计数字只在列表接口中计算，保留当前显示值
+    run(key, async () => {
+      const next = await fn()
+      onUpdate({ ...next, requests_24h: site.requests_24h, blocked_24h: site.blocked_24h, waiting_room_stats: next.waiting_room_stats ?? site.waiting_room_stats })
+    }, msg)
+  return {
+    disabled: readOnly || !!pending,
+    setMode: (mode: SiteMode) =>
+      apply('mode', () => api.patch<Site>(`/sites/${site.id}/mode`, { mode }), `「${site.name}」已切换为${MODES.find((m) => m.value === mode)!.label}模式`),
+    setEngine: (key: keyof EngineFlags, on: boolean) =>
+      apply(
+        key,
+        () => api.patch<Site>(`/sites/${site.id}/mode`, { mode: site.mode, engines: { ...site.engines, semantic: site.engines.semantic ?? true, [key]: on } }),
+        `「${site.name}」已${on ? '启用' : '停用'} ${engineMeta(key).short}`,
+      ),
+    setRoom: (enabled: boolean) =>
+      apply('room', () => api.put<Site>(`/sites/${site.id}`, { waiting_room: { ...waitingRoom(site), enabled } }), `「${site.name}」已${enabled ? '启用' : '停用'}等候室`),
+    setEncrypt: (enabled: boolean) =>
+      apply('encrypt', () => api.put<Site>(`/sites/${site.id}`, { dynamic_encrypt: { ...dynamicEncrypt(site), enabled } }), `「${site.name}」已${enabled ? '启用' : '停用'}动态加密`),
+    setPow: (enabled: boolean) =>
+      apply('pow', () => api.put<Site>(`/sites/${site.id}`, { bot_challenge: { ...botChallenge(site), enabled } }), `「${site.name}」已${enabled ? '启用' : '停用'}人机验证`),
+    setDlp: (enabled: boolean) =>
+      apply('dlp', () => api.put<Site>(`/sites/${site.id}`, { dlp: { ...dlpConfig(site), enabled } }), `「${site.name}」已${enabled ? '启用' : '停用'}数据防泄漏`),
+    setEnabled: (enabled: boolean) => apply('enabled', () => api.put<Site>(`/sites/${site.id}`, { enabled }), `站点「${site.name}」已${enabled ? '启用' : '停用'}`),
+  }
+}
+
+function SiteCard(p: CardProps) {
+  const { site: s, onEdit, onDelete } = p
+  const act = useSiteActions(p)
+  const days = certDaysLeft(s.cert_expires_at)
+  const rate = s.requests_24h ? s.blocked_24h / s.requests_24h : 0
+  return (
+    <article className="card flex min-w-0 flex-col" style={tone(s.enabled ? MODE_COLOR[s.mode] : '--text-muted')} aria-label={s.name}>
+      <header className="flex items-center gap-2 px-5 py-3.5">
+        <span className="tile relative mr-1">
+          <Globe size={17} aria-hidden />
+          <span className={cx('lamp absolute right-0 bottom-0 size-2! ring-2 ring-surface', s.enabled && s.mode === 'protect' && 'animate-pulse-dot')} aria-hidden />
+        </span>
+        <h2 className="mr-auto min-w-0 truncate text-[15px] font-semibold" title={s.name}>
+          {s.name}
+        </h2>
+        <Switch checked={s.enabled} disabled={act.disabled} onChange={act.setEnabled} label={`启用站点 ${s.name}`} />
+        <WriteOnly>
+          <IconButton label={`编辑 ${s.name}`} icon={Pencil} onClick={onEdit} />
+          <IconButton label={`删除 ${s.name}`} icon={Trash2} danger onClick={onDelete} />
+        </WriteOnly>
+      </header>
+      <div className={cx('flex flex-1 flex-col divide-y divide-line border-t border-line *:px-5 *:py-4', !s.enabled && 'grayscale')}>
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {p.nodeLabel && <Badge icon={Server}><span className="max-w-40 truncate" title={p.nodeLabel}>{p.nodeLabel}</span></Badge>}
+            {!s.enabled && <Badge>已停用</Badge>}
+            <CertBadge site={s} />
+            <Domains domains={s.domains ?? []} />
+          </div>
+          {s.tls_enabled && (s.cert_issuer || days !== null) && (
+            <p className="-mt-1 text-xs text-ink-2">
+              {s.cert_issuer && <span className="mr-2">由 {s.cert_issuer} 签发</span>}
+              {days !== null && (
+                <span className={cx((s.cert_expiring_soon ?? days < 14) && 'text-warn-text')} title={dateTime(s.cert_expires_at)}>
+                  {days < 0 ? '证书已过期' : `${days} 天后到期`}
+                </span>
+              )}
+            </p>
+          )}
+          <ModeControl site={s} pending={act.disabled} onChange={act.setMode} full />
+          {s.enabled && s.mode === 'maintenance' && <MaintenanceNotice site={s} />}
+        </div>
+        <Flow site={s} />
+        <dl className="grid grid-cols-2 gap-6 text-[13px]">
+          <Counter label="24h 请求" value={s.requests_24h} ratio={s.requests_24h / p.peak} color="--accent-cyber" to={null} />
+          <Counter
+            label="24h 拦截"
+            value={s.blocked_24h}
+            ratio={rate}
+            color="--status-danger"
+            note={`${dec1(rate * 100)}%`}
+            to={`/events?site_id=${encodeURIComponent(s.id)}&range=24h&action=blocked`}
+          />
+        </dl>
+        <div className="flex-1 space-y-2">
+          <PolicyBadges site={s} />
+          <Capabilities site={s} engines={p.engines} pending={act.disabled} act={act} />
+        </div>
+      </div>
+    </article>
+  )
+}
+
+function SiteRow(p: CardProps) {
+  const { site: s, onEdit, onDelete } = p
+  const act = useSiteActions(p)
+  return (
+    <tr>
+      <td>
+        <Switch checked={s.enabled} disabled={act.disabled} onChange={act.setEnabled} label={`启用站点 ${s.name}`} />
+      </td>
+      <td className="max-w-64">
+        <span className="block truncate font-medium" title={s.name}>
+          {s.name}
+        </span>
+        {p.nodeLabel && <Badge icon={Server}><span className="max-w-40 truncate" title={p.nodeLabel}>{p.nodeLabel}</span></Badge>}
+        <span className="num block truncate text-xs text-ink-2" title={(s.domains ?? []).join('\n')}>
+          {(s.domains ?? []).join(', ')}
+        </span>
+      </td>
+      <td className="max-w-80">
+        <span className="flex items-center gap-2">
+          <CertBadge site={s} />
+          <NodeSummary site={s} />
+        </span>
+      </td>
+      <td>
+        <ModeControl site={s} pending={act.disabled} onChange={act.setMode} />
+        {s.enabled && s.mode === 'maintenance' && <p className="mt-1 text-xs text-maint-text">维护中 · 返回 503</p>}
+      </td>
+      <td>
+        <Capabilities site={s} engines={p.engines} pending={act.disabled} act={act} compact />
+        <PolicyBadges site={s} className="mt-1.5" />
+      </td>
+      <td className="num text-right">{int(s.requests_24h)}</td>
+      <td className="num text-right">{int(s.blocked_24h)}</td>
+      <td className="text-right whitespace-nowrap">
+        <WriteOnly>
+          <IconButton label={`编辑 ${s.name}`} icon={Pencil} onClick={onEdit} />
+          <IconButton label={`删除 ${s.name}`} icon={Trash2} danger onClick={onDelete} />
+        </WriteOnly>
+      </td>
+    </tr>
+  )
+}
+
+function CertBadge({ site }: { site: Site }) {
+  const c = certMeta(site)
+  return (
+    <span title={c.hint} className="inline-flex flex-wrap gap-1.5">
+      <Badge tone={c.tone} icon={c.icon}>
+        {c.label}
+      </Badge>
+      {site.cert_expiring_soon === true && <Badge tone="warn">证书临期</Badge>}
+    </span>
+  )
+}
+
+function Domains({ domains }: { domains: string[] }) {
+  const shown = domains.slice(0, 3)
+  const rest = domains.slice(3)
+  return (
+    <>
+      {shown.map((d) => (
+        <span key={d} className="num max-w-full truncate rounded-md bg-subtle px-[7px] py-0.5 text-[11.5px] leading-4 text-ink-2" title={d}>
+          {d === '*' ? '* 任意域名' : d}
+        </span>
+      ))}
+      {rest.length > 0 && (
+        <details className="text-xs text-ink-2">
+          <summary className="py-0.5">另有 {rest.length} 个</summary>
+          <span className="num [overflow-wrap:anywhere]">{rest.join('、')}</span>
+        </details>
+      )}
+    </>
+  )
+}
+
+const LB_LABEL = { round_robin: '轮询', ip_hash: '来源 IP 固定' }
+
+function NodeDot({ node, check }: { node: Upstream; check: boolean }) {
+  const m = NODE_STATE[nodeState(node, check)]
+  return <span className="size-1.5 shrink-0 rounded-full bg-(--tone)" style={tone(m.color)} role="img" aria-label={m.label} />
+}
+
+const nodeTitle = (n: Upstream, check: boolean) =>
+  `${n.url}\n${check ? NODE_STATE[nodeState(n, check)].label : '未开启健康检查'}${n.last_error ? `：${n.last_error}` : ''}`
+
+function Flow({ site: s }: { site: Site }) {
+  const nodes = upstreams(s)
+  const check = healthCheck(s).enabled
+  const down = nodes.filter((n) => nodeState(n, check) === 'down').length
+  return (
+    <div className="text-[13px]">
+      <div className="flex items-center gap-2">
+        <span className="num shrink-0 rounded-md bg-subtle px-2 py-0.5 font-medium">:{s.listen_port}</span>
+        <ArrowRight size={14} className="shrink-0 text-ink-3" role="img" aria-label="转发到" />
+        <span className="flex min-w-0 items-center gap-1.5">
+          <Server size={14} className="shrink-0 text-ink-2" aria-hidden />
+          <span className="whitespace-nowrap">{nodes.length} 个节点</span>
+          {nodes.length > 1 && <span className="truncate text-xs text-ink-2">{LB_LABEL[s.lb_strategy ?? 'round_robin']}</span>}
+          {down > 0 && <span className="text-xs whitespace-nowrap text-danger-text">{down} 个异常</span>}
+        </span>
+      </div>
+      <ul className="mt-2.5 max-h-24 space-y-1.5 overflow-y-auto">
+        {nodes.map((n) => (
+          <li key={n.url} className="flex items-center gap-2" title={nodeTitle(n, check)}>
+            <NodeDot node={n} check={check} />
+            <span className="num min-w-0 flex-1 truncate">{n.url}</span>
+            {nodes.length > 1 && <span className="shrink-0 text-xs text-ink-3">权重 {n.weight ?? 1}</span>}
+            {check && nodeState(n, check) === 'up' && <span className="num shrink-0 text-xs text-ink-2">{dec1(n.latency_ms)} ms</span>}
+          </li>
+        ))}
+      </ul>
+    </div>
+  )
+}
+
+/** 表格视图中的监听与上游摘要 */
+function NodeSummary({ site: s }: { site: Site }) {
+  const nodes = upstreams(s)
+  const check = healthCheck(s).enabled
+  return (
+    <span className="flex min-w-0 items-center gap-1.5" title={nodes.map((n) => nodeTitle(n, check)).join('\n')}>
+      <span className="num truncate">
+        :{s.listen_port} → {nodes[0]?.url}
+      </span>
+      {nodes.map((n) => (
+        <NodeDot key={n.url} node={n} check={check} />
+      ))}
+      {nodes.length > 1 && <span className="text-xs whitespace-nowrap text-ink-2">{nodes.length} 个节点</span>}
+    </span>
+  )
+}
+
+/** 覆盖了全局策略的站点级配置，仅在生效时出现 */
+function PolicyBadges({ site, className }: { site: Site; className?: string }) {
+  const crs = crsOverride(site)
+  const geo = geoRule(site.geo)
+  const capabilities = [
+    site.auth_gate?.enabled && '认证门',
+    site.http3_enabled && 'HTTP/3',
+    site.upload_guard?.enabled && '上传防护',
+    site.hotlink?.enabled && '防盗链',
+  ].filter((label): label is string => !!label)
+  if (!crs.enabled && !geo.enabled && !capabilities.length) return null
+  return (
+    <div className={cx('flex flex-wrap gap-1.5', className)}>
+      {capabilities.map((label) => <Badge key={label}>{label}</Badge>)}
+      {crs.enabled && (
+        <span title={`偏执等级 ${crs.paranoia_level}，评分阈值 ${crs.anomaly_threshold}，额外关闭 ${crs.disabled_groups.length} 个分类`}>
+          <Badge tone="accent" icon={ShieldCheck}>
+            独立 CRS，{crs.paranoia_level} 级
+          </Badge>
+        </span>
+      )}
+      {geo.enabled && (
+        <span title={geo.countries.map(countryName).join('、')}>
+          <Badge tone="cyber" icon={EarthLock}>
+            地区封禁，{geo.mode === 'whitelist' ? '仅放行' : '限制'} {geo.countries.length} 个地区
+          </Badge>
+        </span>
+      )}
+    </div>
+  )
+}
+
+interface CounterProps {
+  label: string
+  value: number
+  ratio: number
+  color: string
+  note?: string
+  to: string | null
+}
+
+function Counter({ label, value, ratio, color, note, to }: CounterProps) {
+  return (
+    <div>
+      <dt className="text-ink-2">{label}</dt>
+      <dd>
+        <span className="mb-1.5 flex items-baseline justify-between gap-2">
+          <span className="num text-xl leading-snug font-semibold">
+            {to && value > 0 ? (
+              <Link to={to} className="underline decoration-line-strong underline-offset-4 hover:decoration-current" title="查看拦截日志">
+                {int(value)}
+              </Link>
+            ) : (
+              int(value)
+            )}
+          </span>
+          {note && <span className="num text-xs text-ink-2">{note}</span>}
+        </span>
+        <Bar ratio={ratio} color={color} />
+      </dd>
+    </div>
+  )
+}
+
+function ModeControl({ site, pending, onChange, full }: { site: Site; pending: boolean; onChange: (m: SiteMode) => void; full?: boolean }) {
+  return (
+    <Segmented<SiteMode>
+      label={`${site.name} 的防护模式`}
+      value={site.mode}
+      full={full}
+      disabled={pending}
+      options={MODES.map((m) => ({ value: m.value, label: modeLabel(m), title: m.hint }))}
+      tone={(m) => MODE_TONE[m]}
+      onChange={onChange}
+    />
+  )
+}
+
+function MaintenanceNotice({ site }: { site: Site }) {
+  const m = maintenanceConfig(site)
+  return (
+    <p className="flex items-center gap-2 rounded-control bg-maint-soft px-3 py-1.5 text-[13px] text-maint-text">
+      <Wrench size={14} className="shrink-0" aria-hidden />
+      <span className="font-medium whitespace-nowrap">维护中 · 返回 503</span>
+      <span className="ml-auto truncate text-xs" title={m.allow_ips.join('\n')}>
+        {m.allow_ips.length ? `${m.allow_ips.length} 条白名单放行` : '未设置白名单'}
+      </span>
+    </p>
+  )
+}
+
+interface ChipProps {
+  icon: LucideIcon
+  color: string
+  label: string
+  on: boolean
+  pending: boolean
+  /** 状态说明，附加在标签之后 */
+  note?: ReactNode
+  title: string
+  compact?: boolean
+  onToggle: (on: boolean) => void
+}
+
+function Chip({ icon: Icon, color, label, on, pending, note, title, compact, onToggle }: ChipProps) {
+  return (
+    <button
+      type="button"
+      aria-pressed={on}
+      aria-label={compact ? label : undefined}
+      disabled={pending}
+      title={title}
+      onClick={() => onToggle(!on)}
+      style={tone(color)}
+      className={cx(
+        'inline-flex min-h-8 items-center gap-1 rounded-md border px-2 text-xs whitespace-nowrap transition-colors duration-150 disabled:cursor-not-allowed max-md:min-h-11',
+        on
+          ? 'border-transparent bg-(--tone)/10 text-ink hover:bg-(--tone)/18'
+          : 'border-line text-ink-3 hover:bg-hover hover:text-ink',
+      )}
+    >
+      <Icon size={14} className={cx('shrink-0', on && 'text-(--tone)')} aria-hidden />
+      {!compact && (
+        <>
+          <span className="truncate">{label}</span>
+          <span className="ml-auto">{on ? (note ?? <span className="lamp mx-[3px] size-1.5!" aria-hidden />) : '关'}</span>
+        </>
+      )}
+    </button>
+  )
+}
+
+interface ChipsProps {
+  site: Pick<Site, 'engines'>
+  engines: EngineMap | undefined
+  pending: boolean
+  compact?: boolean
+  keys?: (keyof EngineFlags)[]
+  onToggle: (key: keyof EngineFlags, on: boolean) => void
+}
+
+function EngineChips({ site, engines, pending, compact, keys = ENGINE_KEYS, onToggle }: ChipsProps) {
+  return keys.map((key) => {
+    const m = engineMeta(key)
+    const on = site.engines?.[key] ?? (key === 'semantic')
+    const status = engines && engineStatus(engines[key])
+    // 站点已勾选但引擎在全局并未工作时，直接标明
+    const idle = on && status && engines[key]?.status !== 'running' ? status : null
+    return (
+      <Chip
+        key={key}
+        icon={m.icon}
+        color={m.color}
+        label={m.short}
+        on={on}
+        pending={pending}
+        compact={compact}
+        note={idle && <span className="text-warn-text">{idle.label}</span>}
+        title={`${m.label}：${on ? '已启用' : '已停用'}${status ? `，引擎${status.label}` : ''}`}
+        onToggle={(v) => onToggle(key, v)}
+      />
+    )
+  })
+}
+
+/** 站点防护能力，点击即时启停 */
+function Capabilities({ site: s, engines, pending, act, compact }: { site: Site; engines: EngineMap | undefined; pending: boolean; act: ReturnType<typeof useSiteActions>; compact?: boolean }) {
+  const room = waitingRoom(s)
+  const enc = dynamicEncrypt(s)
+  const pow = botChallenge(s)
+  const dlp = dlpConfig(s)
+  const { active, queued } = roomStats(s)
+  const shared = { engines, pending, compact, site: s, onToggle: act.setEngine }
+  return (
+    <div role="group" aria-label="防护能力" className={compact ? 'flex gap-1' : 'grid grid-cols-[repeat(auto-fit,minmax(8.25rem,1fr))] gap-1.5'}>
+      <EngineChips {...shared} keys={['coraza', 'semantic', 'crowdsec', 'cc']} />
+      <Chip
+        icon={Bot}
+        color="--engine-pow"
+        label="人机验证"
+        on={pow.enabled}
+        pending={pending}
+        compact={compact}
+        note={<span className={pow.always_on ? 'text-warn-text' : 'text-ink-2'}>{pow.always_on ? '全站' : '按需'}</span>}
+        title={pow.enabled ? `人机验证：${pow.mode === 'captcha' ? 'SVG 图形验证码' : `PoW 难度 ${pow.difficulty}`}，${pow.always_on ? '所有访客都需验证' : '仅规则触发时验证'}` : '人机验证：已停用'}
+        onToggle={act.setPow}
+      />
+      <Chip
+        icon={ScanEye}
+        color="--engine-dlp"
+        label="防泄漏"
+        on={dlp.enabled}
+        pending={pending}
+        compact={compact}
+        note={<span className="text-ink-2">{dlp.action === 'mask' ? '脱敏' : '阻断'}</span>}
+        title={`数据防泄漏 (DLP)：${dlp.enabled ? (dlp.action === 'mask' ? '脱敏后返回' : '阻断响应') : '已停用'}`}
+        onToggle={act.setDlp}
+      />
+      <Chip
+        icon={Hourglass}
+        color="--engine-waiting"
+        label="等候室"
+        on={room.enabled}
+        pending={pending}
+        compact={compact}
+        note={<span className={cx('num', queued > 0 ? 'text-warn-text' : 'text-ink-2')}>{queued > 0 ? `排队 ${int(queued)}` : `${int(active)}/${int(room.max_concurrent)}`}</span>}
+        title={room.enabled ? `等候室：${int(active)} 人访问中，上限 ${int(room.max_concurrent)}，排队 ${int(queued)} 人` : '等候室：已停用'}
+        onToggle={act.setRoom}
+      />
+      <Chip icon={FileLock2} color="--engine-encrypt" label="动态加密" on={enc.enabled} pending={pending} compact={compact} title={`页面动态加密：${enc.enabled ? '已启用' : '已停用'}`} onToggle={act.setEncrypt} />
+      <EngineChips {...shared} keys={['openappsec']} />
+    </div>
+  )
+}
+
+type SiteDraft = Omit<SiteInput, keyof GatewayConfig | 'domains' | 'auto_tls' | 'upstream'> & { gateway: GatewayDraft; domains: string; auto_tls: boolean; exclude: string; dlpPaths: string; allow_ips: string }
+
+const pemBlock = (v: string, type: string) => new RegExp(`-----BEGIN [A-Z ]*${type}-----[\\s\\S]+-----END [A-Z ]*${type}-----`).test(v)
+
+function validateSite(f: SiteDraft, keySaved = false): Errors {
+  const { auth_gate: gate, upload_guard: upload, force_https, https_port } = f.gateway
+  const manual = f.tls_enabled && !f.auto_tls
+  return collect({
+    ...siteIdentityErrors(f),
+    https_port: force_https && !inRange(https_port, 1, 65535) && '端口应为 1 到 65535 的整数',
+    gate_username: gate.enabled && !gate.username.trim() && '请填写认证用户名',
+    gate_password: gate.enabled && (!gate.password_set && !gate.password ? '首次启用需设置密码' : new TextEncoder().encode(gate.password).length > 72 && '密码最多 72 字节'),
+    gate_ttl: gate.enabled && !inRange(gate.ttl_sec, 1, Number.MAX_SAFE_INTEGER) && '有效期应为正整数',
+    gate_paths: gate.enabled && pathsError(gate.exclude_paths),
+    upload_size: upload.enabled && !inRange(upload.max_body_mb, 1, Number.MAX_SAFE_INTEGER) && '上传上限应为正整数',
+    ...upstreamErrors(f.upstreams),
+    ...(f.health_check.enabled && healthErrors(f.health_check)),
+    cert_pem: manual && !pemBlock(f.cert_pem, 'CERTIFICATE') && '请粘贴 PEM 证书，需包含 BEGIN CERTIFICATE 与 END CERTIFICATE',
+    key_pem: manual && !(keySaved && !f.key_pem) && !pemBlock(f.key_pem, 'PRIVATE KEY') && '请粘贴 PEM 私钥，需包含 BEGIN PRIVATE KEY 与 END PRIVATE KEY',
+    ...(f.crs_override.enabled && crsErrors(f.crs_override)),
+    ...(f.vibe_guard.enabled && f.vibe_guard.adaptive_ban && Object.fromEntries(
+      VIBE_LIMITS.map(({ key, min, max }) => [key, !inRange(f.vibe_guard[key], min, max) && `请填写 ${min} 到 ${max} 的整数`]),
+    )),
+    dlp_paths: f.dlp.enabled && pathsError(f.dlpPaths),
+    ...(f.geo.enabled && geoErrors(f.geo)),
+    ...(f.bot_challenge.enabled && powErrors(f.bot_challenge)),
+    ...(f.waiting_room.enabled && roomErrors(f.waiting_room)),
+    exclude: f.dynamic_encrypt.enabled && pathsError(f.exclude),
+    allow_ips: allowIpsError(f.allow_ips),
+  })
+}
+
+type FormTab = 'basic' | 'tls' | 'security' | 'advanced'
+const FORM_TABS: { value: FormTab; label: string; fields: RegExp }[] = [
+  { value: 'basic', label: '基础与上游', fields: /^(name$|domains$|listen_port$|node_|weight_|hc_)/ },
+  { value: 'tls', label: '证书与模式', fields: /(_pem|^allow_ips|^https_port)$/ },
+  { value: 'security', label: '核心安全', fields: /^(crs|geo|adaptive)_/ },
+  { value: 'advanced', label: '高级防护', fields: /^(dlp_|gate_|upload_|pow_|max_concurrent$|session_ttl_sec$|queue_timeout_sec$|path_pattern$|exclude$)/ },
+]
+const hasError = (t: (typeof FORM_TABS)[number], errors: Errors) => Object.keys(errors).some((k) => t.fields.test(k))
+
+/** 停用的功能可能留有未填完的参数，改用默认值提交以免被服务端拒绝 */
+const settled = <T extends { enabled: boolean }>(value: T, errors: Parameters<typeof collect>[0], fallback: T): T =>
+  value.enabled || !Object.keys(collect(errors)).length ? value : { ...fallback, enabled: false }
+
+function DeploymentField({ value, onChange }: { value: string; onChange: (id: string) => void }) {
+  const nodes = useFleet().data?.items ?? []
+  return (
+    <Field label="部署节点" hint="指定远程节点后，站点仅在目标主机运行，不占用主控端口。">
+      <select className="input" value={value} onChange={(e) => onChange(e.target.value)}>
+        <option value="">本机（主控）</option>
+        <option value="*">全部节点</option>
+        {value && value !== '*' && !nodes.some((n) => n.id === value) && <option value={value}>{value}（未在列表中）</option>}
+        {nodes.map((n) => <option key={n.id} value={n.id}>{n.name || n.id} ({n.group || n.ip || n.id})</option>)}
+      </select>
+    </Field>
+  )
+}
+
+function MinimalCreate({ onAdvanced, onClose, onSaved }: { onAdvanced: (draft: NewSiteDraft) => void; onClose: () => void; onSaved: () => void }) {
+  const { f, set, errors, dirty, pending, submit, ref } = useForm<NewSiteDraft>({ ...EMPTY_SITE_DRAFT, node_id: '' }, minimalSiteErrors)
+  const close = async () => {
+    if (!pending && (!dirty || (await confirmDiscard()))) onClose()
+  }
+  return (
+    <Dialog
+      title="添加站点"
+      onClose={close}
+      footer={
+        <>
+          <Button onClick={close} disabled={pending}>取消</Button>
+          <Button variant="primary" type="submit" form="minimal-site-create" loading={pending}>创建站点</Button>
+        </>
+      }
+    >
+      <form id="minimal-site-create" ref={ref} noValidate onSubmit={async (event) => {
+        event.preventDefault()
+        if (await submit((draft) => api.post('/sites', { ...minimalSiteInput(draft), node_id: deploymentNode(draft) }), '站点已创建')) {
+          onSaved()
+          onClose()
+        }
+      }}>
+        <fieldset disabled={pending} className="min-w-0 space-y-4">
+          <MinimalSiteFields value={f} onChange={set} errors={errors} />
+          <DeploymentField value={f.node_id} onChange={(node_id) => set({ node_id })} />
+          <button type="button" className="mt-5 inline-flex items-center gap-1 text-left text-[13px] text-ink-2 hover:text-accent-text" onClick={() => onAdvanced(f)}>
+            需要证书、多上游或高级防护？打开完整配置
+            <ArrowRight size={14} className="shrink-0" aria-hidden />
+          </button>
+        </fieldset>
+      </form>
+    </Dialog>
+  )
+}
+
+function SiteForm({ initialSite, onClose, onSaved }: { initialSite: Site | NewSiteDraft; onClose: () => void; onSaved: () => void }) {
+  const site = 'id' in initialSite ? initialSite : null
+  const engines = useQuery<EngineMap>('/engines').data
+  const { admin } = useAccess()
+  const settings = useQuery<Settings>(admin ? '/system/settings' : null)
+  const [tab, setTab] = useState<FormTab>('basic')
+  const [initial] = useState<SiteDraft>(() => {
+    const s = 'id' in initialSite ? initialSite : minimalSiteInput(initialSite)
+    const { name, listen_port, tls_enabled, cert_pem, key_pem, mode, enabled } = s
+    const dynamic_encrypt = dynamicEncrypt(s)
+    const maintenance = maintenanceConfig(s)
+    const dlp = dlpConfig(s)
+    return {
+      gateway: gatewayDraft(site),
+      node_id: deploymentNode(initialSite),
+      name,
+      listen_port,
+      tls_enabled,
+      cert_pem,
+      key_pem,
+      mode,
+      enabled,
+      auto_tls: s.auto_tls ?? false,
+      engines: { ...s.engines, semantic: s.engines.semantic ?? true },
+      domains: (s.domains ?? []).join('\n'),
+      waiting_room: waitingRoom(s),
+      dynamic_encrypt,
+      exclude: dynamic_encrypt.exclude_paths.join('\n'),
+      upstreams: upstreams(s).map((n) => ({ url: n.url, weight: n.weight || 1 })),
+      lb_strategy: s.lb_strategy ?? 'round_robin',
+      health_check: healthCheck(s),
+      crs_override: crsOverride(s),
+      geo: geoRule(s.geo),
+      bot_challenge: botChallenge(s),
+      vibe_guard: vibeGuard(s),
+      dlp,
+      dlpPaths: dlp.exclude_paths.join('\n'),
+      maintenance,
+      allow_ips: maintenance.allow_ips.join('\n'),
+    }
+  })
+  return (
+    <FormDialog<SiteDraft>
+      title={site ? `编辑站点「${site.name}」` : '添加站点'}
+      placement="right"
+      width="44rem"
+      tabs={(errors) => (
+        <Tabs<FormTab> separate label="站点配置" idPrefix="site-form" value={tab} onChange={setTab} tabs={FORM_TABS.map((t) => ({ value: t.value, label: t.label, invalid: hasError(t, errors) }))} />
+      )}
+      onInvalid={(errors) => setTab((cur) => (hasError(FORM_TABS.find((t) => t.value === cur)!, errors) ? cur : (FORM_TABS.find((t) => hasError(t, errors))?.value ?? cur)))}
+      initial={initial}
+      validate={(f) => validateSite(f, site?.key_pem_set)}
+      submitLabel={site ? '保存站点' : '创建站点'}
+      success={site ? '站点已保存' : '站点已创建'}
+      onClose={onClose}
+      onSaved={onSaved}
+      save={(f) => {
+        const { exclude, dlpPaths, allow_ips, gateway, ...rest } = f
+        const nodes = f.upstreams.map((n) => ({ url: n.url.trim(), weight: n.weight ?? 1 }))
+        const body: SiteInput = {
+          ...rest,
+          ...gatewayInput(gateway),
+          name: f.name.trim(),
+          upstream: nodes[0].url,
+          upstreams: nodes,
+          health_check: settled({ ...f.health_check, path: f.health_check.path.trim() }, healthErrors(f.health_check), DEFAULT_HEALTH_CHECK),
+          crs_override: settled(f.crs_override, crsErrors(f.crs_override), DEFAULT_CRS),
+          bot_challenge: settled(f.bot_challenge, powErrors(f.bot_challenge), DEFAULT_POW),
+          vibe_guard: vibeInput(f.vibe_guard),
+          dlp: { ...f.dlp, exclude_paths: pathsError(dlpPaths) ? f.dlp.exclude_paths : splitPaths(dlpPaths) },
+          domains: splitDomains(f.domains),
+          // 总开关关闭后，再次提交 auto_tls: true 会被拒绝；未改动时不提交，其余修改仍可保存
+          auto_tls: f.auto_tls && site?.auto_tls ? undefined : f.auto_tls,
+          waiting_room: { ...f.waiting_room, path_pattern: f.waiting_room.path_pattern.trim() },
+          dynamic_encrypt: { ...f.dynamic_encrypt, exclude_paths: splitPaths(exclude) },
+          maintenance: {
+            title: f.maintenance.title.trim() || DEFAULT_MAINTENANCE.title,
+            subtitle: f.maintenance.subtitle.trim() || DEFAULT_MAINTENANCE.subtitle,
+            estimated_time: f.maintenance.estimated_time.trim() || DEFAULT_MAINTENANCE.estimated_time,
+            allow_ips: splitIps(allow_ips),
+          },
+        }
+        return site ? api.put(`/sites/${site.id}`, body) : api.post('/sites', body)
+      }}
+    >
+      {(f, set, err) => (
+        <>
+          <FormPanel value="basic" current={tab}>
+            <Field label="站点名称" required error={err.name}>
+              <input className="input" value={f.name} maxLength={80} onChange={(e) => set({ name: e.target.value })} />
+            </Field>
+            <DeploymentField value={deploymentNode(f)} onChange={(node_id) => set({ node_id })} />
+            <div className="grid gap-4 sm:grid-cols-[1fr_9rem]">
+              <Field label="域名" required error={err.domains} hint="每行一个。支持 *.example.com，填 * 匹配任意域名。">
+                <textarea className="input num min-h-20" rows={3} spellCheck={false} placeholder="www.example.com" value={f.domains} onChange={(e) => set({ domains: e.target.value })} />
+              </Field>
+              <Field label="监听端口" required error={err.listen_port}>
+                <NumberInput min={1} max={65535} value={f.listen_port} onValue={(listen_port) => set({ listen_port })} />
+              </Field>
+            </div>
+            <UpstreamSection f={f} set={set} err={err} site={site} />
+            <Section
+              icon={HeartPulse}
+              color="--engine-coraza"
+              title="主动健康检查"
+              hint="定时探测每个节点，异常节点自动停止转发，恢复后重新加入。"
+              action={<Switch label="启用主动健康检查" checked={f.health_check.enabled} onChange={(enabled) => set({ health_check: { ...f.health_check, enabled } })} />}
+            >
+              {f.health_check.enabled && (
+                <div className="grid gap-4 sm:grid-cols-[1fr_8rem_8rem]">
+                  <Field label="探测路径" required error={err.hc_path} hint="返回 2xx 或 3xx 视为健康">
+                    <input className="input num" spellCheck={false} value={f.health_check.path} onChange={(e) => set({ health_check: { ...f.health_check, path: e.target.value } })} />
+                  </Field>
+                  <Field label="间隔（秒）" required error={err.hc_interval}>
+                    <NumberInput min={1} value={f.health_check.interval_sec} onValue={(interval_sec) => set({ health_check: { ...f.health_check, interval_sec } })} />
+                  </Field>
+                  <Field label="超时（秒）" required error={err.hc_timeout}>
+                    <NumberInput min={1} value={f.health_check.timeout_sec} onValue={(timeout_sec) => set({ health_check: { ...f.health_check, timeout_sec } })} />
+                  </Field>
+                </div>
+              )}
+            </Section>
+            <Switch showLabel label="启用站点" checked={f.enabled} onChange={(enabled) => set({ enabled })} />
+          </FormPanel>
+
+          <FormPanel value="tls" current={tab}>
+            <TlsSection settings={settings} f={f} set={set} err={err} site={site} />
+            <ProtocolFields tls={f.tls_enabled} value={f.gateway} errors={err} onChange={(patch) => set({ gateway: { ...f.gateway, ...patch } })} />
+            <div className="space-y-2">
+              <p className="text-[13px] font-medium text-ink-2">防护模式</p>
+              <Segmented<SiteMode>
+                full
+                label="防护模式"
+                value={f.mode}
+                options={MODES.map((m) => ({ value: m.value, label: modeLabel(m), title: m.hint }))}
+                tone={(m) => MODE_TONE[m]}
+                onChange={(mode) => set({ mode })}
+              />
+              <p className="text-xs text-ink-3">{MODES.find((m) => m.value === f.mode)!.hint}</p>
+            </div>
+            <Section
+              icon={Wrench}
+              color="--status-maintenance"
+              active={f.mode === 'maintenance'}
+              title="维护模式页面配置"
+              hint="切换到维护模式后，访客会看到这个页面（HTTP 503）。可以提前填好。"
+              action={f.mode === 'maintenance' ? <span className="rounded-md bg-maint-soft px-[7px] py-0.5 text-[11.5px] leading-4 font-medium whitespace-nowrap text-maint-text">保存后生效</span> : <Badge>未启用</Badge>}
+            >
+              <MaintenanceFields pageTheme={settings.data?.page_theme} siteName={f.name} value={f.maintenance} allowIps={f.allow_ips} errors={err} onChange={(patch) => set({ maintenance: { ...f.maintenance, ...patch } })} onAllowIps={(allow_ips) => set({ allow_ips })} />
+            </Section>
+          </FormPanel>
+
+          <FormPanel value="security" current={tab}>
+            <div className="space-y-2">
+              <p className="text-[13px] font-medium text-ink-2">检测引擎</p>
+              <div role="group" aria-label="检测引擎" className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
+                <EngineChips site={f} engines={engines} pending={false} onToggle={(k, on) => set({ engines: { ...f.engines, [k]: on } })} />
+              </div>
+            </div>
+            <Section
+              icon={engineMeta('vibeguard').icon}
+              color="--engine-vibeguard"
+              title="Vibe-Coded 项目加固"
+              active={f.vibe_guard.enabled}
+              hint="限制调试入口、源码泄漏和自动化试探。推荐配置还会将高级防护中的 DLP 调整为仅脱敏异常响应，保存站点后生效。"
+              action={<Switch label="启用 Vibe-Coded 项目加固" checked={f.vibe_guard.enabled} onChange={(enabled) => set({ vibe_guard: { ...f.vibe_guard, enabled } })} />}
+            >
+              <Button variant="primary" icon={ShieldCheck} onClick={() => set(vibePreset(f.vibe_guard, f.dlp))}>
+                一键开启 Vibe 推荐加固
+              </Button>
+              {f.vibe_guard.enabled && <VibeGuardFields value={f.vibe_guard} errors={err} onChange={(patch) => set({ vibe_guard: { ...f.vibe_guard, ...patch } })} />}
+            </Section>
+            <Section
+              icon={ShieldCheck}
+              color="--engine-coraza"
+              title="站点独立 OWASP CRS"
+              hint="为本站点单独设置检测强度，不影响其他站点。停用时沿用全局配置。"
+              action={<Switch label="启用站点独立 CRS" checked={f.crs_override.enabled} onChange={(enabled) => set({ crs_override: { ...f.crs_override, enabled } })} />}
+            >
+              {f.crs_override.enabled && (
+                <>
+                  {!f.engines.coraza && <p className="text-[13px] text-warn-text">本站点未启用 Coraza，以下设置暂不生效。</p>}
+                  <CrsFields value={f.crs_override} errors={err} onChange={(patch) => set({ crs_override: { ...f.crs_override, ...patch } })} />
+                </>
+              )}
+            </Section>
+            <Section
+              icon={EarthLock}
+              color="--engine-geo"
+              title="站点级地区策略"
+              hint="启用后本站点只按这里的设置判断，不再使用全局地区封禁。"
+              action={<Switch label="启用站点级地区策略" checked={f.geo.enabled} onChange={(enabled) => set({ geo: { ...f.geo, enabled } })} />}
+            >
+              {f.geo.enabled && <GeoFields value={f.geo} errors={err} onChange={(patch) => set({ geo: { ...f.geo, ...patch } })} />}
+            </Section>
+          </FormPanel>
+
+          <FormPanel value="advanced" current={tab}>
+            <GatewayFields value={f.gateway} errors={err} onChange={(patch) => set({ gateway: { ...f.gateway, ...patch } })} />
+            <Section
+              icon={Bot}
+              color="--engine-pow"
+              title="人机验证"
+              hint="通过浏览器算力验证或图形验证码识别自动化请求。"
+              action={<Switch label="启用人机验证" checked={f.bot_challenge.enabled} onChange={(enabled) => set({ bot_challenge: { ...f.bot_challenge, enabled } })} />}
+            >
+              {f.bot_challenge.enabled && <PowFields value={f.bot_challenge} errors={err} onChange={(patch) => set({ bot_challenge: { ...f.bot_challenge, ...patch } })} />}
+            </Section>
+
+            <Section
+              icon={Hourglass}
+              color="--engine-waiting"
+              title="等候室限流"
+              hint="同时访问人数达到上限后，新访客进入排队页，有名额时自动放行。"
+              action={<Switch label="启用等候室" checked={f.waiting_room.enabled} onChange={(enabled) => set({ waiting_room: { ...f.waiting_room, enabled } })} />}
+            >
+              {f.waiting_room.enabled && <WaitingRoomFields value={f.waiting_room} errors={err} onChange={(patch) => set({ waiting_room: { ...f.waiting_room, ...patch } })} />}
+            </Section>
+
+            <Section
+              icon={FileLock2}
+              color="--engine-encrypt"
+              title="页面动态加密"
+              hint="页面内容每次以不同密文下发，由浏览器解密显示，增加爬虫和自动化工具的分析难度。"
+              action={<Switch label="启用页面动态加密" checked={f.dynamic_encrypt.enabled} onChange={(enabled) => set({ dynamic_encrypt: { ...f.dynamic_encrypt, enabled } })} />}
+            >
+              {f.dynamic_encrypt.enabled && (
+                <>
+                  <EncryptFlags value={f.dynamic_encrypt} onChange={(key, on) => set({ dynamic_encrypt: { ...f.dynamic_encrypt, [key]: on } })} />
+                  <Field label="排除路径" error={err.exclude} hint="每行一个，以 / 开头。匹配该前缀的响应不加密。">
+                    <textarea className="input num" rows={3} spellCheck={false} placeholder="/api/" value={f.exclude} onChange={(e) => set({ exclude: e.target.value })} />
+                  </Field>
+                </>
+              )}
+            </Section>
+
+            <Section
+              icon={ScanEye}
+              color="--engine-dlp"
+              title="敏感信息防泄漏 (DLP)"
+              hint="检查站点返回的内容，避免个人信息、密钥和报错细节外泄。"
+              action={<Switch label="启用敏感信息防泄漏" checked={f.dlp.enabled} onChange={(enabled) => set({ dlp: { ...f.dlp, enabled } })} />}
+            >
+              {f.dlp.enabled && (
+                <DlpFields
+                  value={f.dlp}
+                  onChange={(patch) => set({ dlp: { ...f.dlp, ...patch } })}
+                  paths={f.dlpPaths}
+                  onPaths={(dlpPaths) => set({ dlpPaths })}
+                  pathsError={err.dlp_paths}
+                />
+              )}
+            </Section>
+          </FormPanel>
+        </>
+      )}
+    </FormDialog>
+  )
+}
+
+/** 四个面板始终挂载，切换标签不会丢失输入 */
+function FormPanel({ value, current, children }: { value: FormTab; current: FormTab; children: ReactNode }) {
+  return (
+    <div role="tabpanel" id={`site-form-panel-${value}`} aria-labelledby={`site-form-tab-${value}`} hidden={value !== current} className="space-y-4">
+      {children}
+    </div>
+  )
+}
+
+interface DraftProps {
+  f: SiteDraft
+  set: (patch: Partial<SiteDraft>) => void
+  err: Errors
+  site: Site | null
+}
+
+function UpstreamSection({ f, set, err, site }: DraftProps) {
+  // 列表接口带有实时探测结果；按地址匹配，刚修改的地址没有状态
+  const live = useQuery<{ items: Site[] | null }>(site ? '/sites' : null, { interval: 10_000 }).data?.items?.find((s) => s.id === site?.id)
+  const check = !!live && healthCheck(live).enabled
+  const nodes = f.upstreams
+  const total = nodes.reduce((n, x) => n + (x.weight || 0), 0)
+  const patch = (i: number, p: Partial<Upstream>) => set({ upstreams: nodes.map((n, j) => (j === i ? { ...n, ...p } : n)) })
+
+  return (
+    <Section
+      icon={Server}
+      color="--accent-cyber"
+      title="上游节点"
+      hint="你的服务实际运行的地址。添加多个节点后自动分配流量。"
+      action={
+        <Button small icon={Plus} onClick={() => set({ upstreams: [...nodes, { url: '', weight: 1 }] })}>
+          添加节点
+        </Button>
+      }
+    >
+      <ul className="space-y-3">
+        {nodes.map((n, i) => {
+          const status = live && upstreams(live).find((u) => u.url === n.url.trim())
+          const m = status && NODE_STATE[nodeState(status, check)]
+          return (
+            <li key={i}>
+              <div className="flex items-start gap-2">
+                <Field label={nodes.length > 1 ? `节点 ${i + 1} 地址` : '节点地址'} required error={err[`node_${i}`]} className="min-w-0 flex-1">
+                  <input className="input num" type="url" spellCheck={false} placeholder="http://127.0.0.1:3000" value={n.url} onChange={(e) => patch(i, { url: e.target.value })} />
+                </Field>
+                {nodes.length > 1 && (
+                  <>
+                    <Field label="权重" error={err[`weight_${i}`]} className="w-20 shrink-0">
+                      <NumberInput min={1} max={1000} value={n.weight ?? 1} onValue={(weight) => patch(i, { weight })} />
+                    </Field>
+                    <span className="shrink-0 pt-6">
+                      <IconButton label={`删除节点 ${i + 1}`} icon={Trash2} danger onClick={() => set({ upstreams: nodes.filter((_, j) => j !== i) })} />
+                    </span>
+                  </>
+                )}
+              </div>
+              {(m || nodes.length > 1) && (
+                <p className="mt-1 flex flex-wrap items-center gap-x-3 text-xs text-ink-2">
+                  {m && check && (
+                    <span className="inline-flex items-center gap-1.5">
+                      <NodeDot node={status} check={check} />
+                      {m.label}
+                      {status.healthy && <span className="num">{dec1(status.latency_ms)} ms</span>}
+                    </span>
+                  )}
+                  {nodes.length > 1 && total > 0 && !!n.weight && <span>约承担 {Math.round((n.weight / total) * 100)}% 的流量</span>}
+                  {check && status?.last_error && <span className="[overflow-wrap:anywhere] text-danger-text">{status.last_error}</span>}
+                </p>
+              )}
+            </li>
+          )
+        })}
+      </ul>
+      {nodes.length > 1 && (
+        <div>
+          <p className="mb-1.5 text-[13px] font-medium text-ink-2">负载均衡策略</p>
+          <Segmented
+            full
+            label="负载均衡策略"
+            value={f.lb_strategy}
+            options={[
+              { value: 'round_robin', label: '加权轮询' },
+              { value: 'ip_hash', label: '来源 IP 固定' },
+            ]}
+            onChange={(lb_strategy) => set({ lb_strategy })}
+          />
+          <p className="mt-1 text-xs text-ink-3">
+            {f.lb_strategy === 'round_robin' ? '按权重依次分配请求，适合无状态服务。' : '同一访客始终访问同一节点，适合把登录状态存在本地的服务。'}
+          </p>
+        </div>
+      )}
+    </Section>
+  )
+}
+
+interface SectionProps {
+  icon: LucideIcon
+  color: string
+  title: string
+  hint: ReactNode
+  action: ReactNode
+  /** 以 color 高亮边框 */
+  active?: boolean
+  children?: ReactNode
+}
+
+function Section({ icon: Icon, color, title, hint, action, active, children }: SectionProps) {
+  return (
+    <section className={cx('space-y-4 rounded-card border bg-(--bg-input) p-5', active ? 'border-(--tone)/35' : 'border-line')} style={tone(color)}>
+      <div className="flex items-start gap-3">
+        <span className="tile" style={tone(color)}>
+          <Icon size={17} aria-hidden />
+        </span>
+        <div className="min-w-0 flex-1">
+          <h3 className="text-sm font-semibold">{title}</h3>
+          <p className="text-xs text-ink-2">{hint}</p>
+        </div>
+        {action}
+      </div>
+      {children}
+    </section>
+  )
+}
+
+function TlsSection({ f, set, err, site, settings }: DraftProps & { settings: ReturnType<typeof useQuery<Settings>> }) {
+  const { admin } = useAccess()
+  const keyId = useId()
+  // 运维员不能读取系统设置。允许发起申请，由服务端判断全局开关。
+  const open = !admin || (settings.data && fullSettings(settings.data).auto_tls_open)
+
+  // 从新标签页开放总开关后切回来，立即可用
+  const { reload } = settings
+  useEffect(() => {
+    window.addEventListener('focus', reload)
+    return () => window.removeEventListener('focus', reload)
+  }, [reload])
+
+  // 端口仍为默认值时跟随协议切换
+  const port = (tls: boolean) => (!site && [80, 443].includes(f.listen_port) ? { listen_port: tls ? 443 : 80 } : {})
+
+  return (
+    <Section
+      icon={Lock}
+      color="--accent-primary"
+      title="HTTPS 与证书"
+      hint="可以自动申请免费证书，也可以粘贴已有证书。"
+      action={<Switch label="启用 HTTPS" checked={f.tls_enabled} onChange={(on) => set({ tls_enabled: on, auto_tls: on && f.auto_tls, ...(!on && { gateway: { ...f.gateway, http3_enabled: false } }), ...port(on) })} />}
+    >
+      <div className="flex items-center justify-between gap-4">
+        <span>
+          <span className="block text-sm">自动申请 HTTPS 证书 (ACME)</span>
+          <span className="block text-xs text-ink-2">由 Let's Encrypt 签发，到期前自动续期。域名需已解析到本机。</span>
+        </span>
+        <Switch
+          label="自动申请 HTTPS 证书"
+          checked={f.auto_tls}
+          // 总开关关闭时仍允许把已开启的站点改为手动证书
+          disabled={!open && !f.auto_tls}
+          onChange={(on) => set({ auto_tls: on, ...(on && { tls_enabled: true, ...port(true) }) })}
+        />
+      </div>
+      {!admin && <p className="text-xs text-ink-2">自动申请需要超级管理员在系统设置中开放 ACME。</p>}
+      {open === false && (
+        <p className="flex items-start gap-2 rounded-control bg-warn-soft px-3 py-2 text-[13px] text-warn-text">
+          <CircleAlert size={14} className="mt-1 shrink-0" aria-hidden />
+          <span>
+            管理员暂未开放自动申请证书，
+            <Link to="/settings#acme" target="_blank" className="inline-flex items-center gap-1 font-semibold underline underline-offset-2">
+              前往系统设置开启
+              <ExternalLink size={12} aria-label="（在新标签页打开）" />
+            </Link>
+          </span>
+        </p>
+      )}
+      {settings.error && <p className="text-[13px] text-danger-text">读取自动证书设置失败：{settings.error}</p>}
+      {site?.tls_enabled && f.tls_enabled && <CertPanel site={site} />}
+      {f.tls_enabled && !f.auto_tls && (
+        <>
+          <Field label="证书（PEM）" required error={err.cert_pem} hint="如有中间证书，请一并粘贴完整证书链。">
+            <textarea className="input num text-xs!" rows={5} spellCheck={false} placeholder="-----BEGIN CERTIFICATE-----" value={f.cert_pem} onChange={(e) => set({ cert_pem: e.target.value })} />
+          </Field>
+          <div>
+            <label htmlFor={keyId} className="mb-1 flex items-center gap-1 text-[13px] font-medium text-ink-2">
+              私钥（PEM）
+              {site?.key_pem_set ? <Badge>已保存私钥</Badge> : <span className="text-danger-text">*</span>}
+            </label>
+            <textarea
+              id={keyId} className="input num text-xs!" rows={5} spellCheck={false} autoComplete="off"
+              required={!site?.key_pem_set} aria-invalid={!!err.key_pem} aria-describedby={`${keyId}-help`}
+              placeholder={site?.key_pem_set ? '留空保留已保存的私钥；如需导出私钥请前往「系统设置 → 备份」通过二次认证导出' : '-----BEGIN PRIVATE KEY-----'}
+              value={f.key_pem} onChange={(e) => set({ key_pem: e.target.value })}
+            />
+            <div id={`${keyId}-help`} className="mt-1 text-xs text-ink-3">
+              {err.key_pem && <p className="text-danger-text">{err.key_pem}</p>}
+              {site?.key_pem_set && f.cert_pem !== site.cert_pem && !f.key_pem
+                ? <span className="text-warn-text">证书已更改，请一并填写与新证书匹配的私钥。</span>
+                : '保存时会校验私钥与证书是否匹配。'}
+            </div>
+          </div>
+        </>
+      )}
+    </Section>
+  )
+}
+
+/** 已保存站点当前生效的证书 */
+function CertPanel({ site }: { site: Site }) {
+  const { data } = useQuery<CertStatus>(`/sites/${site.id}/cert/status`, { interval: 10_000 })
+  const cert = { ...site, ...data }
+  const meta = certMeta(cert)
+  const days = certDaysLeft(cert.cert_expires_at)
+  return (
+    <div className="text-[13px]">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+        <span className="text-ink-2">当前证书</span>
+        <CertBadge site={cert} />
+        {cert.cert_issuer && <span>{cert.cert_issuer}</span>}
+        {days !== null && (
+          <span className={cx('num ml-auto', (cert.cert_expiring_soon ?? days < 14) ? 'text-warn-text' : 'text-ink-2')}>
+            {dateTime(cert.cert_expires_at).slice(0, 10)} 到期
+          </span>
+        )}
+      </div>
+      {!cert.cert_issuer && days === null && <p className="mt-1 text-xs text-ink-2">{meta.hint}</p>}
+      {data?.last_error && <p className="mt-1.5 text-xs [overflow-wrap:anywhere] text-danger-text">上次申请失败：{data.last_error}</p>}
+    </div>
+  )
+}

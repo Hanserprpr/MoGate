@@ -1,0 +1,160 @@
+# 墨关 MoGate
+
+[![空闲 RSS 34~63 MiB](https://img.shields.io/badge/空闲_RSS-34~63_MiB-096b61)](docs/BENCHMARK_REPORT.md)
+[![吞吐 5,403~12,091 QPS](https://img.shields.io/badge/吞吐-5%2C403~12%2C091_QPS-16649a)](docs/BENCHMARK_REPORT.md)
+[![GoTestWAF 99.32](https://img.shields.io/badge/GoTestWAF-99.32%2F100-7653a5)](docs/BENCHMARK_REPORT.md)
+[![waf-bypass 95.1%](https://img.shields.io/badge/waf--bypass-95.1%25-0d9488)](docs/BENCHMARK_REPORT.md)
+
+墨关是一款单二进制 Web 应用防火墙（WAF）。它把反向代理、Coraza + OWASP CRS、自研纯 Go 编译器级 AST 语义引擎 v2.0、Vibe Guard 加固、限流、人机验证和管理 API 集成到一个 Go 进程，适合资源有限的服务器。
+
+遇到突发流量时，管理员和运维员可以通过[紧急防护 API](docs/API_SPEC.md#13-紧急防护模式)一次加固多个站点。解除防护时，墨关从 SQLite 快照恢复原配置并移除临时 CC 规则，进程重启后也能恢复。
+
+徽章取自[单机实测报告](docs/BENCHMARK_REPORT.md)与第三方盲测（`GOMAXPROCS=2` 模拟 2C4G）：
+- **双引擎协同模式（默认）**：空载 RSS ~63 MiB（峰值 ~88 MiB），混合流量 ~5,400 QPS，GoTestWAF **99.32 分**（攻击 97.31%，正常文本 141/141 零误报，API 100%），Nemesida `waf-bypass` **95.1%**（非 Base64 **96.7%**）。
+- **极速纯语义模式（关闭 Coraza，仅运行自研 AST 语义引擎 v3.0）**：空载 RSS **34.7 MiB**（峰值 47.4 MiB），混合流量 **12,091 QPS**（P50 1.21 ms），GoTestWAF **98.91 分**（攻击 95.70%，正常文本 141/141 零误报，API 100%），Nemesida `waf-bypass` **84.4%** 且误报组 **19/19 零误报**。实际表现随硬件、请求和规则变化。
+
+## 核心能力
+
+- **单二进制部署**。纯 Go 构建，内置离线 GeoIP、SQLite WAL 和可嵌入的控制台。
+- **核心攻击防护与多引擎协同**：
+  - **墨关自研 AST 语义引擎 v3.0**：纯 Go 零 CGO 编译器级解析（多方言递归下降 SQL AST + WHATWG HTML5/JS 状态机与执行汇 + POSIX/PowerShell 管线 AST + 多编码载体重组 + 独立轻量级 HTTP 协议合规层），支持**独立纯语义极速模式**（关闭 Coraza，34.7 MiB 内存 / 12,091 QPS / GoTestWAF 98.91 分），也支持与 Coraza 双引擎协同补漏与保守误报复核。
+  - **Coraza WAF v3.9.0 + OWASP CRS v4.25.0**：10 大分类热开关、Paranoia Level 1–4、支持**按站点独立覆写 CRS 敏感度与分类**（共享编译缓存省内存）。
+  - **可视化自定义规则**：无代码构造 AND/OR 条件规则并实时预览生成的 SecLang。
+  - **CrowdSec Bouncer + JSONL 闭环**：流式拉取 LAPI 封禁决策，高危拦截写 JSONL 供 CrowdSec 自动拉黑回推。
+  - **open-appsec 可选接入**：Webhook 告警接收与本地日志尾读，不启用零内存占用。
+- **站点防护（支持每站点独立启停与配置）**：
+  - **离线 GeoIP & 地区封禁**：内置 248 个国家/地区离线库，一键屏蔽海外流量（仅允许中国大陆访问）+ 实时 IP 归属地查询。
+  - **SHA-256 PoW 浏览器无感算力验证**：12–22 bit 难度可调，支持全站五秒盾模式或 CC/规则联动触发。
+  - **等候室限流（Waiting Room）**：按站点限制最大同时活跃人数，超限进入动态排队页自动轮询放行。
+  - **页面动态加密（Dynamic Protection）**：每次请求随机密钥加密 HTML/JS 响应体，防静态爬虫抓取源码。
+  - **Vibe Guard（AI 编程项目一键加固）**：一键封禁遗忘的调试/文档端点（`/swagger`、`/openapi.json`、`/debug/pprof`、`/metrics`）、封禁 SourceMap 与开发残留（`*.js.map`、`/.cursor/`、`docker-compose.yml`）、拦截 GraphQL Introspection、治理 AI 训练爬虫（GPTBot / ClaudeBot / Bytespider，保留 SEO）、以及反 AI Agent 高频试探自动熔断与生产隐匿规则响应头。
+  - **响应防敏感信息泄漏（DLP）**：支持手机号、身份证、Luhn 银行卡、邮箱、OpenAI / Anthropic / Gemini / Supabase / Stripe / GitHub / AWS 密钥与报错堆栈自动脱敏或阻断；支持**仅检测 4xx/5xx 异常响应**与**路径排除**，完美兼容 `new-api` 等正常下发令牌的站点。
+- **反向代理与运维**：
+  - **多节点管理（Fleet）**。在主控生成一次性接入令牌，在远端主机执行 `sudo mogate-ctl fleet join`，按提示输入主控 HTTPS 地址和令牌。主控统一下发站点策略，节点间共享全局动态黑名单。
+  - **多上游负载均衡与主动健康检查**（轮询 / IP Hash + 故障节点自动摘除）。
+  - **ACME / Let's Encrypt 自动申请与续期 HTTPS 证书**（带系统级「是否开放自动申请」总开关）。
+  - **CDN / 反向代理真实客户端 IP 安全提取**（可信代理 CIDR 防 Header 伪造）。
+  - **实时 Webhook 攻击告警**（飞书 / 钉钉 / Telegram / 通用，防风暴限频）、**配置一键 JSON 导入/导出备份**、**管理员操作审计日志**。
+
+## 快速开始
+
+### 一行在线安装（GitHub Releases）
+
+支持 Linux amd64 / arm64，需要 Bash、systemd 或 OpenRC、curl、tar，以及 `sha256sum` 或 `shasum`。首次安装请留出管理端口 9443 和演示端口 8080。建议通过防火墙限制管理端口的访问来源。
+
+可直接执行以下一行命令在线安装：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Hanserprpr/MoGate/main/deploy/install.sh | sudo bash
+```
+
+脚本优先读取终端交互输入。无人值守新安装默认仅在本机 `http://127.0.0.1:9443` 提供管理服务。加 `--admin-tls` 可在本机启用自签 HTTPS。如需指定版本或无人值守参数，可执行：
+
+```bash
+repo=Hanserprpr/MoGate
+curl -fsSL "https://raw.githubusercontent.com/$repo/main/deploy/install.sh" | sudo bash -s -- --repo "$repo" --version v1.0.0 --admin-tls --admin-addr 127.0.0.1:9443 --non-interactive
+```
+
+省略 `--version` 时下载最新正式版。以下示例需要先安装 Cosign。请替换为支持拼接完整 GitHub URL 的 HTTPS 镜像，安装脚本仍从 GitHub 获取。
+
+```bash
+repo=Hanserprpr/MoGate
+curl -fsSL "https://raw.githubusercontent.com/$repo/main/deploy/install.sh" | sudo env MOGATE_REPO="$repo" MOGATE_VERSION=latest MOGATE_MIRROR=https://mirror.example.org/ bash -s -- --admin-tls --verify-signature
+```
+
+在线安装先核对当前架构的发布包与 `SHA256SUMS`，校验通过后才解压。加 `--verify-only` 可在临时目录验证发布包，无需 root，也不会安装服务。仅运行你信任的安装脚本。
+
+- 已安装 Cosign 时，脚本默认验证 `SHA256SUMS.sigstore.json` 和指定仓库的 GitHub Actions 发布身份。即使指定了哈希，签名缺失或无效也会终止安装。`--verify-signature` 强制要求 Cosign 和有效签名，优先级最高。
+- 未安装 Cosign 时，直接从 GitHub 下载会提示风险并校验 SHA-256。使用 `MOGATE_MIRROR` 或第三方 `--release-url` 时，须用 `--sha256 <64-hex>` 指定从独立可信渠道取得的发布包哈希。镜像本身提供的清单无法防止镜像同时替换发布包和清单。
+- 仅在明确接受上述风险时使用 `--allow-unsigned` 或 `MOGATE_ALLOW_UNSIGNED=true`。验签不可用或失败时，脚本仍会检查 SHA-256 和已指定的哈希。
+
+### 离线安装
+
+从同一个 Release 下载对应架构的压缩包和 `SHA256SUMS`，放入空目录。以 amd64 为例，arm64 主机请替换文件名中的架构。
+
+```bash
+sha256sum -c --ignore-missing SHA256SUMS && tar -xzf mogate-linux-amd64.tar.gz && sudo ./install.sh --admin-tls
+```
+
+也可以把独立的 `install.sh`、发布包和校验清单放在同一目录，执行 `sudo bash install.sh`。已安装 Cosign 时，还需放入同一版本的 `SHA256SUMS.sigstore.json` 并用 `--repo OWNER/REPO` 指定发布仓库。解压后的安装包可完全离线使用。安装完成后运行 `sudo mogate-ctl` 打开中文管理菜单。
+
+### 从旧版本升级
+
+先停掉旧服务并备份整个数据目录，包括 SQLite 的 WAL 文件、证书和密钥。安装脚本使用 `mogate` 用户、`/opt/mogate` 安装目录和 `/var/lib/mogate` 数据目录。若旧目录不同，请先将完整数据复制到新目录，并确保服务用户可读写，或直接用 `-data-dir` 指定原目录。
+
+首次打开时，若目录内只有旧库 `aegis.db`，墨关会先合并已提交的 WAL 数据，再将数据库改名为 `mogate.db` 并升级到 SQLite 架构 v9。两个库同时存在时优先使用 `mogate.db`，保留旧文件。升级后请重新登录，更新 `MOGATE_*` 环境变量、`mogate_*` 监控指标和 CrowdSec 采集路径。已有 TOTP 密钥继续有效。
+
+### 管理控制台 HTTPS
+
+控制台默认仅监听本机 `127.0.0.1:9443`，可通过 `http://127.0.0.1:9443` 访问。监听所有网卡（`:9443`）或局域网 IP 时必须启用 HTTPS。安装脚本会为远程监听自动启用自签 HTTPS，已有自定义证书时沿用原配置。直接启动二进制时可选以下一种方式，并通过防火墙限制管理端口的访问来源。
+
+```bash
+./bin/mogate -data-dir ./data -admin-addr :9443 -admin-tls-self-signed
+# 或使用自有证书链和私钥
+./bin/mogate -data-dir ./data -admin-addr :9443 -admin-tls-cert /path/fullchain.pem -admin-tls-key /path/key.pem
+```
+
+- HTTPS 最低支持 TLS 1.2。自签证书采用 ECDSA P-256，有效期一年，包含 localhost、回环 IP、检测到的本机 IP 和指定的管理主机。重启时复用有效证书，过期或缺少当前地址时重新生成。证书和私钥位于 `<data-dir>/admin-tls/{cert,key}.pem`，私钥权限为 `0600`。
+- 一键安装的数据目录为 `/var/lib/mogate`。自签证书初次访问会出现浏览器信任提示，可在服务器执行 `sudo openssl x509 -in /var/lib/mogate/admin-tls/cert.pem -noout -fingerprint -sha256` 核对指纹。对外服务建议使用受信任的证书。
+- 环境变量为 `MOGATE_ADMIN_TLS_SELF_SIGNED=true`，或成对配置 `MOGATE_ADMIN_TLS_CERT` 与 `MOGATE_ADMIN_TLS_KEY`。命令行优先，同一时间只能启用一种方式。systemd 可在 `/etc/mogate/environment` 中每行填写一个变量。切换到自有证书时，先移除服务启动参数中的 `-admin-tls-self-signed`，确保服务用户能读取证书和私钥，再执行 `sudo systemctl daemon-reload && sudo mogate-ctl restart`。
+- `sudo mogate-ctl status` 显示实际控制台地址并检查 `/api/v1/health`。本机 HTTPS 探测允许自签证书。演示代理仍通过 `http://127.0.0.1:8080` 访问，开启管理 HTTPS 后，指向同一管理地址的旧 HTTP 演示上游会自动通过 HTTPS 访问 `/internal/echo`。
+
+### 本地构建和发布
+
+```bash
+# 构建两个架构的 Linux 发布包及 SHA256SUMS，输出到 dist/
+./scripts/build-release.sh
+python3 scripts/test-installer.py
+
+# 本地运行（macOS / Linux，复用上一步生成的前端资源）
+CGO_ENABLED=0 go build -tags embed_ui -o bin/mogate ./cmd/mogate
+./bin/mogate
+```
+
+将包含 [发布工作流](.github/workflows/release.yml) 的代码推送至 GitHub 后，在准备发布的提交上执行
+
+```bash
+git tag v1.0.0 && git push origin v1.0.0
+```
+
+推送 `v*` 标签会触发测试、前端构建、双架构打包和本地下载校验。通过后自动将 `mogate-linux-amd64.tar.gz`、`mogate-linux-arm64.tar.gz`、`SHA256SUMS` 和签名包 `SHA256SUMS.sigstore.json` 发布到 GitHub Releases。手动重建时，请在 Actions 的 Release 工作流中选择并输入同一个已有标签。
+
+### 首次登录与密码恢复
+
+管理员账号为 `admin`。直接启动二进制或容器时，首次启动自动生成的随机密码写入 `<data-dir>/initial-admin-password`，权限为 `0600`。服务日志只记录文件路径，不记录明文密码。修改密码后该文件会自动删除。
+
+一键安装脚本使用 `-init-only` 单独初始化数据库。可在终端输入并确认自定义密码，直接回车或使用 `--non-interactive` 时，若未提供密码，脚本会生成 **16 位随机强密码**，仅在安装完成时显示一次。请妥善保存，避免将安装输出写入日志。
+
+使用随机密码首次登录后，必须先修改密码才能进入控制台。新密码至少 8 个字符、最多 72 字节，且不能与原密码相同。修改后当前浏览器会自动更新登录凭据，旧令牌随即失效。
+
+- 无人值守部署可通过安全的环境变量注入 `MOGATE_ADMIN_PASSWORD`（8–72 字节）。自定义初始密码不会回显，也不会强制首登改密。初始化后请移除该变量。已有数据库升级保留原账号和密码，建议仍使用旧默认密码的管理员立即改密。
+- 只初始化数据库可执行 `./bin/mogate -data-dir ./data -init-only`，不会启动监听端口。仅在新生成密码时向标准输出写入一行密码。可加 `-init-password-stdin` 从标准输入读取一行自定义密码，避免通过命令行参数传递密码。
+- 遗失密码时，在安装服务器上执行 `sudo mogate-ctl reset-password`。直接运行二进制时，可用服务账号执行 `./bin/mogate -data-dir ./data -reset-password-stdin`，从标准输入提供新密码。请指定实际数据目录。
+- 丢失验证器时，在安装服务器执行 `sudo mogate-ctl disable-2fa` 或 `sudo mogate-ctl disable-2fa admin`，也可选择菜单第 8 项「应急关闭 2FA 双因素认证」。确认后会清除 admin 的原有 2FA 密钥，请在恢复登录后立即重新绑定。当前仅支持 admin。
+
+## 2C4G 部署与可选引擎扩展
+* **裸机 systemd 部署**：见 [deploy/mogate.service](deploy/mogate.service)（默认限制 `MemoryMax=512M`）。
+* **单容器部署**。按 [deploy/Dockerfile](deploy/Dockerfile) 构建镜像后，运行 `docker run -d --name mogate -p 127.0.0.1:9443:9443 -p 8080:8080 -v mogate-data:/var/lib/mogate mogate`。容器内监听 `:9443` 并启用自签 HTTPS，宿主机仅在回环地址发布管理端口。用 `docker exec mogate cat /var/lib/mogate/initial-admin-password` 读取初始密码，在宿主机访问 `https://127.0.0.1:9443` 并修改密码。
+* **联动 CrowdSec**：见 [deploy/docker-compose.crowdsec.yml](deploy/docker-compose.crowdsec.yml) 与 [deploy/crowdsec/](deploy/crowdsec/)。
+* **高配接入 open-appsec**：见 [deploy/docker-compose.openappsec.yml](deploy/docker-compose.openappsec.yml)（高级模型请按官方指引自行下载至本地挂载，勿二次分发模型包）。
+
+## 文档索引
+* [单机实测报告](docs/BENCHMARK_REPORT.md)
+* [产品需求文档 (PRD)](docs/PRD.md)
+* [系统架构设计 (ARCHITECTURE)](docs/ARCHITECTURE.md)
+* [接口契约 (API_SPEC)](docs/API_SPEC.md)
+* [视觉与交互设计规范 (DESIGN)](docs/DESIGN.md)
+
+## 开源生态与致谢
+
+墨关 MoGate 集成并致谢以下优秀开源项目（完整归属见 [NOTICE](NOTICE)）：
+
+* **[OWASP Coraza WAF](https://github.com/corazawaf/coraza)**（Apache 2.0）— 内嵌 L7 WAF 规则执行引擎
+* **[OWASP Core Rule Set (CRS)](https://github.com/corazawaf/coraza-coreruleset)**（Apache 2.0）— 标准 Web 攻击检测规则集
+* **[CrowdSec](https://github.com/crowdsecurity/crowdsec)**（MIT，可选联动）— 行为分析与封禁决策引擎（其 CAPI 社区情报遵循官方条款，不随包分发）
+* **[open-appsec](https://github.com/openappsec/openappsec)**（Apache 2.0 核心，可选联动）— 机器学习异常检测引擎（专有高级模型不随包分发）
+* **基础组件**：`modernc.org/sqlite`、`quic-go`、`go-redis`、`brotli`、`klauspost/compress`、`React`、`Apache ECharts`、`Lucide`
+
+## 许可证
+
+[Apache License 2.0](LICENSE)。第三方组件和数据遵循各自的许可证。

@@ -1,0 +1,8 @@
+# /etc/crowdsec/profiles.yaml.local, before the default profiles
+name: mogate_repeat_ban
+filters:
+  - Alert.Remediation == true && Alert.GetScope() == "Ip" && Alert.GetScenario() == "local/mogate-repeat"
+decisions:
+  - type: ban
+    duration: 4h
+on_success: break

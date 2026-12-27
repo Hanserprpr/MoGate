@@ -1,0 +1,32 @@
+<script nonce="{{.Nonce}}">
+(() => {
+  const form = document.getElementById("captcha");
+  const message = document.getElementById("message");
+  const retry = {{.Retry}};
+  const refresh = document.getElementById("refresh");
+  if (retry) refresh.onclick = () => location.reload();
+  else refresh.hidden = true;
+  form.onsubmit = async event => {
+    event.preventDefault();
+    const input = form.elements.answer;
+    const button = form.querySelector('[type="submit"]');
+    button.disabled = true;
+    try {
+      const res = await fetch(form.action, {
+        method: "POST", headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({token: form.elements.token.value, answer: input.value})
+      });
+      if (res.ok && (await res.json()).ok) {
+        if (retry) location.reload();
+        else message.textContent = "验证通过，请返回上一页重新提交请求。";
+        return;
+      }
+      message.textContent = "验证码错误或已过期，请重试。";
+      input.select();
+    } catch {
+      message.textContent = "网络异常，请稍后重试。";
+    }
+    button.disabled = false;
+  };
+})();
+</script>

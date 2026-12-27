@@ -1,0 +1,6 @@
+# /etc/crowdsec/acquis.d/mogate.yaml
+source: file
+filenames:
+  - /var/log/mogate/crowdsec-mogate.jsonl
+labels:
+  type: mogate

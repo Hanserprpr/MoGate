@@ -1,0 +1,188 @@
+/* 语义化设计变量。组件只引用这里的变量，不写裸色值。
+   *-text 为文字专用色阶，保证在对应 *-soft 底色上对比度 >= 4.5:1。
+   传给图表的颜色必须是 #rrggbb，EChart 会在其后追加透明度。 */
+:root,
+[data-theme='dark'] {
+  color-scheme: dark;
+
+  --bg-canvas: #0a0b0f;
+  --bg-surface: #111318;
+  --bg-elevated: #171a21;
+  --bg-subtle: #171a21;
+  --bg-hover: #1c2029;
+  --bg-selected: #2a2f3a;
+  --bg-row-hover: #15181f;
+  --bg-code: #0c0e13;
+  --bg-scrim: rgba(4, 5, 8, 0.72);
+  --bg-input: #0c0e13;
+  --bg-bar: rgba(10, 11, 15, 0.8);
+
+  --card-shadow: none;
+
+  --border-subtle: rgba(255, 255, 255, 0.07);
+  --border-strong: rgba(255, 255, 255, 0.13);
+  --border-control: rgba(255, 255, 255, 0.36);
+
+  --text-primary: #f8fafc;
+  --text-secondary: #94a0b4;
+  --text-muted: #808ca0;
+
+  --accent-primary: #00c4a7;
+  --accent-text: #2ed9bf;
+  --accent-soft: rgba(0, 196, 167, 0.1);
+  --accent-solid: #00c4a7;
+  --accent-solid-hover: #14d8ba;
+  --on-accent: #04120f;
+
+  /* 品牌标志渐变与其上的图形 */
+  --brand-from: #2ee6c8;
+  --brand-to: #059669;
+  --brand-ink: #04231e;
+
+  --accent-cyber: #2a95f7;
+  --cyber-text: #6cb8ff;
+  --cyber-soft: rgba(47, 155, 255, 0.12);
+
+  --status-danger: #f43f5e;
+  --danger-text: #fb7185;
+  --danger-soft: rgba(244, 63, 94, 0.12);
+  --danger-solid: #e11d48;
+  --danger-solid-hover: #c81740;
+  --on-danger: #ffffff;
+
+  --status-warning: #f59e0b;
+  --warning-text: #fbbf24;
+  --warning-soft: rgba(245, 158, 11, 0.12);
+
+  --status-maintenance: #818cf8;
+  --maintenance-text: #a5b4fc;
+  --maintenance-soft: rgba(129, 140, 248, 0.14);
+
+  --engine-coraza: #22c55e;
+  --engine-semantic: #49e8d5;
+  --engine-crowdsec: #38bdf8;
+  --engine-openappsec: #f59e0b;
+  --engine-cc: #fb7185;
+  --engine-ipfilter: #94a3b8;
+  --engine-custom: #a78bfa;
+  --engine-waiting: #22d3ee;
+  --engine-encrypt: #818cf8;
+  --engine-geo: #14c8b8;
+  --engine-pow: #60a5fa;
+  --engine-vibeguard: #b5a5ff;
+  --engine-dlp: #a855f7;
+
+  --attack-sqli: #f43f5e;
+  --attack-xss: #f59e0b;
+  --attack-rce: #ef4444;
+  --attack-lfi: #f97316;
+  --attack-cc: #fb7185;
+  --attack-scanner: #38bdf8;
+  --attack-protocol: #94a3b8;
+  --attack-custom: #818cf8;
+  --attack-crowdsec: #22a7f0;
+  --attack-ml: #eab308;
+  --attack-ip: #94a3b8;
+  --attack-geoip: #14c8b8;
+  --attack-dlp: #a855f7;
+  --attack-pow: #60a5fa;
+  --attack-other: #94a3b8;
+
+  --shadow-pop: 0 12px 32px rgba(0, 0, 0, 0.5);
+}
+
+[data-theme='light'] {
+  color-scheme: light;
+
+  --bg-canvas: #f6f8fa;
+  --bg-surface: #ffffff;
+  --bg-elevated: #ffffff;
+  --bg-subtle: #f1f4f7;
+  --bg-hover: #eaeef3;
+  --bg-selected: #ffffff;
+  --bg-row-hover: #f8fafb;
+  --bg-code: #f8fafb;
+  --bg-scrim: rgba(15, 23, 42, 0.42);
+  --bg-input: #ffffff;
+  --bg-bar: rgba(255, 255, 255, 0.82);
+
+  --card-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+
+  --border-subtle: rgba(15, 23, 42, 0.07);
+  --border-strong: rgba(15, 23, 42, 0.14);
+  --border-control: rgba(15, 23, 42, 0.48);
+
+  --text-primary: #0f172a;
+  --text-secondary: #475569;
+  --text-muted: #5b6a80;
+
+  --accent-primary: #00a88f;
+  --accent-text: #00705d;
+  --accent-soft: rgba(0, 168, 143, 0.09);
+  --accent-solid: #007f6d;
+  --accent-solid-hover: #006b5c;
+  --on-accent: #ffffff;
+
+  --brand-from: #14c8ad;
+  --brand-to: #047857;
+  --brand-ink: #ffffff;
+
+  --accent-cyber: #1f7ae0;
+  --cyber-text: #1459ab;
+  --cyber-soft: rgba(31, 122, 224, 0.1);
+
+  --status-danger: #e11d48;
+  --danger-text: #be123c;
+  --danger-soft: rgba(225, 29, 72, 0.09);
+  --danger-solid: #e11d48;
+  --danger-solid-hover: #be123c;
+  --on-danger: #ffffff;
+
+  --status-warning: #d97706;
+  --warning-text: #92400e;
+  --warning-soft: rgba(217, 119, 6, 0.12);
+
+  --status-maintenance: #4f46e5;
+  --maintenance-text: #4338ca;
+  --maintenance-soft: rgba(79, 70, 229, 0.1);
+
+  --engine-coraza: #128a3f;
+  --engine-semantic: #007882;
+  --engine-crowdsec: #0284c7;
+  --engine-openappsec: #c26a05;
+  --engine-cc: #db2777;
+  --engine-ipfilter: #64748b;
+  --engine-custom: #7c3aed;
+  --engine-waiting: #0891b2;
+  --engine-encrypt: #4f46e5;
+  --engine-geo: #0d9488;
+  --engine-pow: #2563eb;
+  --engine-vibeguard: #5636bc;
+  --engine-dlp: #9333ea;
+
+  --attack-sqli: #e11d48;
+  --attack-xss: #c26a05;
+  --attack-rce: #dc2626;
+  --attack-lfi: #ea580c;
+  --attack-cc: #db2777;
+  --attack-scanner: #0284c7;
+  --attack-protocol: #64748b;
+  --attack-custom: #4f46e5;
+  --attack-crowdsec: #0369a1;
+  --attack-ml: #a16207;
+  --attack-ip: #64748b;
+  --attack-geoip: #0d9488;
+  --attack-dlp: #9333ea;
+  --attack-pow: #2563eb;
+  --attack-other: #64748b;
+
+  --shadow-pop: 0 12px 32px rgba(15, 23, 42, 0.12);
+}
+
+:root {
+  --font-sans: Inter, -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', sans-serif;
+  --font-mono: 'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, 'SF Mono', Menlo, 'PingFang SC', monospace;
+  --radius-card: 14px;
+  --radius-control: 8px;
+  --motion: 160ms;
+}

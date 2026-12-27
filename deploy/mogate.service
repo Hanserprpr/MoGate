@@ -1,0 +1,40 @@
+# Installed by install.sh. Restrict the console to trusted networks and
+# change the first-login password immediately. SIGHUP reloads persisted policy.
+[Unit]
+Description=MoGate reverse proxy and local control plane
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=mogate
+Group=mogate
+StateDirectory=mogate
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/mogate
+UMask=0077
+Environment=GOMAXPROCS=2 GOMEMLIMIT=384MiB
+EnvironmentFile=-/etc/mogate/environment
+ExecStart=/opt/mogate/bin/mogate -admin-addr 127.0.0.1:9443 -data-dir /var/lib/mogate
+ExecReload=/bin/kill -HUP $MAINPID
+KillSignal=SIGTERM
+TimeoutStopSec=20s
+Restart=on-failure
+RestartSec=5s
+MemoryMax=512M
+LimitNOFILE=65536
+NoNewPrivileges=true
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target

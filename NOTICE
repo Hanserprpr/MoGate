@@ -1,0 +1,36 @@
+墨关 (MoGate)
+Copyright 2026 MoGate Contributors
+
+This product includes or integrates with the following open-source software and rule sets,
+each governed by its respective license:
+
+=== Embedded Security & Rule Engines ===
+
+1. OWASP Coraza WAF (https://github.com/corazawaf/coraza)
+   License: Apache License 2.0
+   Role: Embedded L7 Web Application Firewall rule execution engine.
+
+2. OWASP Core Rule Set (CRS) via coraza-coreruleset (https://github.com/corazawaf/coraza-coreruleset)
+   License: Apache License 2.0
+   Role: Industry-standard OWASP web attack detection rule set.
+
+=== Optional External Security Integrations (Not Bundled) ===
+
+3. CrowdSec (https://github.com/crowdsecurity/crowdsec)
+   License: MIT License (Software Engine / LAPI / Bouncer protocol)
+   Note: CrowdSec Central API (CAPI) community threat intelligence data is subject to
+   CrowdSec's own Terms of Service / EULA and is not bundled or redistributed by MoGate.
+
+4. open-appsec (https://github.com/openappsec/openappsec)
+   License: Apache License 2.0 (Core engine & Basic ML Model)
+   Note: The optional proprietary Advanced Machine Learning Model is NOT bundled or
+   redistributed by MoGate; users obtain it directly from open-appsec under its own terms.
+
+=== Core Go & Frontend Open-Source Dependencies ===
+
+- modernc.org/sqlite (BSD-3-Clause) — Pure-Go SQLite database engine
+- golang.org/x/crypto (BSD-3-Clause) — ACME/AutoTLS & cryptography primitives
+- github.com/quic-go/quic-go (MIT) — Optional HTTP/3 (QUIC) support
+- github.com/redis/go-redis (BSD-2-Clause) — Optional multi-node Redis cluster sync
+- github.com/andybalholm/brotli (MIT) & github.com/klauspost/compress (BSD-3-Clause) — Brotli & Zstd decompression
+- React (MIT), Apache ECharts (Apache 2.0), Tailwind CSS (MIT), Lucide Icons (ISC) — Web console UI

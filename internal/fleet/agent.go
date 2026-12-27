@@ -1,0 +1,262 @@
+package fleet
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"maps"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+
+	"mogate/internal/model"
+)
+
+type AgentOptions struct {
+	Config             model.FleetAgentConfig
+	Version            string
+	EngineVersion      string
+	HeartbeatInterval  time.Duration
+	EventFlushInterval time.Duration
+	Metrics            func() (cpu, rssMB, qps, blockedPS float64, activeSites int, dlp model.DLPStats)
+	DynamicBans        func() []model.FleetBan
+	ApplyGlobalBans    func([]model.FleetBan) error
+	ApplySnapshot      func(model.FleetSnapshot) error
+}
+
+type Agent struct {
+	opts   AgentOptions
+	client *http.Client
+	bans   chan struct{}
+	events chan model.AttackEvent
+
+	once   sync.Once
+	cancel context.CancelFunc
+	wg     sync.WaitGroup
+
+	// Only the heartbeat goroutine owns the acknowledged Hub state.
+	appliedRevision int64
+	lastError       string
+	knownBansHash   string
+	retrySnapshot   bool
+}
+
+func NewAgent(opts AgentOptions) (*Agent, error) {
+	if opts.Config.NodeID == "" || opts.Config.NodeToken == "" {
+		return nil, errors.New("missing fleet node credentials")
+	}
+	client, err := NewHTTPClient(opts.Config.HubURL, opts.Config.HubCertPin)
+	if err != nil {
+		return nil, err
+	}
+	if opts.HeartbeatInterval <= 0 {
+		opts.HeartbeatInterval = 10 * time.Second
+	}
+	if opts.EventFlushInterval <= 0 {
+		opts.EventFlushInterval = 3 * time.Second
+	}
+	return &Agent{opts: opts, client: client, bans: make(chan struct{}, 1), events: make(chan model.AttackEvent, 512)}, nil
+}
+
+// Start starts both workers once. Close prevents subsequent starts.
+func (a *Agent) Start(parent context.Context) {
+	a.once.Do(func() {
+		ctx, cancel := context.WithCancel(parent)
+		a.cancel = cancel
+		a.wg.Go(func() { a.heartbeats(ctx) })
+		a.wg.Go(func() { a.flushEvents(ctx) })
+	})
+}
+
+func (a *Agent) Close() {
+	a.once.Do(func() {})
+	if a.cancel != nil {
+		a.cancel()
+	}
+	a.wg.Wait()
+	a.client.CloseIdleConnections()
+}
+
+func (a *Agent) NotifyBan() {
+	select {
+	case a.bans <- struct{}{}:
+	default:
+	}
+}
+
+func (a *Agent) EnqueueEvent(e model.AttackEvent) {
+	if e.SelfTest {
+		return
+	}
+	e.NodeID, e.NodeName = a.opts.Config.NodeID, a.opts.Config.NodeName
+	e.Headers = maps.Clone(e.Headers)
+	select {
+	case a.events <- e:
+	default: // Drop the newest event; the proxy never waits for the Hub.
+	}
+}
+
+// Each worker independently rate limits its own diagnostics.
+type warningLimiter struct{ last time.Time }
+
+func (l *warningLimiter) warn(err error) {
+	if time.Since(l.last) >= time.Minute {
+		l.last = time.Now()
+		log.Printf("fleet: %s", boundedError(err))
+	}
+}
+
+func boundedError(err error) string {
+	s := err.Error()
+	return strings.ToValidUTF8(s[:min(len(s), 256)], "")
+}
+
+func (a *Agent) heartbeats(ctx context.Context) {
+	var warnings warningLimiter
+	var nextPush time.Time
+	timer := time.NewTimer(0)
+	defer timer.Stop()
+	notify := a.bans
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-timer.C:
+		case <-notify:
+			// Keep the trailing edge of a burst so the newest bans are included.
+			if delay := time.Until(nextPush); delay > 0 {
+				timer.Reset(delay)
+				notify = nil
+				continue
+			}
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		notify = a.bans
+		select {
+		case <-notify: // This heartbeat includes all changes already queued.
+		default:
+		}
+		nextPush = time.Now().Add(min(time.Second, a.opts.HeartbeatInterval))
+		if err := a.heartbeat(ctx); err != nil && ctx.Err() == nil {
+			warnings.warn(err)
+		}
+		timer.Reset(a.opts.HeartbeatInterval)
+	}
+}
+
+func (a *Agent) heartbeat(ctx context.Context) error {
+	req := model.FleetHeartbeatRequest{
+		Version: a.opts.Version, EngineVersion: a.opts.EngineVersion, OSArch: osArch,
+		AppliedRevision: a.appliedRevision, LastError: a.lastError, KnownBansHash: a.knownBansHash,
+	}
+	if a.opts.Metrics != nil {
+		req.CPUPercent, req.MemoryRSSMB, req.QPS, req.BlockedPS, req.ActiveSites, req.DLPStats = a.opts.Metrics()
+	}
+	if a.opts.DynamicBans != nil {
+		req.DynamicBans = a.opts.DynamicBans()
+	}
+	var resp model.FleetHeartbeatResponse
+	if err := request(ctx, a.client, a.opts.Config, "heartbeat", req, &resp); err != nil {
+		return err
+	}
+
+	// A bad ban list must not prevent a policy update, or vice versa.
+	var banErr, syncErr error
+	if resp.GlobalBansChanged && a.opts.ApplyGlobalBans != nil {
+		if err := a.opts.ApplyGlobalBans(resp.GlobalBans); err != nil {
+			banErr = fmt.Errorf("apply global bans: %w", err)
+		} else {
+			a.knownBansHash = resp.BansHash
+		}
+	}
+	if resp.SyncRequired || resp.DesiredRevision != a.appliedRevision || a.retrySnapshot {
+		syncErr = a.syncSnapshot(ctx)
+		// A forced sync may have failed even when the revision was unchanged.
+		a.retrySnapshot = syncErr != nil
+	}
+	err := errors.Join(syncErr, banErr)
+	a.lastError = ""
+	if err != nil {
+		a.lastError = boundedError(err)
+	}
+	return err
+}
+
+func (a *Agent) syncSnapshot(ctx context.Context) error {
+	var snap model.FleetSnapshot
+	if err := request(ctx, a.client, a.opts.Config, "snapshot", nil, &snap); err != nil {
+		return err
+	}
+	digest, err := SnapshotDigest(snap)
+	if err != nil {
+		return err
+	}
+	if digest != snap.SHA256 {
+		return errors.New("fleet snapshot SHA-256 mismatch")
+	}
+	if snap.NodeID != "" && snap.NodeID != a.opts.Config.NodeID {
+		return errors.New("fleet snapshot node ID mismatch")
+	}
+	if a.opts.ApplySnapshot == nil {
+		return errors.New("missing fleet snapshot handler")
+	}
+	if err := a.opts.ApplySnapshot(snap); err != nil {
+		return fmt.Errorf("apply fleet snapshot: %w", err)
+	}
+	a.appliedRevision = snap.Revision
+	return nil
+}
+
+func (a *Agent) flushEvents(ctx context.Context) {
+	const batchSize = 50
+	ticker := time.NewTicker(a.opts.EventFlushInterval)
+	defer ticker.Stop()
+	var warnings warningLimiter
+	batch := make([]model.AttackEvent, 0, batchSize)
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case e := <-a.events:
+			batch = append(batch, e)
+			if len(batch) < batchSize {
+				continue
+			}
+		case <-ticker.C:
+			if len(batch) == 0 {
+				continue
+			}
+		}
+		err := a.uploadEvents(ctx, batch)
+		if err != nil && ctx.Err() == nil {
+			warnings.warn(err)
+		}
+		clear(batch)
+		batch = batch[:0]
+	}
+}
+
+func (a *Agent) uploadEvents(ctx context.Context, events []model.AttackEvent) error {
+	raw, err := json.Marshal(model.FleetEventsRequest{Events: events})
+	if err != nil {
+		return err
+	}
+	// The Hub caps request bodies at 1 MiB. Captured request bodies and JSON
+	// escaping can exceed that limit well before the 50-event count limit.
+	if len(raw) > 1<<20 {
+		mid := len(events) / 2
+		if mid == 0 {
+			return errors.New("fleet event exceeds Hub request limit")
+		}
+		if err := a.uploadEvents(ctx, events[:mid]); err != nil {
+			return err
+		}
+		return a.uploadEvents(ctx, events[mid:])
+	}
+	return send(ctx, a.client, a.opts.Config, "events", raw, nil)
+}

@@ -1,0 +1,3 @@
+# The repository-wide binary rule "mogate" also matches the command directory.
+!/mogate/
+/mogate/ui.zip

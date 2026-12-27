@@ -1,0 +1,54 @@
+# Run from the repository root as the user that writes the MoGate log.
+#   mkdir -p data && touch data/crowdsec-mogate.jsonl
+#   docker compose -f deploy/docker-compose.crowdsec.yml up -d
+#   docker compose -f deploy/docker-compose.crowdsec.yml exec crowdsec cscli bouncers add mogate -o raw
+# Retain the key privately. Enable CrowdSec and log feedback in MoGate with that key and
+# http://127.0.0.1:8081. Set MOGATE_CROWDSEC_LOG to an absolute file path if
+# the WAF data directory is elsewhere. Only this log is shared with CrowdSec.
+#
+# Stock CrowdSec requires separate machine credentials for console DELETE.
+# To opt in, issue a dedicated machine account once, keeping its output private:
+#   docker compose -f deploy/docker-compose.crowdsec.yml exec crowdsec cscli machines add mogate-delete --auto -f -
+# In the MoGate process environment only, set MOGATE_CROWDSEC_MACHINE_ID to
+# mogate-delete, MOGATE_CROWDSEC_MACHINE_PASSWORD to the generated password and
+# MOGATE_CROWDSEC_LAPI_URL to http://127.0.0.1:8081. Restart MoGate.
+# Without machine credentials a rejected DELETE leaves the cached ban intact.
+services:
+  crowdsec:
+    image: crowdsecurity/crowdsec:v1.8.3
+    restart: unless-stopped
+    mem_limit: 384m
+    cpus: "0.50"
+    environment:
+      DISABLE_ONLINE_API: "true"
+      USE_WAL: "true"
+      GOMEMLIMIT: 280MiB
+      GOMAXPROCS: "1"
+    ports:
+      - "127.0.0.1:8081:8080"
+    volumes:
+      - crowdsec-config:/etc/crowdsec
+      - crowdsec-data:/var/lib/crowdsec/data
+      - type: bind
+        source: "${MOGATE_CROWDSEC_LOG:-../data/crowdsec-mogate.jsonl}"
+        target: /var/log/mogate/crowdsec-mogate.jsonl
+        read_only: true
+        bind:
+          create_host_path: false
+      - ./crowdsec/mogate-acquis.yaml:/etc/crowdsec/acquis.d/mogate.yaml:ro
+      - ./crowdsec/mogate-parser.yaml:/etc/crowdsec/parsers/s01-parse/mogate-parser.yaml:ro
+      - ./crowdsec/mogate-scenario.yaml:/etc/crowdsec/scenarios/mogate-scenario.yaml:ro
+      - ./crowdsec/mogate-profile.yaml:/etc/crowdsec/profiles.yaml.local:ro
+    healthcheck:
+      test: ["CMD", "cscli", "lapi", "status"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 45s
+    logging:
+      options:
+        max-size: 10m
+        max-file: "2"
+volumes:
+  crowdsec-config:
+  crowdsec-data:

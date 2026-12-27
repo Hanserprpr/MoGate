@@ -1,0 +1,111 @@
+import { Activity, ArrowDown, ArrowUp, Ban, Radar, ShieldBan, type LucideIcon } from 'lucide-react'
+import { useMemo, type ReactNode } from 'react'
+import { Link } from 'react-router-dom'
+import { condense, Sparkline } from '../../components/Sparkline'
+import { Badge, tone } from '../../components/ui'
+import { dec1, int } from '../../lib/format'
+import { bucketize } from '../../lib/timeline'
+import type { Overview, Range } from '../../lib/types'
+
+export function Kpis({ d, range, rangeLabel }: { d: Overview; range: Range; rangeLabel: string }) {
+  const { requests, blocked } = useMemo(() => {
+    const { points } = bucketize(d.timeline ?? [], range)
+    return { requests: points.map((p) => p.requests), blocked: points.map((p) => p.blocked) }
+  }, [d.timeline, range])
+  const k = d.kpi
+  const top = d.top_ips ?? []
+  const banned = top.filter((t) => t.banned).length
+  return (
+    <div className="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
+      <Kpi label="总请求数" scope={rangeLabel} value={int(k.total_requests)} icon={Activity} color="--accent-cyber" chart={<Sparkline values={condense(requests)} color="--accent-cyber" />}>
+        <Trend values={requests} />
+      </Kpi>
+      <Kpi label="拦截攻击" scope={rangeLabel} value={int(k.blocked_requests)} icon={ShieldBan} color="--status-danger" chart={<Sparkline values={condense(blocked)} color="--status-danger" />}>
+        <Trend values={blocked} bad />
+      </Kpi>
+      <Kpi label="独立攻击 IP" scope={rangeLabel} value={int(k.unique_attack_ips)} icon={Radar} color="--status-warning" chart={<IpBars counts={top.map((t) => t.count)} />}>
+        平均处理耗时 <span className="num text-ink">{dec1(k.avg_latency_ms)}</span> ms
+      </Kpi>
+      <Kpi
+        label="生效封禁"
+        scope="此刻生效"
+        value={int(k.active_bans)}
+        icon={Ban}
+        color="--accent-primary"
+        chart={
+          top.length > 0 && (
+            <div className="flex h-9 flex-col justify-end gap-1.5">
+              <span className="text-xs text-ink-2">
+                攻击前 {top.length} 的 IP 已封禁 <span className="num text-ink">{banned}</span> 个
+              </span>
+              <span className="flex gap-1" aria-hidden>
+                {top.map((t) => (
+                  <span key={t.ip} className="h-1 flex-1 rounded-full" style={{ background: t.banned ? 'var(--accent-primary)' : 'var(--border-strong)' }} />
+                ))}
+              </span>
+            </div>
+          )
+        }
+      >
+        <Link to="/policies?tab=ip" className="text-accent-text underline underline-offset-2">
+          管理 IP 名单
+        </Link>
+      </Kpi>
+    </div>
+  )
+}
+
+interface KpiProps {
+  label: string
+  scope: string
+  value: string
+  icon: LucideIcon
+  color: string
+  chart: ReactNode
+  children: ReactNode
+}
+
+function Kpi({ label, scope, value, icon: Icon, color, chart, children }: KpiProps) {
+  return (
+    <section className="card flex min-w-0 flex-col p-4 sm:p-5" style={tone(color)}>
+      <div className="flex items-center gap-2">
+        <h2 className="mr-auto flex flex-wrap items-baseline gap-x-2 text-[13px] text-ink-2">
+          {label}
+          <span className="text-xs text-ink-3">{scope}</span>
+        </h2>
+        <Icon size={18} strokeWidth={1.75} className="shrink-0 text-ink-3 max-sm:hidden" aria-hidden />
+      </div>
+      <p className="num mt-2.5 text-2xl leading-none font-semibold tracking-tight sm:text-[32px]">{value}</p>
+      <div className="mt-3 text-xs text-ink-2">{children}</div>
+      <div className="mt-auto pt-4">{chart}</div>
+    </section>
+  )
+}
+
+/** 所选时段后半段与前半段对比；bad 表示上升是坏事，下降是好事 */
+function Trend({ values, bad }: { values: number[]; bad?: boolean }) {
+  const mid = Math.floor(values.length / 2)
+  const sum = (v: number[]) => v.reduce((a, b) => a + b, 0)
+  const before = sum(values.slice(0, mid))
+  const after = sum(values.slice(mid))
+  if (!before) return <Badge>{after ? '前半段没有记录' : '暂无变化'}</Badge>
+  const change = ((after - before) / before) * 100
+  return (
+    <Badge icon={change < 0 ? ArrowDown : ArrowUp} tone={!bad || !change ? 'neutral' : change < 0 ? 'accent' : 'danger'}>
+      <span className="sr-only">{change < 0 ? '下降' : '上升'}</span>
+      <span className="num">{dec1(Math.abs(change))}%</span> 较前半段
+    </Badge>
+  )
+}
+
+/** 攻击次数最多的 IP 的次数对比，已按次数降序 */
+function IpBars({ counts }: { counts: number[] }) {
+  const max = counts[0] || 1
+  return (
+    <div className="flex h-9 items-end gap-1" aria-hidden>
+      {counts.slice(0, 10).map((c, i) => (
+        <span key={i} className="flex-1 rounded-t-[2px] bg-(--tone)/45" style={{ height: `${Math.max(6, (c / max) * 100)}%` }} />
+      ))}
+    </div>
+  )
+}

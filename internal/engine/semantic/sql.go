@@ -1,0 +1,487 @@
+package semantic
+
+import (
+	"regexp"
+	"strings"
+)
+
+func alpha(c byte) bool    { return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' }
+func digit(c byte) bool    { return c >= '0' && c <= '9' }
+func nameByte(c byte) bool { return alpha(c) || digit(c) || c == '_' }
+func sameOperand(a, b string) bool {
+	normalize := func(v string) string {
+		v = strings.Trim(v, "'\"")
+		if len(v) == 0 || !digit(v[0]) {
+			return v
+		}
+		if strings.Contains(v, ".") {
+			v = strings.TrimSuffix(strings.TrimRight(v, "0"), ".")
+		}
+		return strings.TrimLeft(v, "0")
+	}
+	return normalize(a) == normalize(b)
+}
+
+var sqlUnsafe = regexp.MustCompile(`(?i)\b(union|select|drop|insert|update|delete|sleep|benchmark|waitfor|exec|having|group\s+by|order\s+by|into\s+outfile|load_file|information_schema|(or|and)\s+(true|not\s+false)|or\s+[0-9]+)\b|--|/\*|[#;]`)
+var prose = regexp.MustCompile(`^[\pL\pN_][\pL\pN_ .,?!'’:\-]*$`)
+var quoteLogic = regexp.MustCompile(`(?i)\b(and|or|not)\b`)
+
+var emailLocal = regexp.MustCompile(`^[a-zA-Z0-9_-]+(?:[.+ ][a-zA-Z0-9_-]+)*$`)
+var englishWords = regexp.MustCompile(`^[A-Za-z]+(?: +[A-Za-z]+)+[.?!]?$`)
+
+// Require a positive witness for the broad UNION ... SELECT CRS match.
+// Only ordinary words may intervene, never SQL modifiers or clauses.
+func VerifySafe942190(v string) bool {
+	if !englishWords.MatchString(v) {
+		return false
+	}
+	union, selectAt := -1, -1
+	for i, w := range strings.Fields(strings.ToUpper(strings.TrimRight(v, ".?!"))) {
+		switch w {
+		case "UNION":
+			if union >= 0 {
+				return false
+			}
+			union = i
+		case "SELECT":
+			if union < 0 || i <= union+1 || selectAt >= 0 {
+				return false
+			}
+			selectAt = i
+		default:
+			switch w {
+			case "WHERE", "GROUP", "ORDER", "BY", "INTO", "OUTFILE", "LIMIT", "OFFSET", "JOIN", "LIKE", "AS", "WITH", "INTERSECT", "EXCEPT":
+				return false
+			}
+			if sqlKeyword(w) {
+				return false
+			}
+		}
+	}
+	return selectAt >= 0
+}
+
+func VerifySafe942100(val string) bool {
+	v := strings.TrimSpace(decode(val))
+	if v == "" || suspicious(v) {
+		return false
+	}
+	if sqlUnsafe.MatchString(v) {
+		return VerifySafe942190(v)
+	}
+	if local, host, ok := strings.Cut(v, "@"); ok {
+		return len(local) <= 64 && len(host) <= 253 && emailLocal.MatchString(local) && domain.MatchString(host)
+	}
+	var probe scan
+	probe.sql(v)
+	if probe.best.Score != 0 {
+		return false
+	}
+	if prose.MatchString(v) {
+		return !strings.Contains(v, "'") || !quoteLogic.MatchString(v)
+	}
+	// Only alternating operands and operators. Reject equality of identical
+	// terms even when no SQL boolean connective precedes it.
+	rest := strings.ToUpper(v)
+	operand := true
+	var last, op string
+	for rest != "" {
+		t, next := lexSQL(rest)
+		rest = strings.TrimSpace(next)
+		if operand {
+			if t.text == "NOT" {
+				continue
+			}
+			if t.k != number && t.k != word {
+				return false
+			}
+			if (op == "=" || op == "<=" || op == ">=") && sameOperand(last, t.text) {
+				return false
+			}
+			last = t.text
+		} else {
+			switch t.text {
+			case "<", "<=", ">", ">=", "=", "+", "-", "*", "/", "AND", "OR":
+				op = t.text
+			default:
+				return false
+			}
+		}
+		operand = !operand
+	}
+	return !operand
+}
+
+type sqlAnalysis struct {
+	scan    *scan
+	payload string
+}
+
+func (a sqlAnalysis) hit(rule, msg string, score int) {
+	a.scan.hit("SQLi", "sem-sqli-"+rule, "SQL AST: "+msg, a.payload, score)
+}
+
+func (s *scan) sql(v string) {
+	a := sqlAnalysis{s, v}
+	var buf [sqlMaxTokens]token
+	var trailing int
+	var starts [9]int
+	count := 1
+	for _, q := range [...]byte{'\'', '"'} {
+		start := 0
+		for range 4 {
+			i := strings.IndexByte(v[start:], q)
+			if i < 0 {
+				break
+			}
+			start += i + 1
+			starts[count] = start
+			count++
+		}
+	}
+	for pass, start := range starts[:count] {
+		if s.best.Score >= 95 {
+			return
+		}
+		if pass != 0 && !sqlQuoteCandidate(v[start:]) {
+			continue
+		}
+		stream := tokenizeSQLPass(v[start:], buf[:], &trailing)
+		p := sqlParser{tokens: stream.tokens}
+		// A quote opening a field name or an ordinary quoted string is not
+		// evidence of a breakout. Require a plausible SQL continuation.
+		if pass != 0 && !stream.obfuscated && !sqlBreakout(p.tokens) {
+			continue
+		}
+		if stream.obfuscated {
+			a.hit("obfuscated", "CommentObfuscation", 95)
+		}
+		breakout := pass != 0
+		for len(p.tokens) > 0 {
+			if p.eat(")") {
+				breakout = sqlBreakout(p.tokens)
+				continue
+			}
+			before := len(p.tokens)
+			n := p.parseStatement()
+			anchor := ""
+			if breakout {
+				anchor = "Breakout"
+			} else if stream.trailing && len(p.tokens) == 0 {
+				anchor = "Comment"
+			}
+			a.eval(n, anchor)
+			if len(p.tokens) == before {
+				p.pop()
+			}
+			breakout = false
+		}
+	}
+}
+
+// Reject ordinary words before lexing the remainder of a quoted field.
+// Use stack scratch for ASCII folding. Comments may still splice the word.
+func sqlQuoteCandidate(v string) bool {
+	for len(v) > 0 && v[0] <= ' ' {
+		v = v[1:]
+	}
+	if len(v) == 0 {
+		return false
+	}
+	if !alpha(v[0]) && v[0] != '_' {
+		return true
+	}
+	var folded [32]byte
+	i := 0
+	for i < len(v) && (nameByte(v[i]) || v[i] == '$') {
+		if i == len(folded) {
+			return false
+		}
+		c := v[i]
+		if c >= 'a' && c <= 'z' {
+			c -= 32
+		}
+		folded[i] = c
+		i++
+	}
+	w := string(folded[:i])
+	return sqlKeyword(w) || sqlCallCandidate(w) || sqlMetadata(w) ||
+		strings.HasPrefix(v[i:], "/*") || strings.HasPrefix(v[i:], ".") ||
+		i == 1 && i < len(v) && v[i] == '\''
+}
+
+func sqlBreakout(ts []token) bool {
+	if len(ts) == 0 {
+		return false
+	}
+	w := ts[0].text
+	if sqlLogical(w) || w == "SELECT" || sqlVerb(w) || sqlClauseStart(w) || sqlMetadata(w) ||
+		strings.HasPrefix(w, "@@") || sqlCallCandidate(w) && len(ts) > 1 && ts[1].text == "(" {
+		return true
+	}
+	if len(ts) > 1 && ts[1].text == "." && (ts[0].k == word || ts[0].k == ident) {
+		return true
+	}
+	switch w {
+	case ")", "(", ";", "UNION", "NOT", "EXISTS", "CASE", "=", "!=", "<>", "<", ">", "<=", ">=", "<=>", "LIKE", "RLIKE", "REGEXP":
+		return true
+	}
+	return len(ts) > 1 && (ts[0].k == number || ts[0].k == literal || ts[0].k == keyword) && (ts[1].k == operator || ts[1].text == "(")
+}
+
+func sqlLogical(op string) bool {
+	switch op {
+	case "OR", "AND", "XOR", "||", "&&":
+		return true
+	}
+	return false
+}
+
+func sqlMetadata(name string) bool {
+	base, _, _ := strings.Cut(name, ".")
+	switch base {
+	case "INFORMATION_SCHEMA", "PG_CATALOG", "PG_SHADOW", "PG_USER", "SYSOBJECTS", "SYSCOLUMNS", "SQLITE_MASTER", "SQLITE_SCHEMA", "ALL_TABLES", "USER_TABLES", "V$VERSION", "@@VERSION", "@@DATADIR", "@@SERVERNAME", "@@SPID":
+		return true
+	}
+	switch name {
+	case "SYS.DATABASES", "SYS.TABLES", "MASTER..SYSDATABASES", "MASTER.DBO.SYSDATABASES", "MSDB..SYSJOBS":
+		return true
+	}
+	return false
+}
+
+func sqlDangerousCall(name string) bool {
+	switch name {
+	case "SLEEP", "BENCHMARK", "PG_SLEEP", "DBMS_PIPE.RECEIVE_MESSAGE", "DBMS_LOCK.SLEEP",
+		"EXTRACTVALUE", "UPDATEXML", "GTID_SUBSET", "GTID_SUBTRACT", "XMLTYPE", "UTL_HTTP.REQUEST",
+		"UTL_INADDR.GET_HOST_NAME", "UTL_INADDR.GET_HOST_ADDRESS", "CTXSYS.DRITHSX.SN",
+		"ORDSYS.ORD_DICOM.GETMAPPINGXPATH", "DB_NAME", "SUSER_SNAME", "LOAD_FILE", "PG_READ_FILE",
+		"PG_LS_DIR", "LOAD_EXTENSION", "XP_CMDSHELL", "SP_OACREATE", "SP_EXECUTESQL", "LO_IMPORT", "LO_EXPORT":
+		return true
+	}
+	return false
+}
+
+func sqlCallCandidate(name string) bool {
+	return sqlConditional(name) || sqlDangerousCall(name) || name == "RANDOMBLOB" || name == "ZEROBLOB" || name == "GENERATE_SERIES"
+}
+
+func sqlConditional(name string) bool {
+	switch name {
+	case "IF", "IIF", "ELT", "MAKE_SET", "EXPORT_SET", "JSON_EXTRACT", "JSON_DEPTH", "JSON_KEYS",
+		"SUBSTRING", "SUBSTR", "MID", "ASCII", "ORD", "CHAR", "CHR", "HEX", "UNHEX", "CONCAT", "CONCAT_WS",
+		"GROUP_CONCAT", "CAST", "CONVERT", "COALESCE", "IFNULL", "NULLIF", "VERSION", "DATABASE", "SCHEMA",
+		"USER", "CURRENT_USER", "SYSTEM_USER", "SQLITE_VERSION", "EXP":
+		return true
+	}
+	return false
+}
+
+// eval carries the context down the tree and folds values on the way back.
+// Only predicates in an injection context can contribute a boolean finding.
+func (a sqlAnalysis) eval(n sqlNode, anchor string) sqlValue {
+	var v sqlValue
+	switch x := n.(type) {
+	case *sqlClause:
+		a.eval(x.previous, anchor)
+		switch x.kind {
+		case "OUTFILE", "DUMPFILE":
+			a.hit("file", "IntoFile", 95)
+		case "WAITFOR":
+			a.hit("blind", "WaitFor", 95)
+		case "DECLARE":
+			a.hit("declare", "DeclareVariable", 92)
+		case "WHERE", "HAVING":
+			a.eval(x.items[0], x.kind)
+		case "ORDER", "GROUP", "LIMIT":
+			for _, item := range x.items {
+				val := a.eval(item, anchor)
+				if anchor == "Breakout" || anchor == "Comment" {
+					switch item.(type) {
+					case *sqlCaseExpr, *sqlSubqueryExpr:
+						a.hit("clause", "ClauseProbe", 90)
+					default:
+						if val.kind == 'n' {
+							a.hit("clause", "ColumnOrLimitProbe", 88)
+						}
+					}
+				}
+			}
+		}
+	case *sqlSelectStmt:
+		if (anchor == "Breakout" || anchor == "Comment") && sqlQueryShape(x) {
+			a.hit("select", "SelectProbe", 88)
+		}
+		if len(x.columns) > 0 && x.from != nil {
+			a.hit("select", "SelectFrom", 88)
+		}
+		for _, c := range x.columns {
+			a.eval(c, "SELECT")
+		}
+		a.eval(x.from, "FROM")
+		a.eval(x.where, "WHERE")
+	case *sqlUnionStmt:
+		a.hit("union", "UnionSelect", 95)
+		a.eval(x.left, "")
+		a.eval(x.right, "")
+	case *sqlStackedStmt:
+		a.hit("stacked", "StackedQuery", 95)
+		a.eval(x.previous, "")
+		a.eval(x.next, "")
+	case *sqlSubqueryExpr:
+		a.eval(x.query, "")
+		if anchor != "" {
+			a.hit("subquery", "Subquery", 90)
+		}
+	case *sqlCaseExpr:
+		known := true
+		for _, b := range x.branches {
+			cond := a.eval(b.when, "")
+			val := a.eval(b.then, "")
+			if cond.kind == 'b' && anchor != "" {
+				a.hit("case", "CaseWhenInjection", 90)
+			}
+			if cond.kind == 0 {
+				known = false
+			}
+			if known && cond.num != 0 {
+				v = val
+				known = false
+			}
+		}
+		other := a.eval(x.otherwise, "")
+		if known {
+			v = other
+		}
+	case *sqlCallExpr:
+		var args [3]sqlValue
+		child := ""
+		if anchor != "" {
+			child = "operand"
+		}
+		for i, arg := range x.args {
+			val := a.eval(arg, child)
+			if i < len(args) {
+				args[i] = val
+			}
+		}
+		switch x.name {
+		case "RANDOMBLOB", "ZEROBLOB", "GENERATE_SERIES":
+			count := args[0].num
+			if x.name == "GENERATE_SERIES" && len(x.args) >= 2 {
+				step := 1.0
+				if len(x.args) > 2 {
+					step = args[2].num
+				}
+				count = 0
+				if step != 0 && args[0].kind == 'n' && args[1].kind == 'n' {
+					count = (args[1].num-args[0].num)/step + 1
+				}
+			}
+			// Outside a query, require a large allocation or row count.
+			const largeSQLRequest = 100_000
+			if anchor != "" || count >= largeSQLRequest {
+				a.hit("blind", "ResourceFunction", 90)
+			}
+		default:
+			if sqlDangerousCall(x.name) {
+				a.hit("blind", "BlindFunction", 90)
+			} else if anchor != "" && sqlConditional(x.name) {
+				a.hit("function", "BooleanFunction", 90)
+			}
+		}
+	case *sqlIdent:
+		if anchor != "" && (sqlMetadata(x.name) || strings.HasPrefix(x.name, "@@") || x.name == "CURRENT_USER" || x.name == "SYSTEM_USER") {
+			a.hit("metadata", "SystemMetadata", 90)
+		}
+	case *sqlLiteral:
+		v = sqlConstant(x.token)
+		if sqlLogical(anchor) && v.kind == 'n' && (x.text == "1" || x.text == "0") {
+			a.hit("tautology", "Tautology("+anchor+")", 90)
+		}
+	case *sqlUnaryExpr:
+		v = a.eval(x.expr, anchor)
+		switch x.op {
+		case "NOT", "!":
+			if v.kind == 'b' || v.kind == 'n' {
+				v = sqlBool(v.num == 0)
+			} else {
+				v = sqlValue{}
+			}
+		case "-":
+			v.num = -v.num
+		case "~":
+			if v.kind == 'n' {
+				v = sqlNumber(float64(^int64(v.num)))
+			}
+		}
+	case *sqlBinaryExpr:
+		if sqlLogical(x.op) {
+			l := a.eval(x.left, anchor)
+			right := x.op
+			// Two ordinary inequalities are a common math/search expression.
+			if anchor == "" && sqlInequality(x.left) && sqlInequality(x.right) {
+				right = ""
+			}
+			r := a.eval(x.right, right)
+			return sqlFold(x.op, l, r)
+		}
+		child := ""
+		if anchor != "" {
+			child = "operand"
+		}
+		l := a.eval(x.left, child)
+		r := a.eval(x.right, child)
+		v = sqlFold(x.op, l, r)
+		if anchor != "" && r.kind == 's' && sqlUniversalPattern(x.op, r.str) {
+			a.hit("tautology", "PatternPredicate", 90)
+		}
+
+		if x.op == "LIKE" && l.kind == 's' && l == r {
+			a.hit("tautology", "Tautology(LIKE)", 90)
+		}
+	case *sqlBetweenExpr:
+		val := a.eval(x.expr, "")
+		lo := a.eval(x.low, "")
+		hi := a.eval(x.high, "")
+		v = sqlFold("AND", sqlFold(">=", val, lo), sqlFold("<=", val, hi))
+		if x.negated && v.kind == 'b' {
+			v = sqlBool(v.num == 0)
+		}
+	case *sqlInExpr:
+		val := a.eval(x.expr, "")
+		known, match := len(x.values) > 0, false
+		for _, item := range x.values {
+			eq := sqlFold("=", val, a.eval(item, anchor))
+			known = known && eq.kind == 'b'
+			match = match || eq.num != 0
+		}
+		if known || match {
+			v = sqlBool(match != x.negated)
+		}
+	}
+	if anchor != "" && anchor != "operand" && anchor != "SELECT" && anchor != "FROM" && v.kind == 'b' {
+		a.hit("tautology", "Tautology("+anchor+")", 90)
+	}
+	return v
+}
+func sqlInequality(n sqlNode) bool {
+	if x, ok := n.(*sqlBinaryExpr); ok {
+		switch x.op {
+		case "<", "<=", ">", ">=":
+			return true
+		}
+	}
+	return false
+}
+
+// Recognize universal patterns without compiling attacker-controlled regexes.
+func sqlUniversalPattern(op, pattern string) bool {
+	switch op {
+	case "LIKE":
+		return pattern != "" && strings.Trim(pattern, "%") == ""
+	case "RLIKE", "REGEXP":
+		return strings.TrimSuffix(strings.TrimPrefix(pattern, "^"), "$") == ".*"
+	}
+	return false
+}

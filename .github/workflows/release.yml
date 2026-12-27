@@ -1,0 +1,104 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag (also select this tag as the workflow ref)
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      # The OIDC certificate identifies the workflow ref, not a checkout override.
+      - name: Require the release tag as the signing identity
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          if [[ "$GITHUB_REF" != "refs/tags/$RELEASE_TAG" ]]; then
+            echo "::error::Dispatch this workflow from the matching release tag."
+            exit 1
+          fi
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Test backend and check deployment scripts
+        run: |
+          for script in deploy/install.sh deploy/mogate-ctl scripts/build-release.sh; do bash -n "$script"; done
+          bash scripts/test-ctl.sh
+          CGO_ENABLED=0 go vet ./...
+          go test ./...
+      - name: Build console
+        working-directory: web
+        run: npm ci && npm run build
+      - name: Build and verify Linux archives
+        run: |
+          ./scripts/build-release.sh --skip-web
+          python3 scripts/test-installer.py
+      - uses: sigstore/cosign-installer@v3
+      - name: Sign checksums with GitHub OIDC
+        run: cosign sign-blob --yes --bundle dist/SHA256SUMS.sigstore.json dist/SHA256SUMS
+      - uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            dist/mogate-linux-amd64.tar.gz
+            dist/mogate-linux-arm64.tar.gz
+            dist/SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mogate-release
+          retention-days: 1
+          if-no-files-found: error
+          path: |
+            dist/mogate-linux-amd64.tar.gz
+            dist/mogate-linux-arm64.tar.gz
+            dist/SHA256SUMS
+            dist/SHA256SUMS.sigstore.json
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: mogate-release
+          path: dist
+      - name: Verify both release archives
+        working-directory: dist
+        run: |
+          test -s SHA256SUMS.sigstore.json
+          diff <(printf '%s\n' mogate-linux-{amd64,arm64}.tar.gz) <(cut -c 67- SHA256SUMS)
+          sha256sum -c SHA256SUMS
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.tag || github.ref_name }}
+          fail_on_unmatched_files: true
+          generate_release_notes: true
+          files: |
+            dist/mogate-linux-amd64.tar.gz
+            dist/mogate-linux-arm64.tar.gz
+            dist/SHA256SUMS
+            dist/SHA256SUMS.sigstore.json

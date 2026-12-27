@@ -1,0 +1,344 @@
+@import 'tailwindcss';
+@import './styles/tokens.css';
+
+@theme inline {
+  --color-canvas: var(--bg-canvas);
+  --color-surface: var(--bg-surface);
+  --color-elevated: var(--bg-elevated);
+  --color-subtle: var(--bg-subtle);
+  --color-hover: var(--bg-hover);
+  --color-code: var(--bg-code);
+  --color-line: var(--border-subtle);
+  --color-line-strong: var(--border-strong);
+  --color-control: var(--border-control);
+  --color-ink: var(--text-primary);
+  --color-ink-2: var(--text-secondary);
+  --color-ink-3: var(--text-muted);
+  --color-accent: var(--accent-primary);
+  --color-accent-text: var(--accent-text);
+  --color-accent-soft: var(--accent-soft);
+  --color-cyber: var(--accent-cyber);
+  --color-cyber-text: var(--cyber-text);
+  --color-cyber-soft: var(--cyber-soft);
+  --color-danger: var(--status-danger);
+  --color-danger-text: var(--danger-text);
+  --color-danger-soft: var(--danger-soft);
+  --color-warn: var(--status-warning);
+  --color-warn-text: var(--warning-text);
+  --color-warn-soft: var(--warning-soft);
+  --color-maint: var(--status-maintenance);
+  --color-maint-text: var(--maintenance-text);
+  --color-maint-soft: var(--maintenance-soft);
+  --font-sans: var(--font-sans);
+  --font-mono: var(--font-mono);
+  --radius-card: var(--radius-card);
+  --radius-control: var(--radius-control);
+  --shadow-pop: var(--shadow-pop);
+  --animate-pulse-dot: pulse-dot 2s ease-in-out infinite;
+  --animate-flash: row-flash 1.8s ease-out;
+  --animate-reveal: reveal 420ms ease-out;
+}
+
+@layer base {
+  html {
+    background: var(--bg-canvas);
+    color: var(--text-primary);
+    font-family: var(--font-sans);
+    font-size: 16px;
+    -webkit-font-smoothing: antialiased;
+    scrollbar-color: var(--border-strong) transparent;
+  }
+  body {
+    font-size: 14px;
+    line-height: 1.6;
+    min-height: 100dvh;
+  }
+  button:not(:disabled),
+  summary,
+  select {
+    cursor: pointer;
+  }
+  :focus-visible {
+    outline: 2px solid var(--accent-solid);
+    outline-offset: 2px;
+  }
+  ::selection {
+    background: color-mix(in srgb, var(--accent-primary) 28%, transparent);
+  }
+  ::placeholder {
+    color: var(--text-muted);
+    opacity: 1;
+  }
+}
+
+@layer components {
+  .num {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    font-feature-settings: 'calt' 0;
+  }
+  .card {
+    background: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-card);
+    box-shadow: var(--card-shadow);
+  }
+  /* 图标底座：颜色由 --tone 指定，底色保持中性 */
+  .tile {
+    display: inline-flex;
+    flex-shrink: 0;
+    align-items: center;
+    justify-content: center;
+    width: 34px;
+    height: 34px;
+    color: var(--tone);
+    background: var(--bg-subtle);
+    border-radius: var(--radius-control);
+  }
+  /* 攻击类型徽章：颜色由 --tone 指定，文字向主文字色靠拢以保证对比度 */
+  .attack-tag {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 7px;
+    font-size: 11.5px;
+    font-weight: 500;
+    line-height: 16px;
+    white-space: nowrap;
+    border-radius: 6px;
+    color: color-mix(in srgb, var(--tone) 62%, var(--text-primary));
+    background: color-mix(in srgb, var(--tone) 12%, transparent);
+  }
+  .bar-glass {
+    background: var(--bg-bar);
+    backdrop-filter: blur(12px);
+  }
+  /* 状态点：颜色由 --tone 指定 */
+  .lamp {
+    display: inline-block;
+    flex-shrink: 0;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--tone);
+  }
+  .btn-primary {
+    color: var(--on-accent);
+    background: var(--accent-solid);
+  }
+  .btn-primary:hover:not(:disabled) {
+    background: var(--accent-solid-hover);
+  }
+  .input {
+    width: 100%;
+    min-height: 36px;
+    padding: 6px 10px;
+    font-size: 14px;
+    line-height: 1.5;
+    color: var(--text-primary);
+    background: var(--bg-input);
+    border: 1px solid var(--border-control);
+    border-radius: var(--radius-control);
+    transition:
+      border-color var(--motion),
+      box-shadow var(--motion);
+  }
+  .input:hover {
+    border-color: var(--text-muted);
+  }
+  .input:focus {
+    outline: 1px solid var(--accent-solid);
+    outline-offset: -1px;
+    border-color: var(--accent-solid);
+    box-shadow: 0 0 0 4px var(--accent-soft);
+  }
+  .input[aria-invalid='true'] {
+    border-color: var(--status-danger);
+  }
+  .input:disabled {
+    opacity: 0.55;
+  }
+  .tbl {
+    /* 让表内 sr-only 文字留在滚动容器中，不撑宽页面 */
+    position: relative;
+    width: 100%;
+    border-collapse: collapse;
+    text-align: left;
+    font-size: 13px;
+  }
+  .tbl th {
+    padding: 10px 12px;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--text-muted);
+    background: var(--bg-surface);
+    white-space: nowrap;
+  }
+  .tbl td {
+    padding: 12px;
+    border-top: 1px solid var(--border-subtle);
+    vertical-align: middle;
+  }
+  /* 首末列与面板标题对齐 */
+  .tbl :is(th, td):first-child {
+    padding-left: 20px;
+  }
+  .tbl :is(th, td):last-child {
+    padding-right: 20px;
+  }
+  .tbl tbody tr {
+    transition: background-color var(--motion);
+  }
+  .tbl tbody tr:hover {
+    background: var(--bg-row-hover);
+  }
+  /* 表格需横向滚动时，操作列固定在右侧 */
+  .tbl-pinned th:last-child,
+  .tbl-pinned td:last-child {
+    position: sticky;
+    right: 0;
+    z-index: 1;
+  }
+  .tbl-pinned td:last-child {
+    background: var(--bg-surface);
+  }
+  .tbl-pinned tbody tr:hover td:last-child {
+    background: var(--bg-row-hover);
+  }
+  /* 固定列有不透明底色，末行须跟随卡片圆角 */
+  .tbl-pinned tbody tr:last-child td:last-child {
+    border-bottom-right-radius: calc(var(--radius-card) - 1px);
+  }
+  @media (max-width: 1023px) {
+    .tbl-pinned th:last-child,
+    .tbl-pinned td:last-child {
+      box-shadow: inset 1px 0 0 var(--border-strong);
+    }
+  }
+  .skeleton {
+    background: var(--bg-subtle);
+    border-radius: var(--radius-control);
+    animation: skeleton 1.4s ease-in-out infinite;
+  }
+
+  /* 弹窗与抽屉：dialog 自身是全屏遮罩，位移动画只作用于内部面板 */
+  .overlay {
+    position: fixed;
+    inset: 0;
+    width: 100vw;
+    height: 100dvh;
+    max-width: none;
+    max-height: none;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    color: var(--text-primary);
+    background: var(--bg-scrim);
+    backdrop-filter: blur(3px);
+    overflow: hidden;
+    animation: fade-in var(--motion) ease-out;
+  }
+  .overlay::backdrop {
+    background: transparent;
+  }
+  .panel-right {
+    animation: slide-right 180ms cubic-bezier(0.2, 0.8, 0.3, 1);
+  }
+  .panel-left {
+    animation: slide-left 180ms cubic-bezier(0.2, 0.8, 0.3, 1);
+  }
+  .panel-center {
+    animation: rise var(--motion) ease-out;
+  }
+  .menu {
+    position: fixed;
+    inset: auto;
+    margin: 0;
+    padding: 4px;
+    color: var(--text-primary);
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-strong);
+    border-radius: 10px;
+    box-shadow: var(--shadow-pop);
+  }
+  .range {
+    width: 100%;
+    height: 24px;
+    accent-color: var(--accent-primary);
+  }
+}
+
+/* iOS 在小于 16px 的输入框聚焦时会放大页面 */
+@media (max-width: 767px) {
+  .input {
+    font-size: 16px;
+    min-height: 44px;
+  }
+}
+
+@keyframes pulse-dot {
+  50% {
+    opacity: 0.4;
+  }
+}
+@keyframes row-flash {
+  from {
+    background-color: var(--danger-soft);
+  }
+}
+/* 首次出现时从左侧展开 */
+.bar-grow {
+  display: block;
+  transform-origin: left;
+  animation: bar-grow 700ms cubic-bezier(0.2, 0.7, 0.2, 1);
+}
+@keyframes bar-grow {
+  from {
+    transform: scaleX(0);
+  }
+}
+@keyframes reveal {
+  from {
+    clip-path: inset(0 0 100% 0);
+  }
+  to {
+    clip-path: inset(0);
+  }
+}
+@keyframes skeleton {
+  50% {
+    opacity: 0.5;
+  }
+}
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes slide-right {
+  from {
+    transform: translateX(32px);
+    opacity: 0;
+  }
+}
+@keyframes slide-left {
+  from {
+    transform: translateX(-32px);
+    opacity: 0;
+  }
+}
+@keyframes rise {
+  from {
+    transform: translateY(8px);
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

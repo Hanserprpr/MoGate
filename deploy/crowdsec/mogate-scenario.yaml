@@ -1,0 +1,19 @@
+# /etc/crowdsec/scenarios/mogate-scenario.yaml
+# The fifth hit overflows the bucket. One hit drains every two minutes.
+type: leaky
+name: local/mogate-repeat
+description: Repeated high-severity MoGate hits from the same client
+filter: >-
+  evt.Meta.log_type == 'mogate_attack' &&
+  evt.Meta.mogate_severity == 'high' &&
+  evt.Meta.mogate_engine in ['coraza', 'cc', 'openappsec'] &&
+  evt.Meta.source_ip != '::1' &&
+  !(evt.Meta.source_ip startsWith '127.')
+groupby: evt.Meta.source_ip
+capacity: 4
+leakspeed: 2m
+blackhole: 2m
+labels:
+  service: http
+  type: exploit
+  remediation: true

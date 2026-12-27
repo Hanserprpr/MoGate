@@ -1,0 +1,33 @@
+# Binaries & build outputs
+bin/
+dist/
+deploy/bin/
+deploy/dist/
+mogate
+*.exe
+*.out
+
+# Data & runtime files
+data/
+*.db
+*.db-shm
+*.db-wal
+*.log
+*.jsonl
+
+# Frontend
+web/node_modules/
+web/dist/
+web/.vite/
+
+# Secrets & local overrides
+.env
+.env.local
+*.pem
+*.key
+open-appsec-advanced-model.tgz
+
+# OS & editor/agent scratch
+.DS_Store
+.claude/
+cmd/mogate/webui/

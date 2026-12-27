@@ -1,0 +1,57 @@
+# Local, detect-only initial policy. No cloud log delivery or request capture.
+# https://docs.openappsec.io/getting-started/start-with-linux/local-policy-file-v1beta2-beta
+apiVersion: v1beta2
+policies:
+  default:
+    mode: detect-learn
+    threatPreventionPractices: [mogate-web]
+    accessControlPractices: []
+    customResponse: mogate-block
+    triggers: [mogate-local]
+    sourceIdentifiers: ""
+    trustedSources: ""
+    exceptions: []
+  specificRules: []
+
+threatPreventionPractices:
+  - name: mogate-web
+    practiceMode: inherited
+    webAttacks:
+      overrideMode: inherited
+      minimumConfidence: high
+    intrusionPrevention:
+      overrideMode: inactive
+    fileSecurity:
+      overrideMode: inactive
+    snortSignatures:
+      overrideMode: inactive
+
+logTriggers:
+  - name: mogate-local
+    accessControlLogging:
+      allowEvents: false
+      dropEvents: true
+    appsecLogging:
+      allWebRequests: false
+      detectEvents: true
+      preventEvents: true
+    extendedLogging:
+      urlPath: true
+      urlQuery: false
+      httpHeaders: false
+      requestBody: false
+    additionalSuspiciousEventsLogging:
+      enabled: true
+      minSeverity: high
+      responseBody: false
+      responseCode: true
+    logDestination:
+      cloud: false
+      logToAgent: true
+      stdout:
+        format: json
+
+customResponses:
+  - name: mogate-block
+    mode: response-code-only
+    httpResponseCode: 403

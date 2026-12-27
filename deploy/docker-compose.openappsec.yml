@@ -1,0 +1,72 @@
+# Optional Linux/amd64 sidecars for a host-based MoGate. Run from the repo root.
+# 1. Set the real origin in deploy/openappsec/nginx/default.conf (default :9000).
+# 2. Optionally set OPENAPPSEC_TOKEN in .env or the process environment to
+#    register with my.openappsec.io. Choose a declarative profile to keep
+#    the local policy. Omit it to run standalone. The agent reports the
+#    actual ML model via --status, independently of token configuration.
+#    docker compose -f deploy/docker-compose.openappsec.yml up -d
+# 3. Check with "docker compose -f deploy/docker-compose.openappsec.yml exec
+#    appsec-agent open-appsec-ctl --status" and verify the origin via :18081.
+# 4. Change only the protected site's upstream to http://127.0.0.1:18081.
+#    Keep MoGate at the public edge so IP rules and CC see the TCP peer.
+# 5. PUT /api/v1/engines/openappsec with an authenticated admin session:
+#    {"enabled":true,"mode":"detect","confidence_threshold":0.75,
+#     "log_ingest_path":"./data/openappsec/logs/cp-nano-http-transaction-handler.log*"}
+#    Give the MoGate user read/traverse access to this directory. For a
+#    different data directory set MOGATE_DATA to its absolute path and adjust
+#    log_ingest_path accordingly. The adapter tails NEW lines from each worker.
+#    Alternatively POST individual JSON events to /api/v1/engines/openappsec/ingest
+#    with Authorization: Bearer <admin JWT>. Use only one bridge per event.
+# 6. After tuning, change the local policy to prevent-learn AND switch MoGate
+#    reporting to prevent. Only the attachment enforces the open-appsec policy.
+#
+# The 2C4G profile omits optional learning sync, tuning UI and Postgres.
+# Official reference https://docs.openappsec.io/getting-started/start-with-docker/deploy-with-docker-compose
+name: mogate-openappsec
+services:
+  appsec-agent:
+    platform: linux/amd64
+    image: ghcr.io/openappsec/agent:${APPSEC_VERSION:-1.1.38}
+    restart: unless-stopped
+    ipc: host
+    # Compose expands the optional flag, then the quoted token or standalone
+    # fallback. The agent receives an argv directly, without a shell.
+    command: /cp-nano-agent ${OPENAPPSEC_TOKEN:+--token }"${OPENAPPSEC_TOKEN:---standalone}"
+    mem_limit: 768m
+    cpus: 1.0
+    environment:
+      registered_server: NGINX
+      autoPolicyLoad: "true"
+    volumes:
+      - agent-config:/etc/cp/conf
+      - agent-data:/etc/cp/data
+      - ${MOGATE_DATA:-../data}/openappsec/logs:/var/log/nano_agent
+      - ./openappsec/policy:/ext/appsec:ro
+      - attachment-ipc:/dev/shm/check-point
+    logging: &bounded
+      driver: local
+      options:
+        max-size: 10m
+        max-file: "2"
+
+  appsec-nginx:
+    platform: linux/amd64
+    image: ghcr.io/openappsec/nginx-attachment:${APPSEC_VERSION:-1.1.38}
+    restart: unless-stopped
+    depends_on: [appsec-agent]
+    ipc: host
+    network_mode: host
+    mem_limit: 128m
+    cpus: 0.5
+    volumes:
+      - ./openappsec/nginx:/etc/nginx/conf.d:ro
+      - attachment-ipc:/dev/shm/check-point
+    logging: *bounded
+
+volumes:
+  # Keep registered credentials out of subsequent standalone starts.
+  agent-config:
+    name: ${COMPOSE_PROJECT_NAME}_agent-config${OPENAPPSEC_TOKEN:+-managed}
+  agent-data:
+    name: ${COMPOSE_PROJECT_NAME}_agent-data${OPENAPPSEC_TOKEN:+-managed}
+  attachment-ipc:

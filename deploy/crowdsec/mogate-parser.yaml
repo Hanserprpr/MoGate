@@ -1,0 +1,24 @@
+# /etc/crowdsec/parsers/s01-parse/mogate-parser.yaml
+name: local/mogate
+description: Parse MoGate JSONL feedback from the non-syslog input
+filter: >-
+  evt.Parsed.program == 'mogate' &&
+  UnmarshalJSON(evt.Parsed.message, evt.Unmarshaled, 'waf') in ['', nil] &&
+  evt.Unmarshaled.waf.source == 'mogate' &&
+  evt.Unmarshaled.waf.client_ip != nil
+onsuccess: next_stage
+statics:
+  - meta: log_type
+    value: mogate_attack
+  - meta: service
+    value: http
+  - meta: source_ip
+    expression: evt.Unmarshaled.waf.client_ip
+  - meta: mogate_severity
+    expression: evt.Unmarshaled.waf.severity
+  - meta: mogate_engine
+    expression: evt.Unmarshaled.waf.engine
+  - meta: mogate_rule
+    expression: evt.Unmarshaled.waf.rule_id
+  - target: evt.StrTime
+    expression: evt.Unmarshaled.waf.timestamp

@@ -1,0 +1,99 @@
+import type { DynamicEncryptConfig, MaintenanceConfig, PageTheme, WaitingRoomConfig } from '../lib/types'
+import type { Errors } from '../lib/form'
+import { useDebounced } from '../lib/hooks'
+import { renderMaintenancePage } from '../lib/maintenancepage'
+import { DEFAULT_MAINTENANCE } from '../lib/site'
+import { Field, NumberInput, Switch } from './ui'
+
+/** 等候室参数，供站点抽屉与策略页共用；启用开关由调用方放置 */
+export function WaitingRoomFields({ value: w, onChange, errors }: { value: WaitingRoomConfig; onChange: (patch: Partial<WaitingRoomConfig>) => void; errors: Errors }) {
+  return (
+    <>
+      <div className="grid gap-4 sm:grid-cols-2">
+        <Field label="同时访问人数上限" required error={errors.max_concurrent} hint="达到上限后，新访客开始排队">
+          <NumberInput min={1} value={w.max_concurrent} onValue={(max_concurrent) => onChange({ max_concurrent })} />
+        </Field>
+        <Field label="通行有效期（秒）" required error={errors.session_ttl_sec} hint="超过这段时间没有访问，名额自动释放">
+          <NumberInput min={1} value={w.session_ttl_sec} onValue={(session_ttl_sec) => onChange({ session_ttl_sec })} />
+        </Field>
+        <Field label="排队超时（秒）" required error={errors.queue_timeout_sec} hint="排队页面关闭后，保留位置的时长">
+          <NumberInput min={1} value={w.queue_timeout_sec} onValue={(queue_timeout_sec) => onChange({ queue_timeout_sec })} />
+        </Field>
+        <Field label="生效路径" required error={errors.path_pattern} hint="填 / 对全站生效">
+          <input className="input num" spellCheck={false} value={w.path_pattern} onChange={(e) => onChange({ path_pattern: e.target.value })} />
+        </Field>
+      </div>
+      <Field label="排队页标题">
+        <input className="input" maxLength={120} value={w.custom_title} onChange={(e) => onChange({ custom_title: e.target.value })} />
+      </Field>
+      <Field label="排队页说明">
+        <input className="input" maxLength={300} value={w.custom_subtitle} onChange={(e) => onChange({ custom_subtitle: e.target.value })} />
+      </Field>
+    </>
+  )
+}
+
+interface MaintenanceFieldsProps {
+  pageTheme?: PageTheme
+  siteName: string
+  value: MaintenanceConfig
+  /** 白名单的原始文本，提交时再拆分 */
+  allowIps: string
+  onChange: (patch: Partial<MaintenanceConfig>) => void
+  onAllowIps: (text: string) => void
+  errors: Errors
+}
+
+/** 维护页内容与放行名单，附实时预览 */
+export function MaintenanceFields({ pageTheme, siteName, value: m, allowIps, onChange, onAllowIps, errors }: MaintenanceFieldsProps) {
+  const html = renderMaintenancePage(useDebounced(m, 250), siteName, pageTheme)
+  return (
+    <>
+      <div className="grid gap-4 sm:grid-cols-2">
+        <Field label="维护标题" hint="留空时使用默认标题">
+          <input className="input" maxLength={120} placeholder={DEFAULT_MAINTENANCE.title} value={m.title} onChange={(e) => onChange({ title: e.target.value })} />
+        </Field>
+        <Field label="预计恢复时间" hint="留空时使用默认文字">
+          <input className="input" maxLength={120} placeholder={DEFAULT_MAINTENANCE.estimated_time} value={m.estimated_time} onChange={(e) => onChange({ estimated_time: e.target.value })} />
+        </Field>
+      </div>
+      <Field label="维护说明" hint="留空时使用默认说明">
+        <textarea className="input" rows={2} maxLength={500} placeholder={DEFAULT_MAINTENANCE.subtitle} value={m.subtitle} onChange={(e) => onChange({ subtitle: e.target.value })} />
+      </Field>
+      <Field label="维护期放行白名单" error={errors.allow_ips} hint="每行一个 IP 或 CIDR，也可用逗号分隔。白名单内的管理员 IP 可绕过维护页提前验证业务。">
+        <textarea className="input num" rows={3} spellCheck={false} placeholder={'203.0.113.7\n10.0.0.0/8'} value={allowIps} onChange={(e) => onAllowIps(e.target.value)} />
+      </Field>
+      <div>
+        <p className="mb-1 text-[13px] font-medium text-ink-2">503 维护页预览</p>
+        <div className="overflow-hidden rounded-control border border-line-strong">
+          <iframe title="503 维护页预览" sandbox="" srcDoc={html} className="block h-[30rem] w-full" />
+        </div>
+      </div>
+    </>
+  )
+}
+
+type EncryptFlag = 'encrypt_html' | 'encrypt_js' | 'anti_debug'
+
+export const ENCRYPT_FLAGS: { key: EncryptFlag; label: string; hint: string }[] = [
+  { key: 'encrypt_html', label: 'HTML 动态加密', hint: '每次响应使用新密钥，爬虫和扫描器看不到明文结构' },
+  { key: 'encrypt_js', label: 'JS 混淆加密', hint: '对站点返回的脚本文件做同样处理' },
+  { key: 'anti_debug', label: '反调试保护', hint: '检测到开发者工具打开时，在控制台输出警告' },
+]
+
+export function EncryptFlags({ value, onChange, disabled }: { value: Pick<DynamicEncryptConfig, EncryptFlag>; onChange: (key: EncryptFlag, on: boolean) => void; disabled?: boolean }) {
+  return (
+    <ul className="divide-y divide-line">
+      {ENCRYPT_FLAGS.map((o) => (
+        <li key={o.key} className="flex items-center justify-between gap-4 py-2.5">
+          <span>
+            <span className="block text-sm">{o.label}</span>
+            <span className="block text-xs text-ink-2">{o.hint}</span>
+          </span>
+          <Switch label={o.label} checked={value[o.key]} disabled={disabled} onChange={(on) => onChange(o.key, on)} />
+        </li>
+      ))}
+    </ul>
+  )
+}
+

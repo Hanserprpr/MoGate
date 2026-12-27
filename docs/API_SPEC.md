@@ -1,0 +1,646 @@
+# 墨关 MoGate 前后端接口契约 (API_SPEC)
+
+所有接口均以 `/api/v1` 为前缀，返回统一的 JSON 包装格式：
+
+```json
+{
+  "code": 0,
+  "message": "ok",
+  "data": {}
+}
+```
+非 0 表示错误（HTTP 状态码同步反映 400/401/403/404/500），错误信息置于 `message`。
+
+## 1. 认证 (`/api/v1/auth`)
+- `POST /api/v1/auth/login`
+  - Req: `{ "username": "admin", "password": "..." }`
+  - Res `data`: `{ "token": "<jwt>", "expires_at": "2026-...", "user": { "username": "admin", "role": "admin", "must_change_password": true } }`
+- `GET /api/v1/auth/me` (Header: `Authorization: Bearer <token>`)
+  - Res `data`: `{ "username": "admin", "role": "admin", "must_change_password": true }`
+- `PUT /api/v1/auth/password`
+  - Req: `{ "old_password": "...", "new_password": "..." }`
+  - 新密码至少 8 个字符、最多 72 字节，且不能与当前密码相同。成功后 `data` 返回新的 `{token, expires_at, user}`，客户端应立即替换旧令牌。
+
+登录和查询当前用户时，`must_change_password` 为可选字段，省略表示无需改密。为 `true` 时，受保护接口仅允许 `GET /auth/me` 与 `PUT /auth/password`，其余请求返回 HTTP 403 和“首次登录必须先修改初始密码”。
+
+> 注：除 `/api/v1/auth/login`、`/api/v1/health`、`/internal/echo` 外，其余 `/api/v1/*` 均校验 Bearer Token（SSE `/api/v1/events/stream` 支持 query `?token=<jwt>` 鉴权）。
+
+## 2. 实时态势大盘 (`/api/v1/dashboard` & SSE)
+- `GET /api/v1/dashboard/overview?range=24h` (`range`: `1h` | `6h` | `24h` | `7d`)
+  - Res `data`:
+    ```json
+    {
+      "kpi": {
+        "total_requests": 128450,
+        "blocked_requests": 3412,
+        "unique_attack_ips": 186,
+        "active_bans": 42,
+        "qps": 34.5,
+        "block_rate": 2.66,
+        "avg_latency_ms": 2.4
+      },
+      "timeline": [
+        { "timestamp": "2026-12-26T16:00:00Z", "requests": 4200, "blocked": 112 }
+      ],
+      "attack_types": [
+        { "type": "SQLi", "count": 1240 },
+        { "type": "XSS", "count": 830 },
+        { "type": "RCE", "count": 210 },
+        { "type": "LFI", "count": 320 },
+        { "type": "CC", "count": 512 },
+        { "type": "Scanner", "count": 300 }
+      ],
+      "engine_breakdown": [
+        { "engine": "coraza", "label": "Coraza WAF", "count": 2150 },
+        { "engine": "crowdsec", "label": "CrowdSec", "count": 640 },
+        { "engine": "cc", "label": "CC 防护", "count": 480 },
+        { "engine": "openappsec", "label": "open-appsec ML", "count": 112 },
+        { "engine": "ipfilter", "label": "IP 黑名单", "count": 30 }
+      ],
+      "top_ips": [
+        { "ip": "203.0.113.45", "country": "CN", "city": "Shanghai", "count": 245, "last_seen": "2026-12-26T17:10:00Z", "banned": true }
+      ],
+      "top_paths": [
+        { "site_name": "默认演示站点", "path": "/api/login", "count": 412 }
+      ],
+      "geo_distribution": [
+        { "code": "CN", "name": "中国", "count": 1520 },
+        { "code": "US", "name": "美国", "count": 680 }
+      ]
+    }
+    ```
+- `GET /api/v1/events/stream?token=<jwt>` (`Content-Type: text/event-stream`)
+  - Event `metrics_tick` (每 2s):
+    ```json
+    { "qps": 18.5, "blocked_ps": 1.2, "cpu_percent": 6.4, "memory_rss_mb": 142.8, "timestamp": "..." }
+    ```
+  - Event `attack_event` (实时拦截触发): 返回与攻击列表单条结构一致的 `AttackEvent` JSON。
+
+## 3. 防护站点管理 (`/api/v1/sites`)
+Site 对象：
+```json
+{
+  "id": "site-1",
+  "name": "主站业务",
+  "domains": ["demo.local", "localhost"],
+  "listen_port": 8080,
+  "upstream": "http://127.0.0.1:9443/internal/echo",
+  "tls_enabled": false,
+  "cert_pem": "",
+  "key_pem": "",
+  "mode": "protect",
+  "engines": {
+    "coraza": true,
+    "crowdsec": true,
+    "openappsec": false,
+    "cc": true
+  },
+  "enabled": true,
+  "requests_24h": 1230,
+  "blocked_24h": 45,
+  "created_at": "...",
+  "updated_at": "..."
+}
+```
+- `GET /api/v1/sites` -> `data: { "items": Site[] }`
+- `POST /api/v1/sites` -> 创建站点，返回 `Site`
+- `PUT /api/v1/sites/:id` -> 更新站点，返回 `Site`
+- `PATCH /api/v1/sites/:id/mode` -> Req: `{ "mode": "protect"|"observe"|"bypass", "engines"?: {...} }`
+- `DELETE /api/v1/sites/:id` -> 删除站点
+
+## 4. 攻击日志与溯源 (`/api/v1/events`)
+AttackEvent 列表项：
+```json
+{
+  "id": "evt-xxx",
+  "timestamp": "2026-12-26T17:15:22Z",
+  "site_id": "site-1",
+  "site_name": "主站业务",
+  "client_ip": "198.51.100.24",
+  "country": "US",
+  "method": "GET",
+  "host": "demo.local:8080",
+  "uri": "/search?q=1' OR '1'='1",
+  "engine": "coraza",
+  "attack_type": "SQLi",
+  "rule_id": "942100",
+  "rule_msg": "SQL Injection Attack Detected via libinjection",
+  "ml_score": 0,
+  "action": "blocked",
+  "status_code": 403,
+  "latency_ms": 1.8
+}
+```
+AttackEvent 详情（额外字段）：
+```json
+{
+  "user_agent": "sqlmap/1.8",
+  "matched_payload": "1' OR '1'='1",
+  "headers": { "Host": "demo.local:8080", "User-Agent": "sqlmap/1.8" },
+  "request_body": "",
+  "raw_request": "GET /search?q=1'%20OR%20'1'='1 HTTP/1.1\r\nHost: demo.local:8080\r\n..."
+}
+```
+- `GET /api/v1/events?page=1&page_size=20&engine=&attack_type=&action=&ip=&site_id=&q=&start=&end=`
+  - Res `data`: `{ "items": AttackEvent[], "total": 3412, "page": 1, "page_size": 20 }`
+- `GET /api/v1/events/:id` -> `AttackEventDetail`
+- `POST /api/v1/events/:id/whitelist`
+  - Req: `{ "scope": "rule_path"|"ip"|"path", "note": "误报加白" }`
+  - Res `data`: `{ "rule_id": "...", "message": "已加白并热重载生效" }`
+- `POST /api/v1/events/:id/ban-ip`
+  - Req: `{ "duration_seconds": 3600, "reason": "恶意SQL注入扫描" }` (`0` 表示永久)
+
+## 5. 策略与规则 (`/api/v1/rules`)
+- **IP 黑白名单**：
+  - `GET /api/v1/rules/ip?list_type=` -> `{ "items": IPRule[] }`
+  - `POST /api/v1/rules/ip` -> Req: `{ "ip_cidr": "1.2.3.4/32", "list_type": "blacklist"|"whitelist", "duration_seconds": 0, "reason": "..." }`
+  - `DELETE /api/v1/rules/ip/:id`
+- **Coraza / OWASP CRS 规则分类**：
+  - `GET /api/v1/rules/coraza/groups` -> `{ "paranoia_level": 1, "anomaly_threshold": 5, "groups": [{ "id": "sqli", "name": "SQL 注入防护", "crs_file": "REQUEST-942", "enabled": true, "rule_count": 56, "hits_24h": 124 }] }`
+  - `PUT /api/v1/rules/coraza/groups/:id` -> Req: `{ "enabled": true }`
+  - `PUT /api/v1/rules/coraza/settings` -> Req: `{ "paranoia_level": 2, "anomaly_threshold": 5 }`
+- **自定义可视化规则**：
+  - `GET /api/v1/rules/custom` -> `{ "items": CustomRule[] }`
+  - `POST /api/v1/rules/custom` / `PUT /api/v1/rules/custom/:id` / `DELETE /api/v1/rules/custom/:id`
+  - CustomRule: `{ "id", "name", "enabled", "priority", "site_id", "logic": "AND"|"OR", "conditions": [{ "field", "operator", "key", "value" }], "action": "block"|"allow"|"observe"|"challenge", "status_code": 403, "generated_seclang": "..." }`
+- **CC 限流策略**：
+  - `GET /api/v1/rules/cc` / `POST /api/v1/rules/cc` / `PUT /api/v1/rules/cc/:id` / `DELETE /api/v1/rules/cc/:id`
+  - CCRule: `{ "id", "name", "enabled", "site_id", "path_pattern", "window_seconds", "max_requests", "action": "block"|"challenge", "ban_seconds": 300 }`
+
+## 6. 引擎中心与安全自检 (`/api/v1/engines`)
+- `GET /api/v1/engines` -> 返回 `coraza`, `crowdsec`, `openappsec`, `cc` 四个引擎的健康状态、版本、内存估算、配置项与统计摘要。
+- `PUT /api/v1/engines/crowdsec` -> `{ "enabled": bool, "lapi_url": "http://127.0.0.1:8081", "api_key": "...", "poll_interval_sec": 10, "log_feedback_enabled": true, "log_file_path": "./data/crowdsec-mogate.jsonl" }`
+- `GET /api/v1/engines/crowdsec/decisions` -> `{ "items": [{ "id", "value", "type", "origin", "scenario", "duration", "created_at" }] }`
+- `DELETE /api/v1/engines/crowdsec/decisions/:id`
+- `PUT /api/v1/engines/openappsec` -> `{ "enabled": bool, "mode": "detect"|"prevent", "confidence_threshold": 0.75, "agent_url": "", "log_ingest_path": "" }`
+- `POST /api/v1/engines/openappsec/ingest` -> 接收外部 open-appsec 告警 JSON 并写入统一事件表与 SSE。
+- `POST /api/v1/engines/test` -> 内置安全自检演练！
+  - Req: `{ "site_id": "site-1", "vectors": ["sqli", "xss", "lfi", "rce", "scanner"] }`
+  - Res `data`: `{ "results": [{ "vector": "sqli", "payload": "...", "status_code": 403, "blocked": true, "engine": "coraza", "rule_id": "942100", "latency_ms": 2.1 }] }`
+
+## 7. 系统健康与全局设置 (`/api/v1/system`)
+- `GET /api/v1/system/health` -> `{ "cpu_percent", "mem_total_mb", "mem_used_mb", "process_rss_mb", "goroutines", "uptime_seconds", "sqlite_size_mb", "version": "1.0.0" }`
+- `GET /api/v1/system/settings` / `PUT /api/v1/system/settings`
+  - `page_theme` 可选 `safeline`（默认，跟随系统深浅色）或 `linear`（固定暗色），用于内置拦截页、维护页、等候室和人机验证页。自定义拦截 HTML 优先。备份保留此设置，旧配置缺失或为空时使用默认值。
+  - `{ "page_theme": "safeline", "block_page_title": "访问已被 墨关 MoGate 拦截", "block_page_subtitle": "...", "block_page_html": "", "log_retention_days": 30, "alert_webhook_url": "", "alert_webhook_type": "feishu"|"dingtalk"|"telegram"|"generic", "alert_enabled": false }`
+- `POST /api/v1/system/settings/test-alert` -> 发送测试告警通知。
+
+
+---
+
+## 8. Sprint 4 新增契约：自动证书、等候室限流、页面动态加密
+
+### 8.1 站点模型扩展 (`Site` 新增字段)
+`Site` 对象在保留原有字段基础上，新增以下字段（均带默认值，向后兼容）：
+```json
+{
+  "auto_tls": false,
+  "cert_status": "none",
+  "cert_issuer": "",
+  "cert_expires_at": "",
+  "waiting_room": {
+    "enabled": false,
+    "max_concurrent": 100,
+    "session_ttl_sec": 300,
+    "queue_timeout_sec": 120,
+    "path_pattern": "/",
+    "custom_title": "当前访问人数较多，正在为您排队",
+    "custom_subtitle": "墨关 MoGate 智能等候室保护中，请勿关闭页面"
+  },
+  "dynamic_encrypt": {
+    "enabled": false,
+    "encrypt_html": true,
+    "encrypt_js": false,
+    "anti_debug": false,
+    "exclude_paths": ["/api/", "/static/"]
+  },
+  "waiting_room_stats": {
+    "active_users": 0,
+    "queued_users": 0
+  }
+}
+```
+- `cert_status`: `"none"` | `"manual"` | `"issuing"` | `"active"` | `"error"`
+
+### 8.2 全局设置扩展 (`GET/PUT /api/v1/system/settings` 新增字段)
+```json
+{
+  "auto_tls_open": false,
+  "acme_email": "",
+  "acme_staging": true,
+  "acme_http_port": 80,
+  "alert_on_attack": true,
+  "alert_min_interval_sec": 60
+}
+```
+- `auto_tls_open`: **全局总开关，控制是否开放自动申请证书功能**。为 `false` 时：
+  - 前端站点弹窗中「自动申请证书」开关置灰并提示「管理员尚未开放自动证书申请，请前往系统设置开启」；
+  - 后端若收到 `auto_tls: true` 的新建/修改请求且 `auto_tls_open == false`，返回 HTTP 400 错误。
+
+### 8.3 新增与扩展接口
+- `GET /api/v1/sites/:id/waiting-room/stats`
+  - Res `data`: `{ "site_id": "...", "enabled": true, "max_concurrent": 100, "active_users": 12, "queued_users": 5, "avg_wait_sec": 8 }`
+- `POST /api/v1/sites/:id/waiting-room/clear`
+  - 清空当前站点等候室排队队列与活跃通行槽位。
+- `POST /api/v1/sites/:id/encrypt-preview`
+  - Req: `{ "sample_html": "<!doctype html><html><body><h1>Hello</h1></body></html>", "encrypt_html": true, "anti_debug": false }`
+  - Res `data`: `{ "original_bytes": 58, "encrypted_bytes": 412, "key_fingerprint": "a9f3c1e2", "encrypted_html": "<!doctype html>..." }`
+- `GET /api/v1/sites/:id/cert/status`
+  - Res `data`: `{ "auto_tls": true, "cert_status": "active", "cert_issuer": "Let's Encrypt", "cert_expires_at": "2027-03-26T00:00:00Z", "last_error": "" }`
+- 数据面内部路由（无需登录）：
+  - `GET /__mogate_wr/status`：等候室排队页轮询接口，返回 `{ "admitted": bool, "position": int, "estimated_wait_sec": int, "active_users": int, "max_concurrent": int }`，获准放行时同时写入签名 Cookie `__mogate_wr_pass`。
+
+
+---
+
+## 9. Sprint 5 新增契约：完全体 P0 + P1 能力扩展
+
+所有新增字段均带安全默认值，兼容既有 SQLite 数据（SQLite 自动迁移至 v3）。
+
+### 9.1 真实客户端 IP 与可信代理配置（扩展 `SystemSettings`）
+`GET/PUT /api/v1/system/settings` 新增字段：
+```json
+{
+  "real_ip_mode": "direct",
+  "real_ip_header": "X-Forwarded-For",
+  "trusted_proxies": ["127.0.0.1/32", "::1/128"]
+}
+```
+- `real_ip_mode`: `"direct"`（直连 `RemoteAddr`）| `"xff"`（从右向左跳过可信代理取首个非可信 IP）| `"header"`（仅当 `RemoteAddr` 属于 `trusted_proxies` 时读取 `real_ip_header`，如 `CF-Connecting-IP` / `X-Real-IP`）。
+
+### 9.2 离线 GeoIP 归属地与国家/地区访问控制
+- 所有攻击事件自动通过内嵌离线 GeoIP 库填充 `country`（ISO 2 位代码如 `CN`, `US`, `JP`, `LOCAL`）及可选地区名。
+- 全局与站点级 GeoIP 规则模型 `GeoRuleConfig`：
+  ```json
+  {
+    "enabled": false,
+    "mode": "blacklist",
+    "countries": ["US", "RU"],
+    "action": "block"
+  }
+  ```
+  - `mode`: `"blacklist"`（拦截列表中的国家）| `"whitelist"`（仅放行列表中的国家，例如 `["CN"]` 即一键屏蔽海外流量）
+  - `action`: `"block"` | `"challenge"` | `"observe"`
+- 接口：
+  - `GET /api/v1/rules/geo` / `PUT /api/v1/rules/geo`（全局默认 GeoIP 策略）
+  - `GET /api/v1/geo/lookup?ip=1.1.1.1` -> `{ "ip": "1.1.1.1", "country": "AU", "country_name": "澳大利亚" }`
+
+### 9.3 PoW 浏览器无感算力人机验证（升级 `challenge`）
+- 站点新增 `bot_challenge` 配置：
+  ```json
+  {
+    "enabled": false,
+    "mode": "pow",
+    "difficulty": 16,
+    "ttl_sec": 1800,
+    "always_on": false
+  }
+  ```
+  - `difficulty`: SHA-256 前导零位数（12 ~ 22，默认 16，现代浏览器约 0.3~1.5 秒无感解完）。
+  - `always_on`: `true` 时类似 Cloudflare Under Attack Mode，所有未持通行 Cookie 的访客先完成 PoW 算力验证；`false` 时仅在 CC/自定义规则/GeoIP 动作为 `challenge` 时触发。
+  - 数据面验证端点 `POST /__mogate_pow/verify`：接收 `{ "token", "nonce" }`，校验 SHA-256 前导零后下发 HMAC 通行 Cookie `__mogate_pow_pass`。
+
+### 9.4 响应敏感信息防泄漏（DLP / Response Shield）
+- 站点新增 `dlp` 配置：
+  ```json
+  {
+    "enabled": false,
+    "action": "mask",
+    "detect_phone": true,
+    "detect_id_card": true,
+    "detect_bank_card": true,
+    "detect_email": false,
+    "detect_secrets": true,
+    "detect_stack_trace": true
+  }
+  ```
+  - `action`: `"mask"`（响应体自动星号脱敏并打标 `X-MoGate-DLP: masked`）| `"block"`（直接阻断响应返回 403 并记入攻击/泄漏事件）
+  - `POST /api/v1/sites/:id/dlp-preview`：Req `{ "sample_text": "...", "dlp": DLPConfig }` -> Res `{ "matched_types": ["phone", "secret"], "masked_text": "...", "hit_count": 2 }`
+
+### 9.5 站点级独立覆写（CRS 覆写 + 站点级 IP 名单 + 多上游负载均衡与健康检查）
+- `Site` 对象新增字段：
+  ```json
+  {
+    "upstreams": [
+      { "url": "http://127.0.0.1:9443/internal/echo", "weight": 1, "healthy": true, "latency_ms": 1.2, "last_error": "" }
+    ],
+    "lb_strategy": "round_robin",
+    "health_check": {
+      "enabled": false,
+      "path": "/",
+      "interval_sec": 15,
+      "timeout_sec": 3
+    },
+    "crs_override": {
+      "enabled": false,
+      "paranoia_level": 1,
+      "anomaly_threshold": 5,
+      "disabled_groups": []
+    },
+    "geo": { "enabled": false, "mode": "blacklist", "countries": [], "action": "block" },
+    "bot_challenge": { "enabled": false, "mode": "pow", "difficulty": 16, "ttl_sec": 1800, "always_on": false },
+    "dlp": { "enabled": false, "action": "mask", "detect_phone": true, "detect_id_card": true, "detect_bank_card": true, "detect_email": false, "detect_secrets": true, "detect_stack_trace": true }
+  }
+  ```
+  - 向后兼容：若 `upstreams` 为空则自动使用 `upstream` 单节点；更新 `upstreams` 时同步第一节点到 `upstream`。
+- `IPRule` 新增可选 `site_id` 字段（`""` 表示全局生效，指定站点 ID 表示仅该站点生效，适合站点级独立白名单/黑名单）。
+
+### 9.6 配置一键导出 / 导入备份 (`/api/v1/system/backup`)
+- `GET /api/v1/system/backup/export` -> 返回完整 JSON 快照（包含 `version`, `exported_at`, `sites`, `ip_rules`, `coraza_groups`, `custom_rules`, `cc_rules`, `geo_rule`, `engines`, `settings`；自动脱敏私钥/APIKey 或标明 `redacted` 选项）。
+- `POST /api/v1/system/backup/import` -> Req `{ "backup": <BackupBundle>, "mode": "replace"|"merge" }` -> 校验后原子导入并触发全引擎与代理热重载，返回 `{ "imported_sites", "imported_rules", "message" }`。
+
+### 9.7 管理员操作审计日志 (`/api/v1/system/audit`)
+- 自动记录所有写操作与登录事件（登录、改密、站点增删改/切模式、规则变更、一键加白/拉黑、引擎配置、系统设置、备份导入）。
+- `GET /api/v1/system/audit?page=1&page_size=20&action=&q=`
+  - Res `data`:
+    ```json
+    {
+      "items": [
+        {
+          "id": "aud-xxx",
+          "timestamp": "2026-12-26T18:40:00Z",
+          "username": "admin",
+          "client_ip": "127.0.0.1",
+          "action": "site.update",
+          "target": "默认演示站点",
+          "detail": "切换模式为 protect",
+          "status": "success"
+        }
+      ],
+      "total": 12,
+      "page": 1,
+      "page_size": 20
+    }
+    ```
+
+
+---
+
+## 10. Sprint 6 新增契约：站点维护模式 + open-appsec Token 傻瓜接入 + 一键安装工具
+
+### 10.1 站点模式扩展 (`Site.mode` 与 `Site.maintenance`)
+- `Site.mode` 支持 4 种模式：
+  - `"protect"`（拦截模式）
+  - `"observe"`（观察模式）
+  - `"maintenance"`（维护模式 — 返回优雅 503 维护中页面，支持放行管理员白名单 IP 验证）
+  - `"bypass"`（直通模式）
+- `Site` 新增 `maintenance` 配置字段（带默认值，向后兼容）：
+  ```json
+  {
+    "maintenance": {
+      "title": "站点正在升级维护中",
+      "subtitle": "我们正在进行例行系统维护与安全升级，请稍后再试。",
+      "estimated_time": "预计 30 分钟内恢复",
+      "allow_ips": ["127.0.0.1"]
+    }
+  }
+  ```
+- 当 `site.mode == "maintenance"` 时：
+  - 若客户端真实 IP 命中 `maintenance.allow_ips`（支持单个 IP 或 CIDR），则正常按防护规则转发至上游（方便管理员提前验证）。
+  - 否则立即返回 HTTP `503 Service Unavailable`（带 `Retry-After: 300`、`Cache-Control: no-store`）与内置精美的暗黑护盾风格维护中 HTML 页面。
+
+### 10.2 open-appsec 官方 Token 傻瓜模式（扩展 `OpenAppSecConfig`）
+- `GET /api/v1/engines` 中 `openappsec.config` 新增只读状态字段：
+  ```json
+  {
+    "enabled": false,
+    "mode": "detect",
+    "confidence_threshold": 0.75,
+    "agent_url": "",
+    "log_ingest_path": "",
+    "token_configured": false,
+    "model_tier": "basic"
+  }
+  ```
+  - `model_tier`: `"advanced"`（已配置官方 Token）| `"basic"`（未配置 Token，使用开源基础模型）。
+- `PUT /api/v1/engines/openappsec` 支持可选传入 `"agent_token": "<token>"`（保存后加密/存储于数据库，GET 时绝不回显明文；传入 `"clear_token": true` 可清空 Token 切回基础模型）。
+
+
+---
+
+## 11. Sprint 7 新增契约：成熟生产级加固 + 纵深安全 + API 防护 + 基准体检
+
+所有新增字段带安全默认值，兼容既有 SQLite 数据（SQLite 自动迁移至 v5）。
+
+### 11.1 控制台安全加固（TOTP 2FA、登录防爆破、后台 IP 白名单、连接限制、证书临期告警）
+- `POST /api/v1/auth/login`：
+  - Req 新增可选字段 `"totp_code": "123456"`。
+  - 若账号已启用 2FA 且未传 `totp_code`，返回 HTTP 200（`code: 0`）且 `data: { "requires_2fa": true }`（前端平滑切出 6 位验证码输入框，不泄露 JWT）。
+  - 连续失败 5 次（5 分钟窗口）自动锁定 15 分钟，返回 HTTP 429 并告知剩余秒数。
+- 2FA 管理接口（需登录）：
+  - `GET /api/v1/auth/2fa/status` -> `{ "enabled": bool }`
+  - `POST /api/v1/auth/2fa/setup` -> `{ "secret": "BASE32...", "otpauth_url": "otpauth://...", "qr_svg": "<svg>...</svg>" }`
+  - `POST /api/v1/auth/2fa/enable` -> Req `{ "secret": "...", "code": "123456" }`
+  - `POST /api/v1/auth/2fa/disable` -> Req `{ "password": "...", "code": "123456" }`
+- `SystemSettings` 新增字段：
+  ```json
+  {
+    "admin_allow_ips": [],
+    "max_conns_per_ip": 128,
+    "slow_header_timeout_sec": 10,
+    "cert_expiry_alert_days": 14,
+    "event_aggregate_window_sec": 10
+  }
+  ```
+- `Site` 新增计算字段：`"cert_expiring_soon": false`（当证书剩余 ≤ `cert_expiry_alert_days` 天时为 `true`）。
+
+### 11.2 泛洪攻击日志聚合与 TLS 指纹（JA3 / JA4）
+- `AttackSummary` / `AttackEvent` 新增字段：
+  - `repeat_count`: `int`（聚合命中次数，默认 1；10 秒内同站点同 IP 同引擎同规则同动作自动折叠递增）
+  - `ja3_hash`: `string`（HTTPS 请求提取的标准 JA3 MD5 指纹）
+  - `ja4`: `string`（HTTPS 请求提取的 JA4 简明指纹）
+  - `bot_fingerprint`: `string`（命中的已知自动化客户端特征名，如 `"python-requests"` / `"go-http-client"` / `"curl"`）
+- 自定义规则条件 `field` 新增支持 `"ja3"` 与 `"ja4"`。
+
+### 11.3 业务维度限流 + 纯 HTTP 图形验证码（SVG Captcha）
+- `CCRule` 新增字段：
+  - `key_type`: `"ip"`（默认）| `"header"` | `"cookie"` | `"query"`
+  - `key_name`: `string`（当 `key_type != "ip"` 时指定 Header/Cookie/Query 名，如 `"Authorization"` / `"session_id"` / `"user_id"`）
+- `BotChallengeConfig.mode` 扩展支持：
+  - `"pow"`（SHA-256 浏览器无感算力，HTTPS / localhost 推荐）
+  - `"captcha"`（内置纯 Go SVG 算术/字符图形验证码，**纯 HTTP 站点同样完美可用**！）
+  - 数据面验证端点 `POST /__mogate_captcha/verify`（校验签名 token + 答案后下发通行 Cookie `__mogate_pow_pass`）。
+
+### 11.4 防误报预设包 + CVE 虚拟补丁热订阅 (`/api/v1/rules/presets` & `/api/v1/rules/patches`)
+- **防误报预设包**：
+  - `GET /api/v1/rules/presets` -> `{ "items": [{ "id": "wordpress", "name": "WordPress 站点", "description": "...", "enabled": false, "site_id": "", "excluded_rules": ["941100", "942100"], "paths": ["/wp-admin/", "/wp-json/"] }] }`
+  - `PUT /api/v1/rules/presets/:id` -> Req `{ "enabled": bool, "site_id": "" }`（热生效！）
+- **CVE 虚拟补丁 & 规则热订阅**：
+  - `GET /api/v1/rules/patches` -> `{ "items": [{ "id": "cve-2021-44228", "cve": "CVE-2021-44228", "name": "Log4Shell JNDI 注入", "severity": "critical", "enabled": true, "builtin": true, "source_url": "", "seclang": "...", "hits_24h": 0, "updated_at": "..." }] }`
+  - `POST /api/v1/rules/patches` -> 创建自定义虚拟补丁或从 URL 订阅拉取规则（`{ "name", "cve", "severity", "seclang"?, "source_url"? }`）
+  - `PUT /api/v1/rules/patches/:id` -> 启停或更新虚拟补丁（立即热重载 Coraza！）
+  - `POST /api/v1/rules/patches/:id/sync` -> 针对 `source_url` 在线重新拉取热更新规则
+  - `DELETE /api/v1/rules/patches/:id` -> 删除非内置虚拟补丁
+
+### 11.5 API 资产自动发现与 OpenAPI Schema 防护 (`/api/v1/api-shield`)
+- `GET /api/v1/api-shield/endpoints?site_id=&q=&shadow_only=false`
+  - Res `data`:
+    ```json
+    {
+      "items": [
+        {
+          "site_id": "site-1",
+          "site_name": "默认演示站点",
+          "method": "GET",
+          "path_template": "/api/users/:id",
+          "requests": 142,
+          "blocked": 3,
+          "last_status": 200,
+          "in_schema": true,
+          "shadow": false,
+          "last_seen": "2026-12-26T21:55:00Z"
+        }
+      ],
+      "total": 12,
+      "shadow_count": 2
+    }
+    ```
+- `GET /api/v1/api-shield/schemas/:site_id` / `PUT /api/v1/api-shield/schemas/:site_id`
+  - 配置站点级 API Schema 校验：`{ "enabled": bool, "strict_mode": bool, "action": "block"|"observe", "raw_spec": "<OpenAPI 3.0 JSON/YAML>", "routes": [{ "method": "GET", "path": "/api/users/:id" }] }`
+  - 支持直接上传 OpenAPI 3.0 JSON（自动解析 `paths` 生成 `routes`）或手动添加允许路由；开启 `strict_mode` 后，未在 Schema 中声明的 API 路径/方法标记为影子 API 并按 `action` 拦截或记录！
+
+
+---
+
+## 12. Sprint 8 新增契约：建站全能网关 + 可选企业级扩展 + 检测精度优化
+
+所有重型企业扩展（HTTP/3、Redis 集群、多用户 RBAC、WS/gRPC 深度检测）均**默认关闭、零内存开销**，兼容既有 SQLite 数据（SQLite 自动迁移至 v6）。
+
+### 12.1 站点网关全能防护与可选协议扩展（扩展 `Site`）
+```json
+{
+  "force_https": false,
+  "https_port": 443,
+  "http3_enabled": false,
+  "ws_grpc_inspect": false,
+  "auth_gate": {
+    "enabled": false,
+    "username": "guest",
+    "password_set": false,
+    "ttl_sec": 86400,
+    "title": "受保护站点 · 请先验证身份",
+    "exclude_paths": ["/health"]
+  },
+  "hotlink": {
+    "enabled": false,
+    "allowed_domains": [],
+    "allow_empty_referer": true,
+    "extensions": [".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".mp4", ".pdf"]
+  },
+  "security_headers": {
+    "enabled": false,
+    "hsts": true,
+    "x_frame_options": "SAMEORIGIN",
+    "x_content_type_nosniff": true,
+    "referrer_policy": "strict-origin-when-cross-origin",
+    "csp": ""
+  },
+  "upload_guard": {
+    "enabled": false,
+    "max_body_mb": 10,
+    "blocked_extensions": [".php", ".phtml", ".jsp", ".asp", ".aspx", ".sh", ".exe", ".bat"],
+    "allowed_extensions": []
+  }
+}
+```
+- `auth_gate` 写请求接受明文 `"password"`（后端 bcrypt 哈希存储，GET 时不回显明文仅返回 `password_set: true`）。
+- 数据面内部路由：`POST /__mogate_auth/login`、`POST /__mogate_auth/logout`。
+
+### 12.2 外部 IP 黑名单 URL 订阅 (`/api/v1/rules/feeds`)
+- `GET /api/v1/rules/feeds` -> `{ "items": [{ "id", "name", "url", "enabled", "interval_hours", "entry_count", "last_sync", "last_error" }] }`
+- `POST /api/v1/rules/feeds` -> `{ "name", "url", "enabled", "interval_hours": 6 }`
+- `PUT /api/v1/rules/feeds/:id` / `DELETE /api/v1/rules/feeds/:id`
+- `POST /api/v1/rules/feeds/:id/sync` -> 立即拉取更新并返回 `{ "entry_count", "last_sync" }`
+
+### 12.3 Prometheus 监控、定时安全简报与可选 Redis 集群（扩展 `SystemSettings`）
+```json
+{
+  "prometheus_enabled": false,
+  "prometheus_token": "",
+  "prometheus_token_set": false,
+  "digest_enabled": false,
+  "digest_schedule": "daily",
+  "digest_hour": 9,
+  "cluster": {
+    "enabled": false,
+    "redis_addr": "127.0.0.1:6379",
+    "redis_password_set": false,
+    "redis_db": 0,
+    "node_id": "node-1",
+    "sync_interval_sec": 5
+  }
+}
+```
+- `GET /metrics`（位于管理端口 `:9443`，仅当 `prometheus_enabled == true` 开放；配置了 `prometheus_token` 时要求 `Authorization: Bearer <token>`）。
+- `POST /api/v1/system/settings/test-digest` -> 立即生成并推送一次安全态势简报到已配置的 Webhook。
+- `GET /api/v1/system/cluster/status` -> `{ "enabled": bool, "connected": bool, "node_id": "...", "active_nodes": 1, "last_error": "" }`
+
+### 12.4 可选多用户与 RBAC 权限管理 (`/api/v1/system/users`)
+- 角色枚举：`"admin"`（超级管理员，全权限）| `"operator"`（运维员：站点/规则/事件/演练读写，不可管理用户/系统设置/备份）| `"auditor"`（只读审计员，可查看常规面板与日志，无权访问用户管理和紧急防护接口）。
+- `GET /api/v1/system/users`（仅 `admin`）-> `{ "items": [{ "username", "role", "totp_enabled", "created_at" }] }`
+- `POST /api/v1/system/users`（仅 `admin`）-> `{ "username", "password", "role": "operator"|"auditor"|"admin" }`
+- `PUT /api/v1/system/users/:username`（仅 `admin`）-> 更新角色或重置密码（禁止降级/删除最后一个 `admin`！）
+- `DELETE /api/v1/system/users/:username`（仅 `admin`）
+
+## 13. 紧急防护模式
+
+三个接口均要求 Bearer Token。`admin` 和 `operator` 可以查询、开启和解除防护，`auditor` 访问任一接口均返回 HTTP 403。成功时统一返回 `{ "code": 0, "message": "ok", "data": ... }`，下文展示 `data` 的内容。
+
+### 13.1 查询状态
+
+`GET /api/v1/emergency/status` 返回当前状态。未开启时返回以下默认值。
+
+```json
+{
+  "active": false,
+  "activated_at": "",
+  "activated_by": "",
+  "site_ids": [],
+  "options": {
+    "enable_challenge": true,
+    "challenge_mode": "pow",
+    "tighten_cc": true,
+    "cc_max_requests": 20,
+    "cc_window_seconds": 10,
+    "cn_only": false,
+    "enable_waiting_room": false
+  }
+}
+```
+
+开启后，`active` 为 `true`，`activated_at` 为 UTC RFC 3339 时间，`activated_by` 为操作员用户名，`site_ids` 为实际选中的站点 ID。快照和临时规则 ID 仅保存在服务端。
+
+### 13.2 开启紧急防护
+
+`POST /api/v1/emergency/enable` 接受 JSON 对象。选项直接放在请求体顶层，省略的字段采用 13.1 中的默认值。
+
+```json
+{
+  "site_ids": ["site-1"],
+  "enable_challenge": true,
+  "challenge_mode": "pow",
+  "tighten_cc": true,
+  "cc_max_requests": 20,
+  "cc_window_seconds": 10,
+  "cn_only": false,
+  "enable_waiting_room": false
+}
+```
+
+传入 `{}` 或 `"site_ids": []` 选择开启时所有已启用站点。指定 ID 时仅修改所选站点，保留各站点的启停状态。未知字段、未知或重复 ID、没有可选站点、参数不合法均返回 HTTP 400，整批配置保持原样。已有紧急防护时重复开启返回 HTTP 400，`message` 为 `紧急防护已在运行中，请先恢复常态`。
+
+| 选项 | 开启后的行为 |
+| --- | --- |
+| 基础防护 | 站点切换到 `protect`，开启站点的 `coraza` 和 `cc` 开关。若全局引擎原本关闭，临时启用范围仅限所选站点，全局配置保持不变。 |
+| `enable_challenge` | 打开 `bot_challenge.enabled` 和 `always_on`，模式可选 `pow` 或 `captcha`，保留难度和通行时长。 |
+| `tighten_cc` | 每个站点增加一条匹配所有路径的临时 IP 限流规则。按站点、路径和 IP 分别计数。窗口为 1–315360000 秒，阈值为 1–65536 次，超过阈值直接拦截。 |
+| `cn_only` | 启用地区白名单并设置 `countries: ["CN"]` 和 `action: "block"`。沿用 GeoIP 对本地网络的豁免。 |
+| `enable_waiting_room` | 启用站点等候室，保留原并发上限、排队超时、路径和文案。 |
+
+可选开关为 `false` 时保留该项原有配置。开启成功后返回最新状态，写入 `emergency.enable` 审计记录。若已开启告警且配置了 Webhook，系统会异步通知操作员和站点数量。通知失败不会撤销防护。
+
+### 13.3 恢复常态
+
+`POST /api/v1/emergency/disable` 无需请求体。服务从 SQLite 的 `emergency_state` 逐站恢复 `mode`、`engines`、`bot_challenge`、`waiting_room` 和 `geo`，只按记录的 ID 删除临时 CC 规则，然后清空紧急状态。其他字段在防护期间的修改会保留。成功后写入 `emergency.disable` 审计记录，返回 13.1 的未开启状态。重复解除也返回未开启状态。
+
+每次切换都用一个 SQLite 事务处理站点、规则和快照。代理和检测管线准备成功后才提交并热加载。准备或写入失败时保留切换前的状态，重启后仍可恢复。紧急防护期间请先恢复常态再删除受保护站点或导入配置。

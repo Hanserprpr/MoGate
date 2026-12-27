@@ -1,0 +1,164 @@
+package model
+
+import "time"
+
+// FleetBan is a temporary deny rule. The hub attributes it to the reporting node.
+type FleetBan struct {
+	IPCIDR    string    `json:"ip_cidr"`
+	Reason    string    `json:"reason"`
+	Source    string    `json:"source"`
+	NodeID    string    `json:"node_id,omitempty"`
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
+// FleetNode combines registration details with the last reported heartbeat.
+type FleetNode struct {
+	ID              string     `json:"id"`
+	Name            string     `json:"name"`
+	Group           string     `json:"group"`
+	Status          string     `json:"status"` // online, offline, or error
+	Version         string     `json:"version"`
+	EngineVersion   string     `json:"engine_version"`
+	IP              string     `json:"ip"`
+	OSArch          string     `json:"os_arch"`
+	AppliedRevision int64      `json:"applied_revision"`
+	DesiredRevision int64      `json:"desired_revision"`
+	SyncRequested   bool       `json:"sync_requested"`
+	CPUPercent      float64    `json:"cpu_percent"`
+	MemoryRSSMB     float64    `json:"memory_rss_mb"`
+	QPS             float64    `json:"qps"`
+	BlockedPS       float64    `json:"blocked_ps"`
+	ActiveSites     int        `json:"active_sites"`
+	DLPStats        DLPStats   `json:"dlp_stats"`
+	LastError       string     `json:"last_error"`
+	LastSeenAt      *time.Time `json:"last_seen_at"`
+	CreatedAt       time.Time  `json:"created_at"`
+	TokenHash       string     `json:"-"`
+}
+
+// FleetJoinToken authorizes a single registration before ExpiresAt.
+type FleetJoinToken struct {
+	ID         string     `json:"id"`
+	NameHint   string     `json:"name_hint"`
+	Group      string     `json:"group"`
+	CreatedBy  string     `json:"created_by"`
+	ExpiresAt  time.Time  `json:"expires_at"`
+	UsedAt     *time.Time `json:"used_at"`
+	UsedByNode string     `json:"used_by_node"`
+	CreatedAt  time.Time  `json:"created_at"`
+	TokenHash  string     `json:"-"`
+}
+
+type FleetRegisterRequest struct {
+	Token         string `json:"token"`
+	Name          string `json:"name"`
+	Group         string `json:"group"`
+	Version       string `json:"version"`
+	EngineVersion string `json:"engine_version"`
+	OSArch        string `json:"os_arch"`
+}
+
+type FleetRegisterResponse struct {
+	NodeID         string `json:"node_id"`
+	NodeName       string `json:"node_name"`
+	NodeToken      string `json:"node_token"`
+	PolicyRevision int64  `json:"policy_revision"`
+}
+
+type FleetHeartbeatRequest struct {
+	Version         string     `json:"version"`
+	EngineVersion   string     `json:"engine_version"`
+	OSArch          string     `json:"os_arch"`
+	AppliedRevision int64      `json:"applied_revision"`
+	CPUPercent      float64    `json:"cpu_percent"`
+	MemoryRSSMB     float64    `json:"memory_rss_mb"`
+	QPS             float64    `json:"qps"`
+	BlockedPS       float64    `json:"blocked_ps"`
+	ActiveSites     int        `json:"active_sites"`
+	DLPStats        DLPStats   `json:"dlp_stats"`
+	LastError       string     `json:"last_error"`
+	DynamicBans     []FleetBan `json:"dynamic_bans,omitempty"` // Local adaptive bans only.
+	KnownBansHash   string     `json:"known_bans_hash,omitempty"`
+}
+
+type FleetHeartbeatResponse struct {
+	DesiredRevision   int64      `json:"desired_revision"`
+	SyncRequired      bool       `json:"sync_required"`
+	BansHash          string     `json:"bans_hash"` // SHA-256 of the merged global ban set.
+	GlobalBans        []FleetBan `json:"global_bans,omitempty"`
+	GlobalBansChanged bool       `json:"global_bans_changed"` // True with an empty list clears previous bans.
+}
+
+// FleetNodeSettings explicitly limits which settings a hub may replace.
+// Administration, alert credentials and cluster configuration stay local.
+type FleetNodeSettings struct {
+	PageTheme               string   `json:"page_theme"`
+	BlockPageTitle          string   `json:"block_page_title"`
+	BlockPageSubtitle       string   `json:"block_page_subtitle"`
+	BlockPageHTML           string   `json:"block_page_html"`
+	HideEngineHeaders       bool     `json:"hide_engine_headers"`
+	RealIPMode              string   `json:"real_ip_mode"`
+	RealIPHeader            string   `json:"real_ip_header"`
+	TrustedProxies          []string `json:"trusted_proxies"`
+	MaxConnsPerIP           int      `json:"max_conns_per_ip"`
+	SlowHeaderTimeoutSec    int      `json:"slow_header_timeout_sec"`
+	EventAggregateWindowSec int      `json:"event_aggregate_window_sec"`
+	AutoTLSOpen             bool     `json:"auto_tls_open"`
+	ACMEEmail               string   `json:"acme_email"`
+	ACMEStaging             bool     `json:"acme_staging"`
+	ACMEHTTPPort            int      `json:"acme_http_port"`
+}
+
+// FleetSnapshot is the policy selected for a single managed node.
+type FleetSnapshot struct {
+	Revision    int64             `json:"revision"`
+	GeneratedAt time.Time         `json:"generated_at"`
+	NodeID      string            `json:"node_id"`
+	SHA256      string            `json:"sha256"`
+	Sites       []Site            `json:"sites"`
+	IPRules     []IPRule          `json:"ip_rules"`
+	Groups      []CorazaGroup     `json:"groups"`
+	CustomRules []CustomRule      `json:"custom_rules"`
+	CCRules     []CCRule          `json:"cc_rules"`
+	Presets     []Preset          `json:"presets"`
+	Patches     []VirtualPatch    `json:"patches"`
+	Schemas     []APISchema       `json:"schemas"`
+	Geo         GeoRuleConfig     `json:"geo"`
+	Coraza      CorazaConfig      `json:"coraza"`
+	Semantic    SemanticConfig    `json:"semantic"`
+	CrowdSec    CrowdSecConfig    `json:"crowdsec"`
+	OpenAppSec  OpenAppSecConfig  `json:"openappsec"`
+	CC          CCConfig          `json:"cc"`
+	Settings    FleetNodeSettings `json:"settings"`
+}
+
+type FleetEventsRequest struct {
+	Events []AttackEvent `json:"events"`
+}
+
+type FleetSummary struct {
+	TotalNodes        int     `json:"total_nodes"`
+	OnlineNodes       int     `json:"online_nodes"`
+	OfflineNodes      int     `json:"offline_nodes"`
+	ErrorNodes        int     `json:"error_nodes"`
+	TotalQPS          float64 `json:"total_qps"`
+	TotalBlockedPS    float64 `json:"total_blocked_ps"`
+	TotalMemoryMB     float64 `json:"total_memory_mb"`
+	PolicyRevision    int64   `json:"policy_revision"`
+	SharedDynamicBans int     `json:"shared_dynamic_bans"`
+	Mode              string  `json:"mode"`
+	HubURL            string  `json:"hub_url"`
+	NodeID            string  `json:"node_id"`
+	NodeName          string  `json:"node_name"`
+}
+
+// FleetAgentConfig contains the node credential. Keep it private to the
+// agent in <data-dir>/fleet-agent.json (0600), never in API responses.
+type FleetAgentConfig struct {
+	HubURL     string    `json:"hub_url"`
+	NodeID     string    `json:"node_id"`
+	NodeName   string    `json:"node_name"`
+	NodeToken  string    `json:"node_token"`
+	HubCertPin string    `json:"hub_cert_pin"`
+	JoinedAt   time.Time `json:"joined_at"`
+}

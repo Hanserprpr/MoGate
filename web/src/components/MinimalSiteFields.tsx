@@ -1,0 +1,105 @@
+import { collect, inRange, type Errors } from '../lib/form'
+import { MODES } from '../lib/meta'
+import {
+  acmeEligible, DEFAULT_CRS, DEFAULT_HEALTH_CHECK, DEFAULT_MAINTENANCE, DEFAULT_POW,
+  dlpConfig, dynamicEncrypt, gatewayDraft, gatewayInput, geoRule, upstreamErrors, vibeGuard, waitingRoom,
+} from '../lib/site'
+import type { GatewayConfig, SiteInput, SiteMode } from '../lib/types'
+import { Field, NumberInput, Segmented } from './ui'
+
+const NEW_SITE: Omit<SiteInput, keyof GatewayConfig> = {
+  name: '',
+  domains: [],
+  listen_port: 80,
+  upstream: '',
+  tls_enabled: false,
+  cert_pem: '',
+  key_pem: '',
+  mode: 'protect',
+  engines: { coraza: true, semantic: true, crowdsec: true, openappsec: false, cc: true },
+  enabled: true,
+  auto_tls: false,
+  waiting_room: waitingRoom({}),
+  dynamic_encrypt: dynamicEncrypt({}),
+  upstreams: [{ url: '', weight: 1 }],
+  lb_strategy: 'round_robin',
+  health_check: DEFAULT_HEALTH_CHECK,
+  crs_override: DEFAULT_CRS,
+  geo: geoRule(null),
+  bot_challenge: DEFAULT_POW,
+  vibe_guard: vibeGuard({}),
+  dlp: dlpConfig({}),
+  maintenance: DEFAULT_MAINTENANCE,
+}
+
+export const splitDomains = (v: string) => [...new Set(v.split(/[\s,，、;；]+/).filter(Boolean))]
+const DOMAIN = /^(\*|(\*\.)?[a-z0-9_]([a-z0-9_-]*[a-z0-9_])?(\.[a-z0-9_]([a-z0-9_-]*[a-z0-9_])?)*)$/i
+
+export type MinimalSiteDraft = Pick<SiteInput, 'name' | 'listen_port' | 'upstream' | 'mode'> & { domains: string }
+
+export const EMPTY_SITE_DRAFT: MinimalSiteDraft = {
+  name: '', domains: '', upstream: '', listen_port: NEW_SITE.listen_port, mode: NEW_SITE.mode,
+}
+
+export function siteIdentityErrors(f: Pick<MinimalSiteDraft, 'name' | 'domains' | 'listen_port'> & { auto_tls?: boolean }) {
+  const domains = splitDomains(f.domains)
+  const invalid = domains.find((d) => !DOMAIN.test(d))
+  const unissuable = f.auto_tls && domains.find((d) => !acmeEligible(d))
+  return collect({
+    name: !f.name.trim() && '请填写站点名称',
+    domains: !domains.length ? '请至少填写一个域名，匹配任意域名可填 *' : invalid
+        ? `「${invalid}」不是有效域名，请去掉协议、端口和路径`
+        : unissuable && `「${unissuable}」无法自动申请证书，请填写完整域名，不能使用通配符或 IP`,
+    listen_port: !inRange(f.listen_port, 1, 65535) && '端口应为 1 到 65535 的整数',
+  })
+}
+
+export function minimalSiteErrors(f: MinimalSiteDraft): Errors {
+  return collect({ ...siteIdentityErrors(f), ...upstreamErrors([{ url: f.upstream, weight: 1 }]) })
+}
+
+export function minimalSiteInput(f: MinimalSiteDraft): SiteInput {
+  const upstream = f.upstream.trim()
+  return {
+    ...NEW_SITE,
+    ...gatewayInput(gatewayDraft(null)),
+    name: f.name.trim(),
+    domains: splitDomains(f.domains),
+    listen_port: f.listen_port,
+    mode: f.mode,
+    upstream,
+    upstreams: [{ url: upstream, weight: 1 }],
+  }
+}
+
+interface Props {
+  value: MinimalSiteDraft
+  onChange: (value: MinimalSiteDraft) => void
+  errors: Errors
+}
+
+export function MinimalSiteFields({ value: f, onChange, errors }: Props) {
+  return (
+    <div className="space-y-4">
+      <Field label="站点名称" required error={errors.name}>
+        <input className="input" maxLength={80} placeholder="我的网站" value={f.name} onChange={(e) => onChange({ ...f, name: e.target.value })} />
+      </Field>
+      <div className="grid gap-4 sm:grid-cols-[1fr_8rem]">
+        <Field label="域名" required error={errors.domains}>
+          <input className="input num" spellCheck={false} placeholder="www.example.com" value={f.domains} onChange={(e) => onChange({ ...f, domains: e.target.value })} />
+        </Field>
+        <Field label="监听端口" required error={errors.listen_port}>
+          <NumberInput min={1} max={65535} value={f.listen_port} onValue={(listen_port) => onChange({ ...f, listen_port })} />
+        </Field>
+      </div>
+      <Field label="上游地址" required error={errors.node_0}>
+        <input className="input num" type="url" spellCheck={false} placeholder="http://127.0.0.1:3000" value={f.upstream} onChange={(e) => onChange({ ...f, upstream: e.target.value })} />
+      </Field>
+      <div>
+        <p className="mb-1 text-[13px] font-medium text-ink-2">防护模式</p>
+        <Segmented<SiteMode> full label="防护模式" value={f.mode} options={MODES} onChange={(mode) => onChange({ ...f, mode })} />
+        <p className="mt-1 text-xs text-ink-2">{MODES.find((m) => m.value === f.mode)?.hint}</p>
+      </div>
+    </div>
+  )
+}

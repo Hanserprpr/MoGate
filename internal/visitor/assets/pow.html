@@ -1,0 +1,5 @@
+<div class="box" tabindex="0" title="点击查看计算次数、速率和请求编号">
+  <div class="row"><span class="state"><i></i><span id="state">{{.State}}</span></span><strong id="percent">{{.Percent}}%</strong></div>
+  <progress id="work" max="1" value="{{.Progress}}" aria-label="计算进度估计"></progress>
+  <div class="details"><span id="count">{{.Count}}</span> · <span id="rate">{{.Rate}}</span><br>Request ID · {{.EventID}}</div>
+</div>
