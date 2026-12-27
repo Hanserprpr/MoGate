@@ -10,7 +10,7 @@ import { Badge, Button, Field, Switch } from './ui'
 interface Props {
   nodes: FleetNode[]
   onClose: () => void
-  onImported: () => void
+  onImported: (items?: Site[]) => void
 }
 
 const example = `server {
@@ -141,7 +141,7 @@ export function NginxImportModal({ nodes, onClose, onImported }: Props) {
     const sites = candidates.filter((c) => selected.has(c.id)).map((c) => ({ ...c.site, mode, enabled, node_id: nodeId }))
     const result = await api.post<{ imported: number; items: Site[] }>('/sites/import/nginx/apply', { sites })
     toast.ok(`已成功导入 ${result.imported} 个站点`)
-    onImported()
+    onImported(result.items ?? [])
     onClose()
   })
 

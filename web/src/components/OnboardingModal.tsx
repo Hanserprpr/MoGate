@@ -1,11 +1,13 @@
-import { BookOpen, Braces, Check, HardDrive, Play } from 'lucide-react'
+import { BookOpen, Braces, Check, HardDrive, Play, Upload } from 'lucide-react'
 import { useRef, useState } from 'react'
 import { api, errorText } from '../lib/api'
 import { focusInvalid } from '../lib/form'
 import type { APISchema, DrillResult, RulePreset, Site } from '../lib/types'
 import { Dialog } from './Dialog'
 import { MODE_NOTES, VECTORS } from './DrillModal'
+import { useFleet } from './Layout'
 import { EMPTY_SITE_DRAFT, MinimalSiteFields, minimalSiteErrors, minimalSiteInput } from './MinimalSiteFields'
+import { NginxImportModal } from './NginxImportModal'
 import { Badge, Button, cx } from './ui'
 
 const scenarios = [
@@ -53,6 +55,8 @@ export function OnboardingModal({ sites, onClose, onChanged }: { sites: Site[]; 
   const [scenarioError, setScenarioError] = useState('')
   const [note, setNote] = useState('')
   const [results, setResults] = useState<DrillResult[]>()
+  const [importingNginx, setImportingNginx] = useState(false)
+  const nodes = useFleet().data?.items ?? []
   const demo = sites.find((s) => s.id === 'site-1' && s.enabled)
   const [existingId, setExistingId] = useState('')
   const existing = sites.filter((s) => s.enabled && s.id !== demo?.id)
@@ -108,6 +112,7 @@ export function OnboardingModal({ sites, onClose, onChanged }: { sites: Site[]; 
   }
 
   return (
+    <>
     <Dialog title={steps[step]} subtitle={`墨关 MoGate · 极速上手　${step + 1} / 3`} width="36rem" onClose={close}
       footer={<>
         <Button small variant="ghost" className="mr-auto" disabled={busy} onClick={close}>跳过向导</Button>
@@ -137,6 +142,7 @@ export function OnboardingModal({ sites, onClose, onChanged }: { sites: Site[]; 
         <fieldset disabled={busy} className="min-w-0 space-y-4">
           <MinimalSiteFields value={draft} onChange={setDraft} errors={submitted ? minimalSiteErrors(draft) : {}} />
           {scenario && <p className="text-[13px] text-ink-2">{scenarios.find((s) => s.id === scenario)?.detail}</p>}
+          <Button className="w-full" icon={Upload} onClick={() => setImportingNginx(true)}>从 Nginx 配置导入</Button>
           {demo && <Button className="w-full" onClick={() => next(demo)}>先用默认演示站点继续</Button>}
           {!!existing.length && <div className="flex gap-2">
             <select aria-label="已有站点" className="input min-w-0" value={existingId} onChange={(e) => setExistingId(e.target.value)}>
@@ -156,7 +162,11 @@ export function OnboardingModal({ sites, onClose, onChanged }: { sites: Site[]; 
           </div>}
         </div>
         <p className="text-[13px] text-ink-2">向此站点发送 5 个受控测试请求。未拦截的请求可能到达上游。</p>
-        {target.mode !== 'protect' && <p className="text-warn-text">{MODE_NOTES[target.mode]}</p>}
+        {!target.enabled && <div className="space-y-2 rounded-control bg-warn-soft p-3 text-[13px] text-warn-text">
+          <p>该站点当前处于禁用状态（防止与运行中的 Nginx 抢占端口）。停掉 Nginx 并在「站点管理」启用该站点后即可发起演练。</p>
+          {demo && <Button small disabled={busy} onClick={() => { setTarget(demo); setResults(undefined); setError('') }}>改用默认演示站点体验演练</Button>}
+        </div>}
+        {target.enabled && target.mode !== 'protect' && <p className="text-warn-text">{MODE_NOTES[target.mode]}</p>}
         <ul className="divide-y divide-line rounded-control border border-line-strong">
           {VECTORS.map((v) => {
             const row = results?.find((r) => r.vector === v.id)
@@ -169,11 +179,24 @@ export function OnboardingModal({ sites, onClose, onChanged }: { sites: Site[]; 
           })}
         </ul>
         <div className="flex items-center justify-between">
-          <Button icon={Play} loading={busy} onClick={() => drill(target)}>{results ? '重新演练' : '开始演练'}</Button>
+          <Button icon={Play} loading={busy} disabled={!target.enabled} onClick={() => drill(target)}>{results ? '重新演练' : '开始演练'}</Button>
           <span role="status">{results && `已拦截 ${VECTORS.filter((v) => results.find((r) => r.vector === v.id)?.blocked).length} / ${VECTORS.length}`}</span>
         </div>
       </div>}
       {error && <p role="alert" className="mt-3 text-[13px] text-danger-text">{error}</p>}
     </Dialog>
+      {importingNginx && (
+        <NginxImportModal
+          nodes={nodes}
+          onClose={() => setImportingNginx(false)}
+          onImported={(items) => {
+            setImportingNginx(false)
+            onChanged()
+            const picked = items?.find((s) => s.enabled) ?? items?.[0]
+            if (picked) void next(picked)
+          }}
+        />
+      )}
+    </>
   )
 }
