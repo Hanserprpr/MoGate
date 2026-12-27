@@ -49,6 +49,11 @@ func sqlKeyword(w string) bool {
 
 // lexSQL consumes one token. Fold identifiers only, preserving literal contents.
 func lexSQL(v string) (token, string) {
+	var incomplete bool
+	return scanSQLToken(v, &incomplete)
+}
+
+func scanSQLToken(v string, incomplete *bool) (token, string) {
 	c := v[0]
 	i, k := 1, punct
 	switch {
@@ -65,6 +70,7 @@ func lexSQL(v string) (token, string) {
 			if end := strings.Index(v[i:], v[:i]); end >= 0 {
 				i = 2*i + end
 			} else {
+				*incomplete = true
 				i = len(v)
 			}
 		} else {
@@ -100,11 +106,12 @@ func lexSQL(v string) (token, string) {
 			}
 			if v[i-1] == c {
 				if i == len(v) || v[i] != c {
-					break
+					return token{k, v[:i]}, v[i:]
 				}
 				i++
 			}
 		}
+		*incomplete = true
 	case alpha(c) || c == '_':
 		for i < len(v) && (nameByte(v[i]) || v[i] == '$') {
 			i++
@@ -201,6 +208,7 @@ func lexSQL(v string) (token, string) {
 type sqlStream struct {
 	tokens               []token
 	obfuscated, trailing bool
+	incomplete           bool
 }
 
 // Executable comments are a single bounded inner stream, never recursively
@@ -243,7 +251,7 @@ func tokenizeSQLPass(v string, buf []token, trailing *int) sqlStream {
 			out.trailing, join = true, true
 			continue
 		}
-		t, next := lexSQL(v)
+		t, next := scanSQLToken(v, &out.incomplete)
 		v = next
 		if t.k == comment {
 			if !live && strings.HasPrefix(t.text, "/*!") && strings.HasSuffix(t.text, "*/") && len(t.text) >= 5 {
@@ -290,8 +298,9 @@ func tokenizeSQLPass(v string, buf []token, trailing *int) sqlStream {
 
 type sqlNode interface{ sqlAST() }
 type sqlSelectStmt struct {
-	columns     []sqlNode
-	from, where sqlNode
+	columns       []sqlNode
+	implicitAlias bool
+	from, where   sqlNode
 }
 type sqlClause struct {
 	previous sqlNode
@@ -322,6 +331,7 @@ type sqlCallExpr struct {
 	args []sqlNode
 }
 type sqlCaseExpr struct {
+	operand   sqlNode
 	branches  []sqlBranch
 	otherwise sqlNode
 }
@@ -353,8 +363,24 @@ func (*sqlLiteral) sqlAST()      {}
 func (*sqlIdent) sqlAST()        {}
 
 type sqlParser struct {
-	tokens []token
-	depth  int
+	tokens     []token
+	depth      int
+	incomplete bool
+}
+
+// Recover incomplete fragments for the existing anchored rules, but do not
+// let a missing closing delimiter establish a standalone expression.
+func (p *sqlParser) closeParen() {
+	if !p.eat(")") {
+		p.incomplete = true
+	}
+}
+
+func (p *sqlParser) required(x sqlNode) sqlNode {
+	if x == nil {
+		p.incomplete = true
+	}
+	return x
 }
 
 func (p *sqlParser) peek() string {
@@ -507,12 +533,19 @@ func (p *sqlParser) parseSelect() *sqlSelectStmt {
 		p.eat("DISTINCT")
 	}
 	for {
-		x := p.parseOrExpr()
+		x := p.required(p.parseOrExpr())
 		if x == nil {
 			break
 		}
 		s.columns = append(s.columns, x)
-		if p.eat("AS") || len(p.tokens) > 0 && (p.tokens[0].k == word || p.tokens[0].k == ident) {
+		if p.eat("AS") {
+			if !p.relationName() {
+				p.incomplete = true
+			}
+		} else if len(p.tokens) > 0 && (p.tokens[0].k == word || p.tokens[0].k == ident) {
+			// A lone numeric projection followed by an implicit alias
+			// can also be a natural-language selection instruction.
+			s.implicitAlias = true
 			p.pop()
 		}
 		if !p.eat(",") {
@@ -520,13 +553,13 @@ func (p *sqlParser) parseSelect() *sqlSelectStmt {
 		}
 	}
 	if p.eat("FROM") {
-		s.from = p.parsePrimary()
-		if p.eat("AS") || len(p.tokens) > 0 && (p.tokens[0].k == word || p.tokens[0].k == ident) {
-			p.pop()
+		s.from = p.required(p.parsePrimary())
+		if _, valid := p.tableAlias(); !valid {
+			p.incomplete = true
 		}
 	}
 	if p.eat("WHERE") {
-		s.where = p.parseOrExpr()
+		s.where = p.required(p.parseOrExpr())
 	}
 	return s
 }
@@ -547,9 +580,11 @@ func (p *sqlParser) chain(next func() sqlNode, ops ...string) sqlNode {
 		if !matched {
 			return n
 		}
+		p.required(n)
 		p.pop()
 		r := next()
 		if r == nil {
+			p.incomplete = true
 			return n
 		}
 		n = &sqlBinaryExpr{op, n, r}
@@ -564,7 +599,7 @@ func (p *sqlParser) parseNotExpr() sqlNode {
 		}
 		p.depth++
 		op := p.pop()
-		x := p.parseNotExpr()
+		x := p.required(p.parseNotExpr())
 		p.depth--
 		return &sqlUnaryExpr{op, x}
 	}
@@ -577,14 +612,16 @@ func (p *sqlParser) parseCmpExpr() sqlNode {
 	switch op {
 	case "BETWEEN":
 		p.pop()
-		low := p.parseAddExpr()
+		low := p.required(p.parseAddExpr())
 		if !p.eat("AND") {
+			p.incomplete = true
 			return n
 		}
-		return &sqlBetweenExpr{n, low, p.parseAddExpr(), neg}
+		return &sqlBetweenExpr{p.required(n), low, p.required(p.parseAddExpr()), neg}
 	case "IN":
 		p.pop()
 		if !p.eat("(") || p.depth >= sqlMaxDepth {
+			p.incomplete = true
 			return n
 		}
 		p.depth++
@@ -594,9 +631,12 @@ func (p *sqlParser) parseCmpExpr() sqlNode {
 		} else {
 			values = p.list()
 		}
-		p.eat(")")
+		p.closeParen()
 		p.depth--
-		return &sqlInExpr{n, values, neg}
+		if len(values) == 0 {
+			p.incomplete = true
+		}
+		return &sqlInExpr{p.required(n), values, neg}
 	case "=", "!=", "<>", "<=>", "<", "<=", ">", ">=", "LIKE", "RLIKE", "REGEXP", "IS":
 		p.pop()
 		if op == "IS" && p.eat("NOT") {
@@ -605,7 +645,10 @@ func (p *sqlParser) parseCmpExpr() sqlNode {
 		if neg {
 			op = "NOT " + op
 		}
-		return &sqlBinaryExpr{op, n, p.parseAddExpr()}
+		return &sqlBinaryExpr{op, p.required(n), p.required(p.parseAddExpr())}
+	}
+	if neg {
+		p.incomplete = true
 	}
 	return n
 }
@@ -620,6 +663,9 @@ func (p *sqlParser) list() []sqlNode {
 	for {
 		x := p.parseOrExpr()
 		if x == nil {
+			if len(args) > 0 {
+				p.incomplete = true
+			}
 			break
 		}
 		args = append(args, x)
@@ -649,8 +695,8 @@ func (p *sqlParser) parsePrimary() sqlNode {
 			return nil
 		}
 		sub := p.peek() == "SELECT"
-		x := p.parseStatement()
-		p.eat(")")
+		x := p.required(p.parseStatement())
+		p.closeParen()
 		if sub {
 			x = &sqlSubqueryExpr{x}
 		}
@@ -661,22 +707,42 @@ func (p *sqlParser) parsePrimary() sqlNode {
 	case "CASE":
 		p.pop()
 		x := &sqlCaseExpr{}
+		// Simple CASE compares a single expression with each alternative.
+		// Do not swallow the rest of a sentence containing the word "case".
+		if p.peek() != "WHEN" {
+			trial := *p
+			x.operand = trial.parseOrExpr()
+			if x.operand == nil || trial.peek() != "WHEN" {
+				return nil
+			}
+			// Commit only the cursor and status. Copying a saved parser
+			// back through *p makes the entire token buffer escape.
+			p.tokens = p.tokens[len(p.tokens)-len(trial.tokens):]
+			p.incomplete = trial.incomplete
+		}
 		for p.eat("WHEN") {
 			cond := p.parseOrExpr()
 			if !p.eat("THEN") {
 				return nil
 			}
-			x.branches = append(x.branches, sqlBranch{cond, p.parseOrExpr()})
+			result := p.parseOrExpr()
+			if cond == nil || result == nil {
+				p.incomplete = true
+			}
+			x.branches = append(x.branches, sqlBranch{cond, result})
 		}
 		if p.eat("ELSE") {
 			x.otherwise = p.parseOrExpr()
+			if x.otherwise == nil {
+				p.incomplete = true
+			}
 		}
 		if !p.eat("END") || len(x.branches) == 0 {
 			return nil
 		}
 		return x
 	case "+", "-", "~":
-		return &sqlUnaryExpr{p.pop(), p.parsePrimary()}
+		return &sqlUnaryExpr{p.pop(), p.required(p.parsePrimary())}
 	case "TRUE", "FALSE", "NULL":
 		p.pop()
 		return &sqlLiteral{t}
@@ -702,6 +768,7 @@ func (p *sqlParser) parsePrimary() sqlNode {
 				qualified.WriteByte('.')
 			}
 			if len(p.tokens) == 0 || (p.tokens[0].k != word && p.tokens[0].k != keyword && p.tokens[0].k != ident && p.peek() != "*") {
+				p.incomplete = true
 				break
 			}
 			qualified.WriteString(sqlName(p.pop()))
@@ -712,7 +779,7 @@ func (p *sqlParser) parsePrimary() sqlNode {
 		return &sqlIdent{name}
 	}
 	args := p.list()
-	p.eat(")")
+	p.closeParen()
 	return &sqlCallExpr{name, args}
 }
 

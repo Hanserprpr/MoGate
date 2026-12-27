@@ -72,7 +72,7 @@ func TestExtractAlternateText(t *testing.T) {
 		t.Run(tc.wire, func(t *testing.T) {
 			r := extractRequest("", "")
 			r.Header.Set("X-Test", tc.wire)
-			complete := requireView(t, r, field{"header", "X-Test", tc.want, tc.wire == "%253Cu%2520%253E", false})
+			complete := requireView(t, r, field{Location: "header", Name: "X-Test", Value: tc.want, canonical: tc.wire == "%253Cu%2520%253E"})
 			if strings.HasPrefix(tc.wire, "%C0") && complete {
 				t.Error("invalid UTF-8 considered complete")
 			}
@@ -115,7 +115,7 @@ func TestExtractUTF16Carriers(t *testing.T) {
 						r = extractRequest("text/plain; charset=utf-16", v)
 						key = ""
 					}
-					if requireView(t, r, field{loc, key, text, false, false}) {
+					if requireView(t, r, field{Location: loc, Name: key, Value: text}) {
 						t.Errorf("%s UTF-16 permitted override", loc)
 					}
 				}
@@ -126,7 +126,7 @@ func TestExtractUTF16Carriers(t *testing.T) {
 			} {
 				body := wire16(tc.body, le, bom)
 				r := extractRequest(tc.media, body)
-				if requireView(t, r, field{tc.loc, "a", text, false, false}) {
+				if requireView(t, r, field{Location: tc.loc, Name: "a", Value: text}) {
 					t.Error("UTF-16 body was complete")
 				}
 				if replayed, err := io.ReadAll(r.Body); err != nil || string(replayed) != body {
@@ -163,18 +163,18 @@ func TestExtractBase64Carriers(t *testing.T) {
 		case "cookie":
 			r.Header.Set("Cookie", "X=\""+escaped+"\"")
 		}
-		requireView(t, r, field{tc.loc, tc.key, text, false, true})
+		requireView(t, r, field{Location: tc.loc, Name: tc.key, Value: text, base64Decoded: true})
 	}
 	slash := "???>>>abc"
 	token := base64.StdEncoding.EncodeToString([]byte(slash))
 	r := extractRequest("", "")
 	r.URL.Path = "/api/" + token
 	r.URL.RawPath = "/api/" + url.QueryEscape(token)
-	requireView(t, r, field{"path", "", slash, false, true})
+	requireView(t, r, field{Location: "path", Name: "", Value: slash, base64Decoded: true})
 	for _, wire := range []string{wire16("<script>", true, false), wire16("<script>", false, true), "%u003Cscript%u003E", "+ADw-script+AD4-", "&lt;script&gt;", `\x3cscript\x3e`, "＜script＞"} {
 		r := extractRequest("", "")
 		r.Header.Set("X", base64.StdEncoding.EncodeToString([]byte(wire)))
-		requireView(t, r, field{"header", "X", "<script>", false, true})
+		requireView(t, r, field{Location: "header", Name: "X", Value: "<script>", base64Decoded: true})
 	}
 }
 
@@ -216,10 +216,10 @@ func TestExtractFileMetadata(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := extractRequest(m.FormDataContentType(), b.String())
-	if requireView(t, r, field{"form", "file", "<note>.txt", false, false}) {
+	if requireView(t, r, field{Location: "form", Name: "file", Value: "<note>.txt"}) {
 		t.Fatal("file permitted override")
 	}
-	requireView(t, r, field{"form", "after", "ok", true, false})
+	requireView(t, r, field{Location: "form", Name: "after", Value: "ok", canonical: true})
 	extract(r, func(f field) {
 		if strings.Contains(f.Value, "binary-marker") {
 			t.Fatal("inspected file bytes")
@@ -229,7 +229,7 @@ func TestExtractFileMetadata(t *testing.T) {
 
 func TestExtractMalformed(t *testing.T) {
 	r := extractRequest("application/json", `{"q":"\x3cscript\x3e"}`)
-	if requireView(t, r, field{"json", "", `{"q":"<script>"}`, false, false}) {
+	if requireView(t, r, field{Location: "json", Value: `{"q":"<script>"}`, private: true}) {
 		t.Fatal("malformed JSON considered complete")
 	}
 	for _, q := range []string{"q=%zz", "q=%FF", "%ff=v", "q=%00", "q=%25C0%25BC"} {
@@ -241,7 +241,7 @@ func TestExtractMalformed(t *testing.T) {
 	}
 	r = extractRequest("", "")
 	r.URL.RawQuery = "q=+ADw-script+AD4-"
-	requireView(t, r, field{"query", "q", "<script>", false, false})
+	requireView(t, r, field{Location: "query", Name: "q", Value: "<script>"})
 }
 
 func TestExtractASCIIAllocations(t *testing.T) {
@@ -270,7 +270,7 @@ func TestExtractMixedFormEncoding(t *testing.T) {
 		raw := wire16("<script>", le, false)
 		for _, value := range []string{raw, url.QueryEscape(raw)} {
 			r := extractRequest("application/x-www-form-urlencoded", "q="+value)
-			if requireView(t, r, field{"form", "q", "<script>", false, false}) {
+			if requireView(t, r, field{Location: "form", Name: "q", Value: "<script>"}) {
 				t.Fatal("binary form allowed review")
 			}
 		}
@@ -280,8 +280,8 @@ func TestExtractMixedFormEncoding(t *testing.T) {
 func TestExtractCanonicalEvidence(t *testing.T) {
 	r := extractRequest("", "")
 	r.URL.RawQuery = "q=" + url.QueryEscape("普通　＜ｐ＞文字＜／ｐ＞")
-	requireView(t, r, field{"query", "q", "普通　＜ｐ＞文字＜／ｐ＞", true, false})
-	requireView(t, r, field{"query", "q", "普通 <p>文字</p>", false, false})
+	requireView(t, r, field{Location: "query", Name: "q", Value: "普通　＜ｐ＞文字＜／ｐ＞", canonical: true})
+	requireView(t, r, field{Location: "query", Name: "q", Value: "普通 <p>文字</p>"})
 	for _, raw := range []string{`{"q":"x=y"}`, ` [ "q=value" ]`, `<p data-q="x=y">`} {
 		r := extractRequest("text/plain", raw)
 		extract(r, func(f field) {
@@ -295,7 +295,7 @@ func TestExtractCanonicalEvidence(t *testing.T) {
 func TestExtractURLValues(t *testing.T) {
 	for _, v := range []string{"file:///etc/", "http://example.com@[::ffff:216.58.214.206]", "https://user@localhost/a", "https://example.org/path?a=1&b=2"} {
 		r := httptest.NewRequest("GET", "/search?q="+url.QueryEscape(v), nil)
-		if !requireView(t, r, field{"query", "q", v, true, false}) {
+		if !requireView(t, r, field{Location: "query", Name: "q", Value: v, canonical: true}) {
 			t.Errorf("incomplete URL %q", v)
 		}
 	}
@@ -365,12 +365,12 @@ func TestExtractWrappedBase64(t *testing.T) {
 		wire := token[:6] + sep + token[6:]
 		r := extractRequest("", "")
 		r.Header.Set("X", wire)
-		requireView(t, r, field{"header", "X", text, false, true})
-		requireView(t, extractRequest("text/plain", wire), field{"form", "", text, false, true})
+		requireView(t, r, field{Location: "header", Name: "X", Value: text, base64Decoded: true})
+		requireView(t, extractRequest("text/plain", wire), field{Location: "form", Name: "", Value: text, base64Decoded: true})
 		param := "q=" + strings.ReplaceAll(url.QueryEscape(wire), "%2B", "+")
 		r.URL.RawQuery = param
-		requireView(t, r, field{"query", "q", text, false, true})
-		requireView(t, extractRequest("application/x-www-form-urlencoded", param), field{"form", "q", text, false, true})
+		requireView(t, r, field{Location: "query", Name: "q", Value: text, base64Decoded: true})
+		requireView(t, extractRequest("application/x-www-form-urlencoded", param), field{Location: "form", Name: "q", Value: text, base64Decoded: true})
 	}
 	for _, invalid := range []string{"PHN\ndmc+=", "YWJj\r\nZGVmZ2h!", "YWJj\nZGVmZh==", "YWJj\nZGVmZ2=h", "Pj4 \n" + token[4:], "Pj4+\n_" + token[5:]} {
 		if _, ok := tryDecodeBase64(invalid); ok {

@@ -67,6 +67,7 @@ type scan struct {
 	best           Finding
 	location, name string
 	redact         bool
+	private        bool
 }
 
 var sensitiveField = regexp.MustCompile(`(?i)authorization|cookie|token|password|passwd|passphrase|secret|api[-_]?key|session|credential|csrf|signature|referer|\b(auth|pwd|key)\b`)
@@ -76,9 +77,9 @@ func (s *scan) hit(kind, id, msg, v string, score int) {
 		s.best = Finding{kind, id, msg, v, score}
 		// Keep the original for in-scan comparisons (e.g. RFI vs SSRF).
 		// The protocol NUL check can report a query value without its key.
-		s.redact = s.location == "cookie" || sensitiveField.MatchString(s.name) || id == "sem-proto-null"
+		s.redact = s.private || s.location == "cookie" || sensitiveField.MatchString(s.name) || id == "sem-proto-null"
 		switch s.location {
-		case "query", "form", "path", "json":
+		case "query", "form", "path", "json", "upload":
 			s.redact = s.redact || sensitiveField.MatchString(v)
 		}
 	}
@@ -230,13 +231,18 @@ func (a *Adapter) Detect(site model.Site, r *http.Request, _ string, except func
 		if s.best.Score >= 95 {
 			return
 		}
-		s.location, s.name = f.Location, f.Name
+		s.location, s.name, s.private = f.Location, f.Name, f.private
+		// Standalone protocol inspection already owns request-path dot
+		// segments, including its own rule exception.
+		if (!standalone || f.Location != "path") && pathViolation(f) {
+			s.hit("LFI", "sem-lfi", "Path escapes its root or uses an absolute upload name", f.Value, 90)
+		}
 		if f.base64Decoded {
 			decoded := s
 			decoded.cfg.Threshold = max(decoded.cfg.Threshold, 85)
 			decoded.inspect(f.Value)
 			switch f.Location {
-			case "query", "form", "json":
+			case "query", "form", "json", "upload", "xml":
 				decoded.inspectURL(f)
 			}
 			s.best, s.redact = decoded.best, decoded.redact
@@ -250,7 +256,9 @@ func (a *Adapter) Detect(site model.Site, r *http.Request, _ string, except func
 		}
 		s.inspect(f.Value)
 		switch f.Location {
-		case "query", "form", "json":
+		case "xml":
+			s.inspectURL(f)
+		case "query", "form", "json", "upload":
 			// The extractor emits JSON property names separately, including
 			// properties whose values are numbers, null or empty containers.
 			key := f.Name
@@ -503,8 +511,7 @@ func isSSRFTarget(v string) bool {
 			return false
 		}
 	}
-	ip = ip.Unmap()
-	return ip.IsLoopback() || ip.IsUnspecified() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip == netip.AddrFrom4([4]byte{100, 100, 100, 200})
+	return classifyIP(ip) == internalTarget
 }
 
 func isRedirectParam(name string) bool {

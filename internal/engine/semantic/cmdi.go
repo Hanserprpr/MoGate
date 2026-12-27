@@ -440,12 +440,6 @@ func VerifySafe932236(field, val string) bool {
 }
 
 var domain = regexp.MustCompile(`(?i)^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$`)
-var publicIPv6 = netip.MustParsePrefix("2000::/3")
-var special = []netip.Prefix{
-	netip.MustParsePrefix("0.0.0.0/8"), netip.MustParsePrefix("100.64.0.0/10"), netip.MustParsePrefix("192.0.0.0/24"),
-	netip.MustParsePrefix("192.0.2.0/24"), netip.MustParsePrefix("198.18.0.0/15"), netip.MustParsePrefix("198.51.100.0/24"), netip.MustParsePrefix("203.0.113.0/24"), netip.MustParsePrefix("240.0.0.0/4"),
-	netip.MustParsePrefix("2001:db8::/32"), netip.MustParsePrefix("2002::/16"),
-}
 
 func VerifySafe931130(val string) bool {
 	if strings.ContainsAny(val, " \r\n\t") {
@@ -466,14 +460,8 @@ func VerifySafe931130(val string) bool {
 		if strings.HasPrefix(u.Host, "[") != ip.Is6() {
 			return false
 		}
-		ip = ip.Unmap()
-		if ip.Zone() != "" || !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.Is6() && !publicIPv6.Contains(ip) {
+		if classifyIP(ip) != publicTarget {
 			return false
-		}
-		for _, p := range special {
-			if p.Contains(ip) {
-				return false
-			}
 		}
 	} else if strings.ContainsAny(u.Host, "[]") || len(host) > 253 || !domain.MatchString(host) || strings.HasSuffix(host, ".localhost") || strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".internal") {
 		return false

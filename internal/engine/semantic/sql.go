@@ -113,8 +113,9 @@ func VerifySafe942100(val string) bool {
 }
 
 type sqlAnalysis struct {
-	scan    *scan
-	payload string
+	scan      *scan
+	payload   string
+	wholeExpr bool
 }
 
 func (a sqlAnalysis) hit(rule, msg string, score int) {
@@ -122,7 +123,7 @@ func (a sqlAnalysis) hit(rule, msg string, score int) {
 }
 
 func (s *scan) sql(v string) {
-	a := sqlAnalysis{s, v}
+	a := sqlAnalysis{scan: s, payload: v}
 	var buf [sqlMaxTokens]token
 	var trailing int
 	var starts [9]int
@@ -147,7 +148,7 @@ func (s *scan) sql(v string) {
 			continue
 		}
 		stream := tokenizeSQLPass(v[start:], buf[:], &trailing)
-		p := sqlParser{tokens: stream.tokens}
+		p := sqlParser{tokens: stream.tokens, incomplete: stream.incomplete}
 		// A quote opening a field name or an ordinary quoted string is not
 		// evidence of a breakout. Require a plausible SQL continuation.
 		if pass != 0 && !stream.obfuscated && !sqlBreakout(p.tokens) {
@@ -170,7 +171,21 @@ func (s *scan) sql(v string) {
 			} else if stream.trailing && len(p.tokens) == 0 {
 				anchor = "Comment"
 			}
+			// Only the first, untruncated parse of a whole value can establish
+			// context on its own. A recovered fragment in prose cannot.
+			first := pass == 0 && before == len(stream.tokens) && before < sqlMaxTokens && !p.incomplete
+			a.wholeExpr = first && len(p.tokens) == 0
 			a.eval(n, anchor)
+			if first && len(p.tokens) != 0 {
+				// Parse the remaining table grammar on a copy. The normal
+				// scan still evaluates all later tokens and their exceptions.
+				switch p.relationSuffix(n) {
+				case sqlDerived:
+					a.hit("subquery", "DerivedTable", 90)
+				case sqlJoined:
+					a.hit("relation", "JoinedTable", 90)
+				}
+			}
 			if len(p.tokens) == before {
 				p.pop()
 			}
@@ -330,15 +345,21 @@ func (a sqlAnalysis) eval(n sqlNode, anchor string) sqlValue {
 		a.eval(x.next, "")
 	case *sqlSubqueryExpr:
 		a.eval(x.query, "")
-		if anchor != "" {
+		q, selectStmt := x.query.(*sqlSelectStmt)
+		if anchor != "" || a.wholeExpr && selectStmt && !q.implicitAlias && sqlQueryShape(q) {
 			a.hit("subquery", "Subquery", 90)
 		}
 	case *sqlCaseExpr:
+		operand := a.eval(x.operand, "")
 		known := true
 		for _, b := range x.branches {
 			cond := a.eval(b.when, "")
+			if x.operand != nil {
+				cond = sqlFold("=", operand, cond)
+			}
 			val := a.eval(b.then, "")
-			if cond.kind == 'b' && anchor != "" {
+			predicate := cond.kind == 'b' || sqlPredicate(b.when) || x.operand != nil && b.when != nil
+			if (anchor != "" && cond.kind == 'b') || (a.wholeExpr && b.then != nil && predicate) {
 				a.hit("case", "CaseWhenInjection", 90)
 			}
 			if cond.kind == 0 {
@@ -465,6 +486,32 @@ func (a sqlAnalysis) eval(n sqlNode, anchor string) sqlValue {
 	}
 	return v
 }
+
+// A complete CASE expression can branch on row data that the constant
+// folder cannot evaluate. Require an actual predicate, not adjacent words.
+func sqlPredicate(n sqlNode) bool {
+	switch x := n.(type) {
+	case *sqlBinaryExpr:
+		switch x.op {
+		case "AND", "OR", "XOR", "&&", "||":
+			return sqlPredicate(x.left) && sqlPredicate(x.right)
+		case "IS", "IS NOT":
+			// Ordinary "is" followed by another word is not a SQL predicate.
+			r, ok := x.right.(*sqlLiteral)
+			return x.left != nil && ok && (r.text == "TRUE" || r.text == "FALSE" || r.text == "NULL")
+		case "=", "!=", "<>", "<=>", "<", "<=", ">", ">=", "LIKE", "NOT LIKE":
+			return x.left != nil && x.right != nil
+		}
+	case *sqlUnaryExpr:
+		return (x.op == "NOT" || x.op == "!") && sqlPredicate(x.expr)
+	case *sqlBetweenExpr:
+		return x.expr != nil && x.low != nil && x.high != nil
+	case *sqlInExpr:
+		return x.expr != nil && len(x.values) > 0
+	}
+	return false
+}
+
 func sqlInequality(n sqlNode) bool {
 	if x, ok := n.(*sqlBinaryExpr); ok {
 		switch x.op {

@@ -94,7 +94,7 @@ func (s *scan) extra(v string) {
 		}
 	}
 	code := (strings.ContainsAny(text, "(<._%") || len(text) >= len("ScriptEngineManager") && strings.ContainsAny(text, "Ss")) && codeExpr.MatchString(text)
-	if (strings.ContainsAny(v, "{<#$?") || strings.Contains(v, "__") || strings.Count(v, ".") >= 2) && templateExpr.MatchString(text) {
+	if (strings.ContainsAny(v, "{<#$?") || strings.Contains(v, "__") || strings.Count(v, ".") >= 2) && (templateExpr.MatchString(text) || templateAction(text)) {
 		// Prefer the enclosing template over a nested runtime call.
 		score := 90
 		if code && strings.ContainsAny(v, "{<") {

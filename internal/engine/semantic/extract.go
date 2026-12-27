@@ -41,8 +41,8 @@ func capture(r *http.Request) ([]byte, error) {
 }
 
 type field struct {
-	Location, Name, Value    string
-	canonical, base64Decoded bool
+	Location, Name, Value             string
+	canonical, base64Decoded, private bool
 }
 
 var (
@@ -110,7 +110,7 @@ func decode(v string) string {
 	return v
 }
 
-func jsonFields(d *json.Decoder, key string, depth int, add func(string, string, string), checkKey func(string)) bool {
+func (s *fieldInspector) jsonFields(d *json.Decoder, parent field, depth int) bool {
 	if depth > 256 {
 		return false
 	}
@@ -120,20 +120,27 @@ func jsonFields(d *json.Decoder, key string, depth int, add func(string, string,
 	}
 	switch x := t.(type) {
 	case string:
-		add("json", key, x)
+		parent.Value = x
+		s.inspect(parent)
 	case json.Delim:
 		for d.More() {
+			child := parent
 			if x == '{' {
 				name, e := d.Token()
 				k, ok := name.(string)
 				if e != nil || !ok {
 					return false
 				}
-				key = decode(k)
+				key := decode(k)
+				child.Name = key
+				child.private = parent.private || sensitiveField.MatchString(key)
 				// Inspect each property name once, even for a large array of leaves.
-				checkKey(key)
+				if !simpleKey.MatchString(key) || suspicious(key) {
+					s.complete = false
+				}
+				s.inspect(field{Location: "json", Value: key, private: child.private})
 			}
-			if !jsonFields(d, key, depth+1, add, checkKey) {
+			if !s.jsonFields(d, child, depth+1) {
 				return false
 			}
 		}
@@ -915,33 +922,31 @@ func extractWithStatus(r *http.Request, visit func(field), limitArgs bool) extra
 				s.escapedParams("form", string(data))
 				s.splitParams("form", string(data), s.secondary)
 			} else {
-				s.body(media, opts["boundary"], []byte(text), s.secondary)
-				s.visit(field{Location: "form", Value: string(data)})
+				s.body(media, opts["boundary"], []byte(text), false)
+				s.visit(field{Location: "form", Value: string(data), private: true})
 			}
 			return s.extractStatus
 		}
 	}
-	s.body(media, opts["boundary"], data, s.add)
+	s.body(media, opts["boundary"], data, true)
 	return s.extractStatus
 }
 
-func (s *fieldInspector) body(media, boundary string, data []byte, add func(string, string, string)) {
+func (s *fieldInspector) body(media, boundary string, data []byte, canonical bool) {
+	add := s.add
+	if !canonical {
+		add = s.secondary
+	}
 	switch {
 	case media == "application/x-www-form-urlencoded":
 		s.params("form", string(data), add)
 	case media == "application/json" || strings.HasSuffix(media, "+json"):
 		d := json.NewDecoder(bytes.NewReader(data))
 		d.UseNumber()
-		checkKey := func(key string) {
-			if !simpleKey.MatchString(key) || suspicious(key) {
-				s.complete = false
-			}
-			s.secondary("json", "", key)
-		}
-		if !jsonFields(d, "", 0, add, checkKey) || !utf8.Valid(data) || !json.Valid(data) {
+		if !s.jsonFields(d, field{Location: "json", canonical: canonical}, 0) || !utf8.Valid(data) || !json.Valid(data) {
 			s.complete = false
 			s.bodyMalformed = true
-			s.secondary("json", "", string(data))
+			s.inspect(field{Location: "json", Value: string(data), private: true})
 		}
 	case media == "multipart/form-data":
 		if boundary == "" {
@@ -973,8 +978,9 @@ func (s *fieldInspector) body(media, boundary string, data []byte, add func(stri
 			if supplied, hasFile := attrs["filename"]; hasFile || file != "" {
 				s.complete = false
 				add("form", name, file)
-				if supplied != "" && supplied != file {
-					s.secondary("form", name, supplied)
+				if supplied != "" && (supplied != file || strings.ContainsAny(supplied, "\\:%&") || strings.Contains(supplied, "..")) {
+					// Preserve the transport role independently of the form field name.
+					s.secondary("upload", name, supplied)
 				}
 				if ct := p.Header.Get("Content-Type"); ct != "" {
 					s.secondary("form", name, ct)
@@ -999,8 +1005,15 @@ func (s *fieldInspector) body(media, boundary string, data []byte, add func(stri
 	default:
 		s.complete = false
 		raw := string(data)
-		add("form", "", raw)
 		trimmed := strings.TrimSpace(raw)
+		if (media == "application/xml" || media == "text/xml" || strings.HasSuffix(media, "+xml")) && strings.HasPrefix(strings.TrimPrefix(trimmed, "\ufeff"), "<") {
+			// Keep the entire envelope for markup and declarations. Never
+			// allow inferred XML fields to authorize a CRS override.
+			s.inspect(field{Location: "form", Value: raw, canonical: canonical, private: true})
+			s.xmlFields(data)
+			return
+		}
+		add("form", "", raw)
 		if len(trimmed) > 0 && !strings.ContainsRune("<{[", rune(trimmed[0])) && strings.Contains(raw, "=") {
 			s.params("form", raw, s.secondary)
 		}
