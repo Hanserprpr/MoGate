@@ -182,8 +182,10 @@ INSTALLER
         printf 'root %s\n' "$*" >> "$proc/import"
         if [[ $* == *-nginx-dry-run* ]]; then
             printf '%s\n' "${preview_line:-[可导入] example.test 端口 80}"
+            printf '%s\n' '预览模式（--dry-run），未写入任何站点。'
             return 0
         fi
+        printf '%s\n' "${save_line:-$preview_line}" '保存结果'
         return "${save_result:-0}"
     }
     chown() { printf 'chown %s\n' "$*" >> "$proc/import"; }
@@ -191,6 +193,16 @@ INSTALLER
     chown_line="chown -h mogate:mogate $data/mogate.db $data/mogate.db-wal $data/mogate.db-shm $data/mogate.db-journal"
     import_nginx --dry-run --path "$path" </dev/null >/dev/null
     printf 'root -data-dir %s -import-nginx -nginx-path=%s -nginx-dry-run\n%s\n' "$data" "$path" "$chown_line" | cmp - "$proc/import"
+    : > "$proc/import"
+    preview_line=$'[可导入] example.test :443 [TLS/本地证书]\n  [已转换] test.conf:1 server · listen'
+    import_nginx --certs --verbose <<<y > "$proc/output"
+    [[ $(grep -c -- '-nginx-certs -nginx-verbose' "$proc/import") == 2 ]]
+    [[ $(grep -c '已转换' "$proc/output") == 1 ]]
+    grep -q '保存结果' "$proc/output"
+    save_line='[跳过-冲突] example.test :443'
+    import_nginx --verbose --yes > "$proc/output"
+    grep -q '跳过-冲突' "$proc/output"
+    unset save_line
     : > "$proc/import"
     preview_line="[跳过-不支持] 端口 80"
     import_nginx </dev/null >/dev/null

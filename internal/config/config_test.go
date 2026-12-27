@@ -218,7 +218,7 @@ func TestNginxConfig(t *testing.T) {
 		t.Fatal(cfg.Command, err)
 	}
 	for _, args := range [][]string{
-		{"-nginx-dry-run"}, {"-nginx-mode", "observe"}, {"-import-nginx=false"},
+		{"-nginx-verbose"}, {"-nginx-dry-run"}, {"-nginx-mode", "observe"}, {"-import-nginx=false"},
 		{"-import-nginx", "-nginx-mode", "bypass"}, {"-import-nginx", "-nginx-mode="},
 		{"-import-nginx", "-fleet-leave"}, {"-import-nginx", "-configure-openappsec"}, {"-import-nginx", "-init-only"},
 	} {

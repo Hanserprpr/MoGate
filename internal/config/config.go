@@ -45,26 +45,27 @@ func (c Config) AdminIsLoopback() bool {
 // AdminCommand is a partial update. Nil means the operator omitted a flag,
 // which must preserve the existing value, including on an engine disable.
 type AdminCommand struct {
-	Name        string
-	Secret      string
-	FromStdin   bool
-	HubURL      string
-	CertPin     string
-	NodeName    string
-	NodeGroup   string
-	Enable      *bool
-	LogPath     *string
-	LAPIURL     *string
-	Feedback    *bool
-	Mode        *string
-	ClearToken  bool
-	NginxPath   string
-	NginxMode   string
-	NginxEnable bool
-	NginxDrafts bool
-	NginxCerts  bool
-	NginxDryRun bool
-	NginxNode   string
+	Name         string
+	Secret       string
+	FromStdin    bool
+	HubURL       string
+	CertPin      string
+	NodeName     string
+	NodeGroup    string
+	Enable       *bool
+	LogPath      *string
+	LAPIURL      *string
+	Feedback     *bool
+	Mode         *string
+	ClearToken   bool
+	NginxPath    string
+	NginxMode    string
+	NginxEnable  bool
+	NginxDrafts  bool
+	NginxCerts   bool
+	NginxDryRun  bool
+	NginxVerbose bool
+	NginxNode    string
 }
 
 func Parse(args []string) (Config, error) {
@@ -104,6 +105,7 @@ func Parse(args []string) (Config, error) {
 	f.BoolVar(&imp.NginxDrafts, "nginx-drafts", false, "also save reviewable sites as disabled drafts")
 	f.BoolVar(&imp.NginxEnable, "nginx-enable", false, "enable imported sites immediately")
 	f.BoolVar(&imp.NginxCerts, "nginx-certs", false, "read local TLS certificate and key files")
+	f.BoolVar(&imp.NginxVerbose, "nginx-verbose", false, "show the full Nginx conversion report")
 	f.BoolVar(&imp.NginxDryRun, "nginx-dry-run", false, "preview Nginx sites without writing SQLite")
 	f.StringVar(&imp.NginxNode, "nginx-node", "", "target Fleet node ID")
 

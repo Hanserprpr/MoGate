@@ -209,7 +209,7 @@ func importNginx(cfg config.Config, out io.Writer) (result error) {
 	if err != nil {
 		return err
 	}
-	ready := printNginxPlan(out, plan, sites, cmd.NginxNode, cmd.NginxDrafts)
+	ready := printNginxPlan(out, plan, sites, cmd.NginxNode, cmd.NginxDrafts, cmd.NginxVerbose)
 	if cmd.NginxDryRun {
 		fmt.Fprintln(out, "预览模式（--dry-run），未写入任何站点。")
 		return nil
@@ -256,16 +256,28 @@ func printImportSummary(out io.Writer, ready []model.Site, enabled bool, httpMod
 	fmt.Fprintf(out, "%d 个 TCP/UDP 站点使用四层透传，不执行 HTTP 防护。", streams)
 }
 
-func printNginxPlan(out io.Writer, plan *nginximport.ImportPlan, existing []model.Site, node string, drafts bool) []model.Site {
-	fmt.Fprintf(out, "已扫描 %d 个配置文件：\n", len(plan.ScannedFiles))
-	for _, path := range plan.ScannedFiles {
-		fmt.Fprintln(out, "  ", path)
-	}
-	for _, row := range plan.Report {
-		fmt.Fprintf(out, "  %s:%d %s %s %s\n", row.File, row.Line, row.Scope, row.Directive, row.Detail)
-	}
-	for _, warning := range plan.Warnings {
-		fmt.Fprintln(out, "警告：", warning)
+func printNginxPlan(out io.Writer, plan *nginximport.ImportPlan, existing []model.Site, node string, drafts, verbose bool) []model.Site {
+	summary := newNginxSummary()
+	if verbose {
+		fmt.Fprintf(out, "已扫描 %d 个配置文件：\n", len(plan.ScannedFiles))
+		for _, path := range plan.ScannedFiles {
+			fmt.Fprintln(out, "  ", path)
+		}
+		for _, row := range plan.Report {
+			fmt.Fprintf(out, "  %s:%d %s %s %s\n", row.File, row.Line, row.Scope, row.Directive, row.Detail)
+		}
+		for _, warning := range plan.Warnings {
+			fmt.Fprintln(out, "警告：", warning)
+		}
+	} else {
+		summary.addReport(plan.Report)
+		// Stream servers without a proxy target have a report but no candidate.
+		for _, row := range plan.Report {
+			if row.Status == "unsupported" && row.Directive == "server" {
+				summary.counts["跳过-不支持"]++
+			}
+		}
+		fmt.Fprintf(out, "墨关 MoGate · Nginx 导入\n已扫描 %d 个配置文件，发现 %d 个站点。\n", len(plan.ScannedFiles), len(plan.Candidates)+summary.counts["跳过-不支持"])
 	}
 	var bindings model.ListenerSet
 	for _, s := range existing {
@@ -318,6 +330,10 @@ func printNginxPlan(out io.Writer, plan *nginximport.ImportPlan, existing []mode
 		if s.ForceHTTPS {
 			badge += "/HTTPS 重定向"
 		}
+		if !verbose {
+			summary.site(out, c, status, badge)
+			continue
+		}
 		dest := "未识别到目标"
 		if s.Stream != nil {
 			dest = fmt.Sprintf("%s（%d 条 SNI 分流）", s.Stream.Target, len(s.Stream.SNI))
@@ -356,6 +372,9 @@ func printNginxPlan(out io.Writer, plan *nginximport.ImportPlan, existing []mode
 		for _, warning := range append(c.Warnings, c.Conflicts...) {
 			fmt.Fprintln(out, "  警告：", warning)
 		}
+	}
+	if !verbose {
+		summary.print(out, plan.Warnings)
 	}
 	return ready
 }

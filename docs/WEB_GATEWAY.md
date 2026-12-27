@@ -289,7 +289,7 @@ TCP 与网站主端口或明文跳转监听互斥，UDP 与同端口 HTTP/3 互�
 
 ## 导入与切换
 
-1. 保存原配置和独立回退方案。通过「从 Nginx 导入」粘贴配置或上传文件。也可用 `sudo mogate-ctl import-nginx --dry-run` 预览本机配置。粘贴模式不会访问服务器上的 `include` 文件。扫描模式按原位置展开引用，遇到缺失、循环或过大的引用会告警。
+1. 保存原配置和独立回退方案。通过「从 Nginx 导入」粘贴配置或上传文件。也可用 `sudo mogate-ctl import-nginx --dry-run` 预览本机配置。默认每个站点占一行，相同警告只显示一次，需核对的指令保留文件名和行号。使用 `sudo mogate-ctl import-nginx --dry-run --verbose` 查看扫描文件、路径分流、真实 IP 和逐条转换结果。粘贴模式不会访问服务器上的 `include` 文件。扫描模式按原位置展开引用，遇到缺失、循环或过大的引用会告警。
 2. 查看站点、上游、路径和每条指令的转换结果。`converted` 表示已转换，`changed` 表示行为有差异，`skipped` 需手动复核，`unsupported` 表示该配置无法安全转换。核对域名、证书、部署节点、ACL、目标路径和尾斜杠。保留未迁移配置的原服务，直到对应行为完成验证。
 3. 迁移支持常用 `location`、`root`、目录 `alias`、`index`、`try_files`、`rewrite`、`return`、`map`、`upstream`、代理、日志、应用协议和有限的 `stream` 配置。固定认证 URL 可从专用的精确内部路径转换。域名与监听地址集合均相同的简单 HTTP 跳转可并入 443 站点。嵌套路径、动态回源地址、复杂条件和任意第三方模块需要单独处理。配置转换不会搬运应用文件或自动启动应用进程。四层导入可保留一组允许来源后接 `deny all` 的规则，以及 `hostnames` 映射中的域名和前置通配符。混用多层来源限制或上下行不同限速时请手动核对。参考 [Nginx 四层访问控制](https://nginx.org/en/docs/stream/ngx_stream_access_module.html)和[四层域名映射](https://nginx.org/en/docs/stream/ngx_stream_map_module.html)。
 4. 使用 `sudo mogate-ctl import-nginx --drafts --dry-run` 查看待核对项。去掉 `--dry-run` 并确认后会保存可导入项和禁用草稿。管理员在站点编辑器核对差异后才能启用草稿。冲突和不支持的配置仍会跳过。在空闲端口逐个验证首页、静态资源、API 查询与上传、长连接、认证拒绝、错误页、跳转、缓存和证书。检查上游收到的 URI、Host 和相关标头。四层服务额外检查允许与拒绝来源、SNI 目标和超时。确认后再调整流量入口，保留原配置供回退。

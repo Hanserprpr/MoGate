@@ -355,6 +355,39 @@ func TestNginxStreamSummary(t *testing.T) {
 	}
 }
 
+func TestNginxPreviewSummary(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "nginx.conf")
+	raw := `http {
+  sendfile on;
+  access_log /tmp/access.log;
+  server { listen 192.0.2.1:443 ssl; server_name one.test; location / { proxy_pass http://app; } }
+  server { listen 192.0.2.2:443 ssl; server_name one.test; location / { proxy_pass http://app; } }
+}
+stream {
+  server { listen 7000; }
+}`
+	if err := os.WriteFile(path, []byte(raw), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Parse([]string{"-data-dir", filepath.Join(dir, "data"), "-import-nginx", "-nginx-path", path, "-nginx-dry-run"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	if err := runAdmin(cfg, strings.NewReader(""), &out); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"发现 3 个站点", "可导入 2", "不支持 1", "2 个站点未导入本地证书", "连接与传输", "日志", path + ":8 stream · server", "缺少四层 proxy_pass"} {
+		if strings.Count(out.String(), want) != 1 {
+			t.Errorf("expected %q once in %s", want, out.String())
+		}
+	}
+	if strings.Contains(out.String(), "http 块") || strings.Contains(out.String(), "proxy_pass http://app") {
+		t.Fatal(out.String())
+	}
+}
+
 func TestCLIImportNginx(t *testing.T) {
 	dir := t.TempDir()
 	data := filepath.Join(dir, "db")
@@ -400,7 +433,18 @@ func TestCLIImportNginx(t *testing.T) {
 		}
 		return out.String()
 	}
-	preview := run("-nginx-dry-run", "-nginx-certs")
+	brief := run("-nginx-dry-run", "-nginx-certs")
+	for _, want := range []string{"可导入 4", "冲突 1", "不支持 1", "TLS/本地证书", "HTTPS 重定向", "未匹配", "--verbose", "未写入任何站点"} {
+		if !strings.Contains(brief, want) {
+			t.Errorf("missing %q in %s", want, brief)
+		}
+	}
+	for _, detail := range []string{"[已转换]", "root /var/www", "127.0.0.1:8081", "未导入本地证书"} {
+		if strings.Contains(brief, detail) {
+			t.Errorf("unexpected %q in %s", detail, brief)
+		}
+	}
+	preview := run("-nginx-dry-run", "-nginx-certs", "-nginx-verbose")
 	for _, want := range []string{"已扫描 2", a, b, "未匹配", "root /var/www", "SPA 回退", "alias /var/assets", "缓存 3600 秒", "替换前缀 http://127.0.0.1:8081/v1/", "[可导入]", "[跳过-不支持]", "[跳过-冲突]", "TLS/本地证书", "HTTPS 重定向", "127.0.0.1:8081", "127.0.0.1:8082", "未写入任何站点"} {
 		if !strings.Contains(preview, want) {
 			t.Errorf("missing %q in %s", want, preview)
@@ -505,8 +549,21 @@ func TestCLIReviewableNginxDrafts(t *testing.T) {
 		}
 		return out.String()
 	}
-	if preview := run("-nginx-dry-run"); strings.Count(preview, "[跳过-需核对]") != 2 || strings.Contains(preview, "[可导入]") {
+	preview := run("-nginx-dry-run")
+	if strings.Count(preview, "[跳过-需核对]") != 2 || strings.Contains(preview, "[可导入]") {
 		t.Fatal(preview)
+	}
+	for _, want := range []string{"待核对 2", "不支持 1", "192.0.2.1, 2001:db8::1", "192.0.2.2", "3 个站点未导入本地证书", path + ":2 http · include", "server · deny"} {
+		if strings.Count(preview, want) != 1 {
+			t.Errorf("expected %q once in %s", want, preview)
+		}
+	}
+	if strings.Contains(preview, "[已转换]") || strings.Count(preview, "未展开的 include") != 1 {
+		t.Fatal(preview)
+	}
+	detail := run("-nginx-dry-run", "-nginx-verbose")
+	if strings.Count(detail, "[跳过-需核对]") != 2 || !strings.Contains(detail, "[已转换]") || !strings.Contains(detail, "真实 IP 请求头") || !strings.Contains(detail, "命名 @down") {
+		t.Fatal(detail)
 	}
 	if out := run("-nginx-drafts"); strings.Count(out, "[禁用草稿]") != 2 || !strings.Contains(out, "[跳过-不支持]") || !strings.Contains(out, "已成功导入 2 个站点") {
 		t.Fatal(out)
