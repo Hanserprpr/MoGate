@@ -90,8 +90,7 @@ document.querySelectorAll('.command').forEach(command => {
     clearTimeout(timer);
     button.querySelector('use').setAttribute('href', '#ok');
     button.querySelector('span').textContent = '已复制';
-    const placeholders = ['YOUR_GITHUB_USER', 'mirror.example.org'].filter(item => value.includes(item));
-    announce(placeholders.length ? '已复制，请先替换 ' + placeholders.join(' 和 ') + '。' : '命令已复制');
+    announce('命令已复制');
     timer = setTimeout(() => {
       button.querySelector('use').setAttribute('href', '#copy');
       button.querySelector('span').textContent = '复制';

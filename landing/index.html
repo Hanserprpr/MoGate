@@ -70,8 +70,8 @@
             <p class="hint">支持 Linux amd64 / arm64 <b>·</b> 无需 Docker <b>·</b> <a href="#start">安装说明 <span>↓</span></a></p>
           </div>
           <div id="mirror" role="tabpanel" aria-labelledby="mirror-tab" hidden>
-            <div class="command"><code tabindex="0">curl -fsSL https://raw.githubusercontent.com/Hanserprpr/MoGate/main/deploy/install.sh | sudo env MOGATE_MIRROR=https://mirror.example.org/ bash -s -- --admin-tls --verify-signature</code></div>
-            <p class="hint">请将 mirror.example.org 换成可信镜像，仅加速发布包和校验文件。</p>
+            <div class="command"><code tabindex="0">curl -fsSL https://raw.githubusercontent.com/Hanserprpr/MoGate/main/deploy/install.sh | sudo env MOGATE_MIRROR=https://gh-proxy.com/ bash -s -- --admin-tls --verify-signature</code></div>
+            <p class="hint">默认使用 gh-proxy.com（备用 <code>https://ghproxy.net/</code>）仅加速发布包和校验文件；开启 <code>--verify-signature</code> 需已安装 Cosign，未安装时可改用 <code>--sha256</code> 锁定官方哈希。</p>
           </div>
           <div id="archive" role="tabpanel" aria-labelledby="archive-tab" hidden>
             <div class="command"><code tabindex="0">sha256sum -c --ignore-missing SHA256SUMS &amp;&amp; tar -xzf mogate-linux-amd64.tar.gz &amp;&amp; sudo ./install.sh --admin-tls</code></div>

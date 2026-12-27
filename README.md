@@ -55,11 +55,11 @@ repo=Hanserprpr/MoGate
 curl -fsSL "https://raw.githubusercontent.com/$repo/main/deploy/install.sh" | sudo bash -s -- --repo "$repo" --version v1.0.0 --admin-tls --admin-addr 127.0.0.1:9443 --non-interactive
 ```
 
-省略 `--version` 时下载最新正式版。以下示例需要先安装 Cosign。请替换为支持拼接完整 GitHub URL 的 HTTPS 镜像，安装脚本仍从 GitHub 获取。
+省略 `--version` 时下载最新正式版。以下示例需要先安装 Cosign；默认使用 `https://gh-proxy.com/`（备用 `https://ghproxy.net/` 或自建镜像），仅加速发布包和校验文件，安装脚本仍从 GitHub 获取。
 
 ```bash
 repo=Hanserprpr/MoGate
-curl -fsSL "https://raw.githubusercontent.com/$repo/main/deploy/install.sh" | sudo env MOGATE_REPO="$repo" MOGATE_VERSION=latest MOGATE_MIRROR=https://mirror.example.org/ bash -s -- --admin-tls --verify-signature
+curl -fsSL "https://raw.githubusercontent.com/$repo/main/deploy/install.sh" | sudo env MOGATE_REPO="$repo" MOGATE_VERSION=latest MOGATE_MIRROR=https://gh-proxy.com/ bash -s -- --admin-tls --verify-signature
 ```
 
 在线安装先核对当前架构的发布包与 `SHA256SUMS`，校验通过后才解压。加 `--verify-only` 可在临时目录验证发布包，无需 root，也不会安装服务。仅运行你信任的安装脚本。
