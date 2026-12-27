@@ -13,6 +13,7 @@ import (
 
 	"mogate/internal/engine/authgate"
 	"mogate/internal/engine/challenge"
+	"mogate/internal/engine/coraza"
 	"mogate/internal/engine/geoip"
 	"mogate/internal/engine/waitingroom"
 	"mogate/internal/model"
@@ -100,6 +101,11 @@ func (m *Manager) serve(port int, w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	site := target.site
+	if site.CRSOverride.Enabled && site.CRSOverride.BodyLimitKiB > 1024 && site.Engines.Coraza && r.Body != nil && r.Body != http.NoBody {
+		var release func()
+		r, release = coraza.TrackReplay(r)
+		defer release()
+	}
 	if site.HTTP3Enabled && r.TLS != nil {
 		w.Header().Set("Alt-Svc", h3AltSvc(port))
 	} else if r.ProtoMajor == 3 {
@@ -200,6 +206,12 @@ func (m *Manager) serve(port int, w http.ResponseWriter, r *http.Request) {
 		}
 		if verdict.Action == "" {
 			verdict = m.pipeline.Inspect(site, r, ip)
+			// Capacity pressure is not a client violation. Do not emit an attack
+			// event or feed the adaptive ban list for this transient condition.
+			if verdict.Engine == "coraza" && verdict.RuleID == "inspection-capacity" {
+				http.Error(w, "Service Unavailable", http.StatusServiceUnavailable)
+				return
+			}
 		}
 		if site.WSGRPCInspect && (verdict.Action == "" || verdict.Action == "observe") {
 			if v := m.inspectProtocols(site, r, ip); v.Action != "" {

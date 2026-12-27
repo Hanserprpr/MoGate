@@ -407,6 +407,17 @@ export function CrsFields({ value: c, onChange, errors }: { value: CRSOverride; 
       >
         <NumberInput min={1} max={1000} value={c.anomaly_threshold} onValue={(anomaly_threshold) => onChange({ anomaly_threshold })} />
       </Field>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <Field label="请求体总上限（KiB）" error={errors.crs_body} hint="0 沿用默认 1024 KiB，最高 65536 KiB。">
+          <NumberInput min={0} max={65536} value={c.body_limit_kib ?? 0} onValue={(body_limit_kib) => onChange({ body_limit_kib })} />
+        </Field>
+        <Field label="非文件上限（KiB）" error={errors.crs_non_file} hint="包括 JSON、表单字段和多段边界。0 使用 128 KiB 或更小的总上限。">
+          <NumberInput min={0} max={65536} value={c.non_file_limit_kib ?? 0} onValue={(non_file_limit_kib) => onChange({ non_file_limit_kib })} />
+        </Field>
+      </div>
+      <p className="text-xs leading-5 text-ink-2">
+        代理和上传防护的大小限制仍然生效。允许 64 MiB JSON 时，两项均填 65536，网关请求体上限填 67108864 字节。大请求会增加内存和临时磁盘用量。
+      </p>
       <fieldset>
         <legend className="mb-1.5 text-[13px] font-medium text-ink-2">检测分类</legend>
         <p className="mb-2 text-xs text-ink-3">取消勾选后，本站点不再检测该类攻击。全局已关闭的分类需在攻击防护中开启。</p>

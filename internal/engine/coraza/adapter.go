@@ -4,6 +4,7 @@ package coraza
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"mime"
@@ -75,7 +76,7 @@ func (a *Adapter) ReloadPolicy(policy model.Policy) error {
 	}
 	s := &state{
 		config: config, groups: GroupCounts(groups),
-		base: fingerprint{patches: patches, level: config.ParanoiaLevel, threshold: config.AnomalyThreshold},
+		base: fingerprint{limits: defaultLimits(), patches: patches, level: config.ParanoiaLevel, threshold: config.AnomalyThreshold},
 	}
 	for _, preset := range policy.Presets {
 		if preset.Enabled {
@@ -161,7 +162,8 @@ func (a *Adapter) Detect(site model.Site, r *http.Request, ip string, except fun
 	}
 	// Preserve raw-target rules and evaluate a second view only for nested
 	// encodings. Share one capture, even for large multipart requests.
-	var body []byte
+	var body capturedBody
+	defer body.finish(r)
 	verify := a.verifier.Load()
 	if v := s.inspect(verify, rules, site, r, ip, except, uri, &body); v.Action != "" || normalized == uri {
 		return v
@@ -169,7 +171,7 @@ func (a *Adapter) Detect(site model.Site, r *http.Request, ip string, except fun
 	return s.inspect(verify, rules, site, r, ip, except, normalized, &body)
 }
 
-func (s *state) inspect(verify *fpVerifier, rules *compiled, site model.Site, r *http.Request, ip string, except func(string) bool, uri string, body *[]byte) model.Verdict {
+func (s *state) inspect(verify *fpVerifier, rules *compiled, site model.Site, r *http.Request, ip string, except func(string) bool, uri string, body *capturedBody) model.Verdict {
 	ids := exemptRuleIDs(r.Context())
 	checkArgs := !slices.Contains(ids, 200006) && (except == nil || !except("200006"))
 	// Count before ProcessURI can discard excess arguments. The wire target
@@ -236,35 +238,42 @@ func (s *state) inspect(verify *fpVerifier, rules *compiled, site model.Site, r 
 		return verdict(tx, in, except, verify, site, r)
 	}
 	if r.Body != nil && r.Body != http.NoBody && tx.IsRequestBodyAccessible() {
-		if r.ContentLength > maxBody {
+		limit := rules.limits.total
+		if rules.limits.nonFile < limit && !isMultipart(r.Header.Get("Content-Type")) {
+			limit = rules.limits.nonFile
+		}
+		if r.ContentLength > int64(limit) {
 			return bodyError(http.StatusRequestEntityTooLarge)
 		}
-		if *body == nil {
-			data, err := capture(r)
+		if body.data == nil {
+			data, err := body.capture(r, limit)
+			if err == errInspectionBusy {
+				return model.Verdict{Engine: "coraza", RuleID: "inspection-capacity", RuleMsg: "Large request inspection busy", Action: "block", StatusCode: http.StatusServiceUnavailable}
+			}
 			if err != nil {
 				return bodyError(http.StatusBadRequest)
 			}
-			if len(data) > maxBody || exceedsNonFileLimit(data, r.Header.Get("Content-Type")) {
+			if len(data) > limit || exceedsNonFileLimit(data, r.Header.Get("Content-Type"), rules.limits.nonFile) {
 				return bodyError(http.StatusRequestEntityTooLarge)
 			}
-			*body = data
+			body.data = data
 		}
-		if checkArgs && len(*body) > 0 {
+		if checkArgs && len(body.data) > 0 {
 			media, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
-			if media == "application/x-www-form-urlencoded" && queryArgs+bytes.Count(*body, []byte("&"))+1 > maxArgs {
+			if media == "application/x-www-form-urlencoded" && queryArgs+bytes.Count(body.data, []byte("&"))+1 > maxArgs {
 				return argumentLimitError()
 			}
 		}
 		// Check external declarations and schema references before the
 		// XML processor consumes the bounded body and populates ARGS.
-		if bytes.Contains(*body, []byte("<")) && externalDTD.Match(*body) && (except == nil || !except("xxe-external-dtd")) {
+		if bytes.Contains(body.data, []byte("<")) && externalDTD.Match(body.data) && (except == nil || !except("xxe-external-dtd")) {
 			return model.Verdict{Engine: "coraza", AttackType: "XXE", RuleID: "xxe-external-dtd", RuleMsg: "External XML document type or schema", Action: "block", StatusCode: 403}
 		}
-		in, n, err := tx.WriteRequestBody(*body)
+		in, n, err := tx.WriteRequestBody(body.data)
 		if in != nil {
 			return verdict(tx, in, except, verify, site, r)
 		}
-		if err != nil || n != len(*body) {
+		if err != nil || n != len(body.data) {
 			return bodyError(http.StatusBadRequest)
 		}
 	}
@@ -298,9 +307,100 @@ type readFailure struct{ err error }
 
 func (e readFailure) Read([]byte) (int, error) { return 0, e.err }
 
-func capture(r *http.Request) ([]byte, error) {
+func isMultipart(contentType string) bool {
+	media, params, err := mime.ParseMediaType(contentType)
+	return err == nil && media == "multipart/form-data" && params["boundary"] != ""
+}
+
+// Limit concurrent large inspections across sites and reloads. Small requests
+// use the original path. The reservation covers both URI passes.
+const inspectionBudget = 64 << 20
+
+var inspecting atomic.Int64
+var errInspectionBusy = errors.New("large request inspection busy")
+
+type capturedBody struct {
+	data     []byte
+	reserved int64
+}
+
+func reserveInspection(size int64) bool {
+	for {
+		used := inspecting.Load()
+		if used+size > inspectionBudget {
+			return false
+		}
+		if inspecting.CompareAndSwap(used, used+size) {
+			return true
+		}
+	}
+}
+
+type budgetKey struct{}
+
+// TrackReplay keeps the large-body reservation through downstream processing.
+// The handler owns cleanup even if a later stage replaces the replay reader,
+// responds locally or leaves the body unread.
+func TrackReplay(r *http.Request) (*http.Request, func()) {
+	var held int64
+	ctx := context.WithValue(r.Context(), budgetKey{}, &held)
+	return r.WithContext(ctx), func() {
+		if held != 0 {
+			inspecting.Add(-held)
+			held = 0
+		}
+	}
+}
+
+func (b *capturedBody) finish(r *http.Request) {
+	if b.reserved == 0 {
+		return
+	}
+	if held, ok := r.Context().Value(budgetKey{}).(*int64); ok {
+		*held += b.reserved
+	} else {
+		inspecting.Add(-b.reserved)
+	}
+}
+
+func (b *capturedBody) capture(r *http.Request, limit int) ([]byte, error) {
 	src := r.Body
-	data, err := io.ReadAll(io.LimitReader(src, maxBody+1))
+	data, err := io.ReadAll(io.LimitReader(src, int64(min(maxBody, limit))+1))
+	if err == nil && len(data) > maxBody && limit > maxBody {
+		// Reserve only after receiving more than the default limit. For chunked
+		// requests the declared size is unknown, so charge the configured maximum.
+		size := int64(limit)
+		if r.ContentLength > maxBody && r.ContentLength <= size {
+			size = r.ContentLength
+		}
+		if !reserveInspection(size) {
+			r.Body = replay{io.MultiReader(bytes.NewReader(data), src), src}
+			return nil, errInspectionBusy
+		}
+		b.reserved = size
+		// Grow only as bytes arrive. A short chunked request must not allocate
+		// the full configured ceiling. Keep a single extra byte to detect overflow.
+		for len(data) < int(size)+1 {
+			if len(data) == cap(data) {
+				grown := make([]byte, len(data), min(2*cap(data), int(size)+1))
+				copy(grown, data)
+				data = grown
+			}
+			n, readErr := src.Read(data[len(data):min(cap(data), int(size)+1)])
+			data = data[:len(data)+n]
+			if readErr != nil {
+				if readErr != io.EOF {
+					err = readErr
+				}
+				break
+			}
+		}
+		if err == nil && int64(len(data)) > size && size < int64(limit) {
+			// A reader that contradicts Content-Length must never grow past its reservation.
+			r.Body = replay{io.MultiReader(bytes.NewReader(data), src), src}
+			return nil, io.ErrUnexpectedEOF
+		}
+	}
 	var tail io.Reader = src
 	if err != nil {
 		tail = readFailure{err}
@@ -312,8 +412,8 @@ func capture(r *http.Request) ([]byte, error) {
 
 // Coraza 3.9 parses SecRequestBodyNoFilesLimit but does not enforce it.
 // Only larger multipart uploads need a pass to subtract actual file bytes.
-func exceedsNonFileLimit(data []byte, contentType string) bool {
-	if len(data) <= maxNonFile {
+func exceedsNonFileLimit(data []byte, contentType string, limit int) bool {
+	if len(data) <= limit {
 		return false
 	}
 	media, params, err := mime.ParseMediaType(contentType)
@@ -325,7 +425,7 @@ func exceedsNonFileLimit(data []byte, contentType string) bool {
 	for {
 		part, err := reader.NextRawPart()
 		if err == io.EOF {
-			return nonFile > maxNonFile
+			return nonFile > int64(limit)
 		}
 		if err != nil {
 			return true

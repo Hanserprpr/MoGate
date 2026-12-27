@@ -290,6 +290,14 @@ func (p *Pipeline) Inspect(site model.Site, r *http.Request, ip string) model.Ve
 			r.Body = view.Body
 		}
 		if v.Action != "" {
+			if d.name == "coraza" && v.RuleID == "inspection-capacity" {
+				// Do not attribute local resource pressure to the visitor. Observe
+				// mode still runs later detectors and retains any prior observation.
+				if site.Mode == "protect" {
+					return v
+				}
+				continue
+			}
 			if v.Action == "block" && v.RuleID != "vibe-adaptive-ban" {
 				switch d.name {
 				case "vibeguard", "apishield", "custom", "coraza", "semantic":

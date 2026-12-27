@@ -41,6 +41,8 @@ type HealthCheckConfig struct {
 }
 
 type CRSOverride struct {
+	BodyLimitKiB     int      `json:"body_limit_kib,omitempty"`
+	NonFileLimitKiB  int      `json:"non_file_limit_kib,omitempty"`
 	Enabled          bool     `json:"enabled"`
 	ParanoiaLevel    int      `json:"paranoia_level"`
 	AnomalyThreshold int      `json:"anomaly_threshold"`

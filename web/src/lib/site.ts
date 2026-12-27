@@ -65,7 +65,10 @@ export const roomStats = (s: Pick<Site, 'waiting_room_stats'>) => ({
 })
 
 export const DEFAULT_HEALTH_CHECK: HealthCheckConfig = { enabled: false, path: '/', interval_sec: 15, timeout_sec: 3 }
-export const DEFAULT_CRS: CRSOverride = { enabled: false, paranoia_level: 1, anomaly_threshold: 5, disabled_groups: [] }
+export const DEFAULT_CRS: CRSOverride = {
+  enabled: false, paranoia_level: 1, anomaly_threshold: 5, disabled_groups: [],
+  body_limit_kib: 0, non_file_limit_kib: 0,
+}
 export const DEFAULT_GEO: GeoRuleConfig = { enabled: false, mode: 'blacklist', countries: [], action: 'block' }
 export const DEFAULT_POW: BotChallengeConfig = { enabled: false, mode: 'pow', difficulty: 16, ttl_sec: 1800, always_on: false }
 export const DEFAULT_VIBE_GUARD: VibeGuardConfig = {
@@ -276,7 +279,13 @@ export const healthErrors = (h: HealthCheckConfig) => ({
   hc_timeout: !inRange(h.timeout_sec, 1, 300) && '请填写 1 到 300 的整数',
 })
 
-export const crsErrors = (c: CRSOverride) => ({ crs_threshold: !inRange(c.anomaly_threshold, 1, 1000) && '请填写 1 到 1000 的整数' })
+export const crsErrors = (c: CRSOverride) => ({
+  crs_threshold: !inRange(c.anomaly_threshold, 1, 1000) && '请填写 1 到 1000 的整数',
+  crs_body: !inRange(c.body_limit_kib ?? 0, 0, 65536) && '请填写 0 到 65536 的整数',
+  crs_non_file: !inRange(c.non_file_limit_kib ?? 0, 0, 65536)
+    ? '请填写 0 到 65536 的整数'
+    : (c.non_file_limit_kib ?? 0) > (c.body_limit_kib || 1024) && '非文件上限不能超过请求体总上限',
+})
 
 /** 白名单为空等于拒绝所有公网访问，黑名单为空则没有效果 */
 export const geoErrors = (g: GeoRuleConfig) => ({ geo_countries: !g.countries.length && (g.mode === 'whitelist' ? '请至少选择一个允许访问的地区，否则所有公网访客都会被处置' : '请至少选择一个要限制的地区') })

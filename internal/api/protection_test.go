@@ -197,3 +197,26 @@ func TestSiteUpstreamStatsAndLegacyEdit(t *testing.T) {
 	}
 	f.probe("/", 200)
 }
+
+func TestSiteBodyLimitAPI(t *testing.T) {
+	f := setup(t)
+	site := f.call("PUT", "/sites/site-1", `{"crs_override":{"enabled":true,"body_limit_kib":65536,"non_file_limit_kib":65536}}`, 200)
+	crs := site["crs_override"].(map[string]any)
+	if crs["body_limit_kib"] != float64(65536) || crs["non_file_limit_kib"] != float64(65536) {
+		t.Fatal(crs)
+	}
+	kept := f.call("PUT", "/sites/site-1", `{"crs_override":{"anomaly_threshold":6}}`, 200)["crs_override"].(map[string]any)
+	if kept["body_limit_kib"] != float64(65536) || kept["non_file_limit_kib"] != float64(65536) {
+		t.Fatal(kept)
+	}
+	f.call("PUT", "/sites/site-1", `{"crs_override":{"body_limit_kib":0,"non_file_limit_kib":0}}`, 200)
+	reset := f.call("PUT", "/sites/site-1", `{"crs_override":{"anomaly_threshold":5}}`, 200)["crs_override"].(map[string]any)
+	for _, key := range []string{"body_limit_kib", "non_file_limit_kib"} {
+		if value, ok := reset[key]; ok && value != float64(0) {
+			t.Fatal(reset)
+		}
+	}
+	for _, body := range []string{`{"crs_override":{"body_limit_kib":-1}}`, `{"crs_override":{"non_file_limit_kib":65537}}`, `{"crs_override":{"body_limit_kib":512,"non_file_limit_kib":513}}`} {
+		f.call("PUT", "/sites/site-1", body, 400)
+	}
+}

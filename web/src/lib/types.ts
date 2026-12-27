@@ -218,6 +218,8 @@ export interface HealthCheckConfig {
 }
 
 export interface CRSOverride {
+  body_limit_kib?: number
+  non_file_limit_kib?: number
   enabled: boolean
   paranoia_level: number
   anomaly_threshold: number

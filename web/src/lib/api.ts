@@ -85,6 +85,7 @@ const MESSAGES: Record<string, string> = {
   'upstream required': '请添加静态目录、代理路径或默认上游',
   'invalid lb_strategy': '负载均衡策略无效',
   'invalid health_check path, interval_sec or timeout_sec': '健康检查配置无效：路径需以 / 开头，间隔与超时需大于 0',
+  'invalid crs_override body limits': '请检查站点 CRS 请求体上限，非文件上限不能超过总上限',
   'invalid crs_override paranoia_level or anomaly_threshold': '站点独立 CRS 配置无效，请检查偏执等级与评分阈值',
   'invalid bot_challenge mode, difficulty (12-22) or ttl_sec': '人机验证配置无效，请检查难度与通行有效期',
   'unsupported backup version': '备份文件的版本与当前系统不兼容，请使用同版本导出的文件',

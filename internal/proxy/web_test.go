@@ -587,3 +587,135 @@ func TestWebRetryKeepsSanitizedQuery(t *testing.T) {
 		t.Fatal(body)
 	}
 }
+
+func TestSiteBodyLimitAndOriginHeaders(t *testing.T) {
+	m, _ := setup(t)
+	var calls atomic.Int32
+	payload := strings.Repeat(" ", (1<<20)+15) + `{"description":"` + strings.Repeat("a", 150000) + `"}`
+	origin := localOrigin(t, func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		b, err := io.ReadAll(r.Body)
+		if err != nil || string(b) != payload || r.Host != "app.local" || r.URL.RequestURI() != "/save?q=1" || len(r.Header.Values("X-Origin-Verify")) != 0 {
+			t.Errorf("origin got %s %s, %d bytes, error %v", r.Host, r.URL, len(b), err)
+		}
+		w.WriteHeader(204)
+	})
+	site := siteFor(t, origin)
+	site.Engines = model.Engines{Coraza: true, Semantic: true}
+	site.Web = &model.WebConfig{HTTPPolicy: model.HTTPPolicy{Proxy: model.ProxyOptions{MaxBodyBytes: 64 << 20}}}
+	site.Routes = []model.PathRoute{{Path: "/api/", StripPrefix: true, Upstreams: []model.Upstream{{URL: origin + "/"}}, Policy: &model.HTTPPolicy{RequestHeaders: []model.HeaderRule{{Name: "X-Origin-Verify", Op: "remove"}, {Name: "Host", Op: "set", Value: "$host"}}}}}
+	site.CRSOverride = model.CRSOverride{Enabled: true, ParanoiaLevel: 1, AnomalyThreshold: 5, BodyLimitKiB: 65536, NonFileLimitKiB: 65536}
+	if err := m.pipeline.Reload(model.Policy{Sites: []model.Site{site}, Coraza: model.CorazaConfig{Enabled: true, ParanoiaLevel: 1, AnomalyThreshold: 5}, Semantic: model.DefaultSemanticConfig()}); err != nil {
+		t.Fatal(err)
+	}
+	load(t, m, site)
+	send := func(want int) {
+		t.Helper()
+		r, err := http.NewRequest("POST", fmt.Sprintf("http://127.0.0.1:%d/api/save?q=1", site.ListenPort), strings.NewReader(payload))
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Host = "APP.local:80"
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("Accept", "*/*")
+		r.Header.Set("User-Agent", "Browser")
+		r.Header.Set("X-Origin-Verify", "sample")
+		resp, err := http.DefaultClient.Do(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != want {
+			t.Fatalf("got %d, want %d", resp.StatusCode, want)
+		}
+	}
+	send(204)
+	site.Web.HTTPPolicy.Proxy.MaxBodyBytes = 1024
+	load(t, m, site)
+	send(413)
+	if calls.Load() != 1 {
+		t.Fatalf("origin received %d calls", calls.Load())
+	}
+}
+
+// Unknown-length requests reserve the configured ceiling once they exceed
+// 1 MiB. Keep one in flight to exercise both policies without a large fixture.
+func TestLargeBodyReplayBudget(t *testing.T) {
+	m, sink := setup(t)
+	entered, release := make(chan struct{}), make(chan struct{})
+	payload := strings.Repeat(" ", 1<<20) + "{}"
+	origin := localOrigin(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/slow" {
+			close(entered)
+			select {
+			case <-release:
+			case <-r.Context().Done():
+				return
+			}
+		}
+		b, err := io.ReadAll(r.Body)
+		if err != nil || string(b) != payload {
+			t.Errorf("origin received %d bytes: %v", len(b), err)
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+	protected := siteFor(t, origin)
+	protected.Engines.Coraza = true
+	protected.CRSOverride = model.CRSOverride{Enabled: true, ParanoiaLevel: 1, AnomalyThreshold: 5, BodyLimitKiB: 65536, NonFileLimitKiB: 65536}
+	observed := protected
+	observed.ID, observed.Mode, observed.Domains = "observe", "observe", []string{"audit.local"}
+	sites := []model.Site{protected, observed}
+	if err := m.pipeline.Reload(model.Policy{Sites: sites, Coraza: model.CorazaConfig{Enabled: true, ParanoiaLevel: 1, AnomalyThreshold: 5}}); err != nil {
+		t.Fatal(err)
+	}
+	load(t, m, sites...)
+	client := http.Client{Timeout: 15 * time.Second}
+	send := func(host, path string) int {
+		r, err := http.NewRequest("POST", fmt.Sprintf("http://127.0.0.1:%d%s", protected.ListenPort, path), io.NopCloser(strings.NewReader(payload)))
+		if err != nil {
+			t.Error(err)
+			return -1
+		}
+		r.Host = host
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("User-Agent", "Browser")
+		r.Header.Set("Accept", "*/*")
+		resp, err := client.Do(r)
+		if err != nil {
+			t.Error(err)
+			return -1
+		}
+		defer resp.Body.Close()
+		io.Copy(io.Discard, resp.Body)
+		return resp.StatusCode
+	}
+	done := make(chan int, 1)
+	go func() { done <- send("app.local", "/slow") }()
+	func() {
+		defer close(release)
+		select {
+		case <-entered:
+		case code := <-done:
+			t.Fatalf("slow request ended early: %d", code)
+		case <-time.After(10 * time.Second):
+			t.Fatal("origin not reached")
+		}
+		if code := send("app.local", "/busy"); code != 503 {
+			t.Errorf("protect: %d", code)
+		}
+		if code := send("audit.local", "/observe"); code != 204 {
+			t.Errorf("observe: %d", code)
+		}
+	}()
+	if code := <-done; code != 204 {
+		t.Fatalf("slow: %d", code)
+	}
+	if code := send("app.local", "/after"); code != 204 {
+		t.Fatalf("budget not released: %d", code)
+	}
+	select {
+	case e := <-sink.events:
+		t.Errorf("unexpected attack event: %+v", e)
+	default:
+	}
+}

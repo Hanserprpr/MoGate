@@ -118,14 +118,48 @@ var groupBits = func() map[string]uint64 {
 	return bits
 }()
 
+// Limits are part of the compiled WAF identity. Zero selects the legacy limits.
+type bodyLimits struct {
+	total, nonFile int
+	inclusive      bool
+}
+
+func defaultLimits() bodyLimits { return bodyLimits{total: maxBody, nonFile: maxNonFile} }
+
+func limitsFor(c model.CRSOverride) (bodyLimits, error) {
+	if c.BodyLimitKiB < 0 || c.BodyLimitKiB > 65536 || c.NonFileLimitKiB < 0 || c.NonFileLimitKiB > 65536 {
+		return bodyLimits{}, fmt.Errorf("invalid crs_override body limits")
+	}
+	b := defaultLimits()
+	if c.BodyLimitKiB != 0 {
+		b.total = c.BodyLimitKiB << 10
+		b.inclusive = true
+		b.nonFile = min(b.total, maxNonFile)
+	}
+	if c.NonFileLimitKiB != 0 {
+		b.nonFile = c.NonFileLimitKiB << 10
+		b.inclusive = true
+	}
+	if b.nonFile > b.total {
+		return bodyLimits{}, fmt.Errorf("invalid crs_override body limits")
+	}
+	return b, nil
+}
+
 type fingerprint struct {
+	limits           bodyLimits
 	patches          string
 	level, threshold int
 	disabled         uint64
 }
 
 func (f fingerprint) override(c model.CRSOverride) (fingerprint, error) {
+	limits, err := limitsFor(c)
+	if err != nil {
+		return f, err
+	}
 	if c.Enabled {
+		f.limits = limits
 		f.level, f.threshold = c.ParanoiaLevel, c.AnomalyThreshold
 	}
 	for _, id := range c.DisabledGroups {
@@ -178,9 +212,10 @@ SecAction "id:100001,phase:1,pass,nolog,t:none,setvar:'tx.allowed_methods=GET HE
 // also coalesces concurrent builds across snapshots, without retaining CRS
 // instances after the last site using a fingerprint is removed.
 type compiled struct {
-	key   string
-	waf   waf.WAF
-	count int
+	limits bodyLimits
+	key    string
+	waf    waf.WAF
+	count  int
 	// Direct callers can provide an exemption predicate without numeric IDs.
 	// Cache the strings once, excluding the generic CRS score evaluators.
 	ruleIDs []string
@@ -192,6 +227,9 @@ var cache = struct {
 }{entries: make(map[fingerprint]weak.Pointer[compiled])}
 
 func compile(f fingerprint) (*compiled, error) {
+	if f.limits.total == 0 {
+		f.limits = defaultLimits()
+	}
 	if f.level < 1 || f.level > 4 || f.threshold < 1 {
 		return nil, fmt.Errorf("invalid Coraza paranoia_level or anomaly_threshold")
 	}
@@ -210,7 +248,14 @@ func compile(f fingerprint) (*compiled, error) {
 		return nil, err
 	}
 	var text strings.Builder
-	fmt.Fprintf(&text, directives, maxArgs, maxBody, maxNonFile, maxNonFile, maxArgs, f.level, f.level, f.threshold)
+	// Coraza 3.9 rejects writes >= SecRequestBodyLimit. The connector
+	// enforces the inclusive byte limit first. Keep its disk spill threshold
+	// independent of the maximum accepted JSON size.
+	engineLimit := f.limits.total
+	if f.limits.inclusive {
+		engineLimit++ // Preserve old policies exactly unless a limit was selected.
+	}
+	fmt.Fprintf(&text, directives, maxArgs, engineLimit, f.limits.nonFile, min(maxNonFile, f.limits.total), maxArgs, f.level, f.level, f.threshold)
 	text.WriteString(f.patches)
 	for _, file := range files {
 		if f.disabled&groupBits[file.group] == 0 {
@@ -234,7 +279,7 @@ func compile(f fingerprint) (*compiled, error) {
 	if err != nil {
 		return nil, fmt.Errorf("compile Coraza CRS: %w", err)
 	}
-	next := &compiled{key: key, waf: instance, count: count, ruleIDs: ruleIDs}
+	next := &compiled{limits: f.limits, key: key, waf: instance, count: count, ruleIDs: ruleIDs}
 	// Multiple adapters and in-flight requests may still reference the
 	// previous generation after eviction. Release shared regex ownership
 	// once the final reference to that generation disappears.
