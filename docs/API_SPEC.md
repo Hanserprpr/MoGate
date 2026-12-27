@@ -198,7 +198,15 @@ Site 对象：
 | `POST /api/v1/sites/:id/cache/clear` | 管理员或运维员清空本机站点缓存与命中统计，返回与 runtime 相同的结构，不修改策略版本 |
 | `GET /api/v1/sites/:id/access-logs` | `items` 为按时间倒序读取的访问记录，`limited` 表示达到读取上限，`dropped` 和 `write_errors` 为进程级丢弃和写入失败计数 |
 
-日志查询参数 `limit` 默认 100，范围 1–500。`status` 精确匹配 100–599。`q` 最长 512 字节，忽略大小写查询 IP、域名、URI、方法、上游或请求 ID。每次最多读取最近 8 MiB。访问日志和缓存清理均只适用于本机 HTTP 站点。
+日志查询参数 `limit` 默认 100，范围 1–500。`status` 精确匹配 100–599。`q` 最长 512 字节，忽略大小写查询 IP、域名、URI、方法、上游或请求 ID。每次最多读取最近 8 MiB。远程日志最多 100 条，筛选前去掉查询参数、自定义行及 User-Agent。缓存清理仅限本机 HTTP 站点。
+
+#### 远程运行监控（v1.5.2）
+
+- 单节点站点自动定位到所属节点。全网部署的站点默认查看本机，可为运行详情与访问日志传入 `node_id` 指定某个节点。其他站点不允许跨节点查看。
+- 运行详情含已应用的 `enabled`、`listeners[]`（协议、地址及 `listening`）、`origins[]`（路径、地址、`healthy`、`latency_ms` 和 `last_error`）。`healthy: null` 表示没有探测结果。回源最多 128 条，截断时 `limited` 为真。
+- 远程响应含 `remote`，其中 `node_id/node_name/status/last_seen_at` 为节点信息，`applied_revision/desired_revision/sync_requested/last_error` 为节点级同步信息，`sampled_at` 为主控收到报告的时间，`message` 提供状态说明。缺少报告时不返回虚构的零值。
+- `remote.state` 为 `pending` 时可每 2–3 秒重查；`ready` 后运行详情可每 10 秒重查。超过 25 秒或报告策略版本与目标不一致时标记 `stale`。其他状态为 `unsupported`（节点需升级）、`offline`（超过 45 秒无心跳）、`missing`（节点不存在）和 `error`（采集失败或超时）。日志查询只采集一次，重新查询用 `refresh=1`，轮询时省略。
+- 支持监控的节点通过 `POST /api/v1/fleet/heartbeat` 声明 `runtime_capable`，从响应的 `runtime_queries` 领取本节点的待采集任务。随后使用节点凭据向 `POST /api/v1/fleet/runtime` 回传匹配任务和站点 ID 的单份报告，最大 256 KiB。主控仅在内存中保留短期结果。运行订阅停止刷新 35 秒后失效，日志查询有效期 35 秒。每节点最多 8 项，全局最多 128 项，超限返回 HTTP 429。
 
 每条记录包含 `time`、`id`、`ip`、`host`、`method`、`uri`、`protocol`、`status`、`received`、`sent` 和 `duration_ms`。可选字段包括 `origin`、`origin_ms`、`attempts`、`cache`、`blocked`、`user_agent` 与自定义文本 `line`。收发计数按正文的字节数统计。
 

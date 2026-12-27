@@ -15,6 +15,8 @@ import (
 	"mogate/internal/model"
 )
 
+const maxRuntimeQueries = 8
+
 type AgentOptions struct {
 	Config             model.FleetAgentConfig
 	Version            string
@@ -25,13 +27,15 @@ type AgentOptions struct {
 	DynamicBans        func() []model.FleetBan
 	ApplyGlobalBans    func([]model.FleetBan) error
 	ApplySnapshot      func(model.FleetSnapshot) error
+	RuntimeReport      func(context.Context, model.FleetRuntimeQuery) (any, error)
 }
 
 type Agent struct {
-	opts   AgentOptions
-	client *http.Client
-	bans   chan struct{}
-	events chan model.AttackEvent
+	opts    AgentOptions
+	client  *http.Client
+	bans    chan struct{}
+	events  chan model.AttackEvent
+	queries chan model.FleetRuntimeQuery
 
 	once   sync.Once
 	cancel context.CancelFunc
@@ -58,16 +62,23 @@ func NewAgent(opts AgentOptions) (*Agent, error) {
 	if opts.EventFlushInterval <= 0 {
 		opts.EventFlushInterval = 3 * time.Second
 	}
-	return &Agent{opts: opts, client: client, bans: make(chan struct{}, 1), events: make(chan model.AttackEvent, 512)}, nil
+	a := &Agent{opts: opts, client: client, bans: make(chan struct{}, 1), events: make(chan model.AttackEvent, 512)}
+	if opts.RuntimeReport != nil {
+		a.queries = make(chan model.FleetRuntimeQuery, maxRuntimeQueries)
+	}
+	return a, nil
 }
 
-// Start starts both workers once. Close prevents subsequent starts.
+// Start starts each worker once. Close prevents subsequent starts.
 func (a *Agent) Start(parent context.Context) {
 	a.once.Do(func() {
 		ctx, cancel := context.WithCancel(parent)
 		a.cancel = cancel
 		a.wg.Go(func() { a.heartbeats(ctx) })
 		a.wg.Go(func() { a.flushEvents(ctx) })
+		if a.queries != nil {
+			a.wg.Go(func() { a.runtimeReports(ctx) })
+		}
 	})
 }
 
@@ -151,7 +162,8 @@ func (a *Agent) heartbeats(ctx context.Context) {
 
 func (a *Agent) heartbeat(ctx context.Context) error {
 	req := model.FleetHeartbeatRequest{
-		Version: a.opts.Version, EngineVersion: a.opts.EngineVersion, OSArch: osArch,
+		RuntimeCapable: a.queries != nil,
+		Version:        a.opts.Version, EngineVersion: a.opts.EngineVersion, OSArch: osArch,
 		AppliedRevision: a.appliedRevision, LastError: a.lastError, KnownBansHash: a.knownBansHash,
 	}
 	if a.opts.Metrics != nil {
@@ -179,12 +191,61 @@ func (a *Agent) heartbeat(ctx context.Context) error {
 		// A forced sync may have failed even when the revision was unchanged.
 		a.retrySnapshot = syncErr != nil
 	}
+	// Sample the active configuration after the sync attempt, including
+	// the previous configuration when the new listeners could not bind.
+	if a.queries != nil {
+		a.enqueueRuntime(resp.RuntimeQueries)
+	}
 	err := errors.Join(syncErr, banErr)
 	a.lastError = ""
 	if err != nil {
 		a.lastError = boundedError(err)
 	}
 	return err
+}
+
+// An unavailable monitor must never block policy application or event delivery.
+func (a *Agent) enqueueRuntime(queries []model.FleetRuntimeQuery) {
+	for _, q := range queries[:min(len(queries), maxRuntimeQueries)] {
+		if q.ID == "" || q.SiteID == "" || len(q.ID) > 512 || len(q.SiteID) > 512 || len(q.Keyword) > 512 {
+			continue
+		}
+		select {
+		case a.queries <- q:
+		default:
+			return // The Hub can ask again on the next heartbeat.
+		}
+	}
+}
+
+func (a *Agent) runtimeReports(ctx context.Context) {
+	var warnings warningLimiter
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case q := <-a.queries:
+			if ctx.Err() != nil {
+				return
+			}
+			if !a.uploadRuntime(ctx, q) && ctx.Err() == nil {
+				// The report and callback errors may contain private log data.
+				warnings.warn(errors.New("runtime report unavailable or upload failed"))
+			}
+		}
+	}
+}
+
+func (a *Agent) uploadRuntime(ctx context.Context, q model.FleetRuntimeQuery) bool {
+	data, err := a.opts.RuntimeReport(ctx, q)
+	if err != nil || data == nil {
+		return false
+	}
+	raw, err := json.Marshal(data)
+	if err != nil || len(raw) > 1<<20 {
+		return false
+	}
+	return send(ctx, a.client, a.opts.Config, "runtime", raw, nil) == nil
 }
 
 func (a *Agent) syncSnapshot(ctx context.Context) error {

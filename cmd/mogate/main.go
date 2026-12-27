@@ -145,6 +145,9 @@ func run(ctx context.Context, cfg config.Config) (result error) {
 			DynamicBans:     pipeline.DynamicBans,
 			ApplyGlobalBans: pipeline.SetFleetBans,
 			ApplySnapshot:   func(snap model.FleetSnapshot) error { return control.ApplyFleetSnapshot(snap) },
+			RuntimeReport: func(ctx context.Context, query model.FleetRuntimeQuery) (any, error) {
+				return control.FleetRuntimeReport(ctx, query)
+			},
 		})
 		if err != nil {
 			return err

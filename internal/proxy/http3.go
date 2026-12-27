@@ -8,6 +8,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"sync/atomic"
 	"time"
 
 	"github.com/quic-go/quic-go"
@@ -15,8 +16,9 @@ import (
 )
 
 type h3Listener struct {
-	conn   net.PacketConn
-	server *http3.Server
+	stopped atomic.Bool
+	conn    net.PacketConn
+	server  *http3.Server
 }
 
 func h3AltSvc(port int) string {
@@ -87,6 +89,7 @@ func (m *Manager) commitH3(next routingTable, pending map[endpoint]*h3Listener) 
 		}
 		m.http3[key] = h
 		go func() {
+			defer h.stopped.Store(true)
 			if err := h.server.Serve(h.conn); err != nil && !errors.Is(err, http.ErrServerClosed) && !errors.Is(err, net.ErrClosed) {
 				log.Printf("HTTP/3 listener %s stopped: %v", key, err)
 			}

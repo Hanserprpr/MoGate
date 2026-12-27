@@ -26,10 +26,11 @@ type streamKey struct {
 	endpoint
 }
 type streamSocket struct {
-	tcp  net.Listener
-	udp  *net.UDPConn
-	rule atomic.Pointer[streamRule]
-	wg   sync.WaitGroup
+	stopped atomic.Bool
+	tcp     net.Listener
+	udp     *net.UDPConn
+	rule    atomic.Pointer[streamRule]
+	wg      sync.WaitGroup
 }
 type streamRule struct {
 	siteID                             string
@@ -233,6 +234,7 @@ func (m *Manager) commitStreams(next map[streamKey]*streamRule, pending map[stre
 }
 
 func (m *Manager) serveTCP(s *streamSocket) {
+	defer s.stopped.Store(true)
 	for {
 		raw, err := s.tcp.Accept()
 		if err != nil {
@@ -382,6 +384,7 @@ func (r *streamRule) handleTCP(client net.Conn, raw *net.TCPConn) {
 }
 
 func (s *streamSocket) serveUDP() {
+	defer s.stopped.Store(true)
 	buf := make([]byte, 65535)
 	for {
 		n, peer, err := s.udp.ReadFromUDPAddrPort(buf)

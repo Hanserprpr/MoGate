@@ -228,6 +228,7 @@ func (s *Server) deleteFleetNode(r *http.Request) (any, error) {
 		return nil, err
 	}
 	delete(s.fleetBans.reports, id)
+	s.runtimeReports.forget(id)
 	_, _, err := s.refreshFleetBans()
 	return struct{}{}, err
 }
@@ -247,6 +248,8 @@ func (s *Server) serveFleetNode(w http.ResponseWriter, r *http.Request) bool {
 		fn = s.fleetSnapshot
 	case "POST /api/v1/fleet/import-nginx":
 		fn = s.fleetImportNginx
+	case "POST /api/v1/fleet/runtime":
+		fn = s.receiveRuntime
 	case "POST /api/v1/fleet/events":
 		fn = s.fleetEvents
 	default:
@@ -515,6 +518,7 @@ func (s *Server) fleetHeartbeat(r *http.Request, node model.FleetNode) (any, err
 		SyncRequired:    current.SyncRequested || hb.AppliedRevision != updated.DesiredRevision,
 		BansHash:        hash, GlobalBansChanged: hb.KnownBansHash != hash,
 	}
+	resp.RuntimeQueries = s.runtimeQueries(node.ID, hb.RuntimeCapable, now)
 	if resp.GlobalBansChanged {
 		resp.GlobalBans = merged
 	}
@@ -640,6 +644,7 @@ func (s *Server) ApplyFleetSnapshot(snap model.FleetSnapshot) error {
 		s.configureServices(settings)
 		s.access.Store(acl)
 		publish()
+		s.fleetApplied.Store(snap.Revision)
 		return nil
 	})
 }
