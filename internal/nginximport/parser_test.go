@@ -36,10 +36,13 @@ func TestParseHTTP(t *testing.T) {
 	if !c.RedirectMerged || !c.Recommended || c.CertImported || !s.ForceHTTPS || !s.TLSEnabled || !s.HTTP3Enabled || !s.AutoTLS || s.ListenPort != 443 || s.Enabled || s.Mode != "observe" || s.NodeID != "edge" || len(s.Domains) != 2 || s.Name != "app.test" {
 		t.Fatal(c)
 	}
-	if len(s.Upstreams) != 2 || s.Upstream != "https://one:80/base" || s.Upstreams[0].Weight != 4 || s.Upstreams[1].Weight != 1 {
-		t.Fatal(s.Upstreams)
+	if len(s.Upstreams) != 0 || len(s.Routes) != 2 || s.Routes[0].Path != "/api" || s.Routes[1].Path != "/" || !s.Routes[1].Exact || s.Routes[1].StripPrefix {
+		t.Fatal(s.Routes)
 	}
-	for _, text := range []string{"backup", "unix:", "ACME", "sub_filter", "分流", "正则"} {
+	if nodes := s.Routes[1].Upstreams; len(nodes) != 2 || nodes[0].URL != "https://one:80/base" || nodes[0].Weight != 4 || nodes[1].Weight != 1 {
+		t.Fatal(nodes)
+	}
+	for _, text := range []string{"backup", "unix:", "ACME", "sub_filter", "正则"} {
 		if !strings.Contains(strings.Join(c.Warnings, " "), text) {
 			t.Fatal(c.Warnings)
 		}
@@ -50,7 +53,7 @@ func TestUnsupportedAndSyntax(t *testing.T) {
 	for body, warning := range map[string]string{
 		"server_name ~^bad;proxy_pass http://abc;":             "缺少有效",
 		"server_name a;location / { fastcgi_pass x; }":         "FastCGI",
-		"server_name a;root /var;":                             "纯静态",
+		"server_name a;root /;":                                "根目录",
 		"server_name a;proxy_pass http://${host}$request_uri;": "动态",
 		"server_name a;return 301 https://abc;":                "纯跳转",
 	} {

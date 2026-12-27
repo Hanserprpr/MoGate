@@ -223,16 +223,13 @@ func NormalizeSite(s *Site) {
 	if len(s.Upstreams) == 0 && s.Upstream != "" {
 		s.Upstreams = []Upstream{{URL: s.Upstream}}
 	}
-	s.Upstreams = slices.Clone(s.Upstreams)
+	s.Routes = slices.Clone(s.Routes)
+	for i := range s.Routes {
+		s.Routes[i].Upstreams = normalizeUpstreams(s.Routes[i].Upstreams)
+	}
+	s.Upstreams = normalizeUpstreams(s.Upstreams)
 	if len(s.Upstreams) > 0 {
 		s.Upstream = s.Upstreams[0].URL
-	}
-	for i := range s.Upstreams {
-		u := &s.Upstreams[i]
-		if u.Weight == 0 {
-			u.Weight = 1
-		}
-		u.Healthy, u.LatencyMS, u.LastError = true, 0, ""
 	}
 	if s.LBStrategy == "" {
 		s.LBStrategy = "round_robin"

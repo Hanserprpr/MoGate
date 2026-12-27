@@ -105,12 +105,12 @@ export function Pipeline({ d, engines, sites = [], rangeLabel }: { d: Overview; 
       title: `数据防泄漏：${dlpSites} 个站点启用，${rangeLabel}发现敏感信息 ${int(hits('dlp'))} 次`,
     }),
     {
-      label: '上游',
+      label: '站点',
       value: Math.max(0, d.kpi.total_requests - d.kpi.blocked_requests),
       lamp: '--accent-primary',
       note: '次放行',
       to: '/sites',
-      title: '通过全部检测并转发到上游的请求',
+      title: '未被拦截的请求，包含静态资源和代理请求',
     },
   ]
   const ml = engineNode('openappsec', 'openappsec')

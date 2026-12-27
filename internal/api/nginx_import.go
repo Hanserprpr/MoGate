@@ -67,8 +67,11 @@ func (s *Server) annotateNginxPlan(r *http.Request, plan *nginximport.ImportPlan
 				c.Conflicts = append(c.Conflicts, fmt.Sprintf("域名 %s 与已有站点「%s」的监听端口 %d 冲突", domain, name, c.Site.ListenPort))
 			}
 		}
-		if currentUser(r).Role == "operator" && c.Site.Upstream != "" && validateOperatorUpstreams(nil, c.Site) != nil {
-			c.Warnings = append(c.Warnings, "该上游为本机/内网地址，运维员角色无权导入，需由管理员操作")
+		if currentUser(r).Role == "operator" {
+			if err := validateOperatorRoutes(nil, c.Site); err != nil {
+				c.Supported, c.Recommended = false, false
+				c.Warnings = append(c.Warnings, err.Error())
+			}
 		}
 	}
 	return plan, nil
@@ -169,7 +172,7 @@ func (s *Server) applyNginxImport(r *http.Request) (any, error) {
 		}
 		ids[site.ID] = true
 		if currentUser(r).Role != "admin" {
-			if err := validateOperatorUpstreams(nil, *site); err != nil {
+			if err := validateOperatorRoutes(nil, *site); err != nil {
 				return nil, err
 			}
 		}

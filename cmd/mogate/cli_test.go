@@ -359,7 +359,12 @@ func TestCLIImportNginx(t *testing.T) {
         server { listen 443 ssl; server_name localhost;
             ssl_certificate "%s/admin-tls/cert.pem"; ssl_certificate_key "%s/admin-tls/key.pem";
             location / { proxy_pass http://backend; } }
-        server { listen 81; server_name static.test; root /var/www; }`, dir, dir))
+        server { listen 81; server_name static.test; root /var/www;
+            location / { try_files $uri $uri/ /index.html; }
+            location /assets/ { alias /var/assets/; expires 1h; }
+            location /api/ { proxy_pass http://backend/v1/; }
+        }
+        server { listen 83; server_name php.test; location / { fastcgi_pass localhost:9000; } }`, dir, dir))
 	b := write("b.conf", `
         server { listen 80; server_name app.test; location / { proxy_pass http://127.0.0.1:9001; } }
         server { listen 80; server_name APP.test; location / { proxy_pass http://127.0.0.1:9002; } }
@@ -380,7 +385,7 @@ func TestCLIImportNginx(t *testing.T) {
 		return out.String()
 	}
 	preview := run("-nginx-dry-run", "-nginx-certs")
-	for _, want := range []string{"已扫描 2", a, b, "未匹配", "[可导入]", "[跳过-不支持]", "[跳过-冲突]", "TLS/本地证书", "HTTPS 重定向", "127.0.0.1:8081", "127.0.0.1:8082", "未写入任何站点"} {
+	for _, want := range []string{"已扫描 2", a, b, "未匹配", "root /var/www", "SPA 回退", "alias /var/assets", "缓存 3600 秒", "替换前缀 http://127.0.0.1:8081/v1/", "[可导入]", "[跳过-不支持]", "[跳过-冲突]", "TLS/本地证书", "HTTPS 重定向", "127.0.0.1:8081", "127.0.0.1:8082", "未写入任何站点"} {
 		if !strings.Contains(preview, want) {
 			t.Errorf("missing %q in %s", want, preview)
 		}
@@ -402,31 +407,34 @@ func TestCLIImportNginx(t *testing.T) {
 		return sites
 	}
 	before := len(read())
-	if out := run("-nginx-certs"); !strings.Contains(out, "已成功导入 3 个站点（默认状态：禁用/观察模式）") {
+	if out := run("-nginx-certs"); !strings.Contains(out, "已成功导入 4 个站点（默认状态：禁用/观察模式）") {
 		t.Fatal(out)
 	}
 	sites := read()
-	if len(sites) != before+3 {
+	if len(sites) != before+4 {
 		t.Fatal(len(sites))
 	}
 	for _, s := range sites[before:] {
 		if s.Enabled || s.Mode != "observe" || !strings.HasPrefix(s.ID, "site-") {
 			t.Fatal(s.ID, s.Mode, s.Enabled)
 		}
+		if s.ListenPort == 81 && (len(s.Routes) != 3 || !s.Routes[0].SPA || !s.Routes[1].Alias || len(s.Routes[2].Upstreams) != 2 || !s.Routes[2].StripPrefix) {
+			t.Fatal("incomplete mixed site", s.Routes)
+		}
 		if s.ListenPort == 443 && (s.KeyPEM == "" || s.CertPEM == "" || !s.ForceHTTPS || s.AutoTLS || len(s.Upstreams) != 2) {
 			t.Fatal("TLS import incomplete")
 		}
 	}
-	if out := run("-nginx-dry-run", "-nginx-node", "local"); strings.Count(out, "[跳过-冲突]") != 4 || !strings.Contains(out, "自动证书") {
+	if out := run("-nginx-dry-run", "-nginx-node", "local"); strings.Count(out, "[跳过-冲突]") != 5 || !strings.Contains(out, "自动证书") {
 		t.Fatal(out)
 	}
-	if out := run(); !strings.Contains(out, "未找到可导入的新站点") || len(read()) != before+3 {
+	if out := run(); !strings.Contains(out, "未找到可导入的新站点") || len(read()) != before+4 {
 		t.Fatal(out)
 	}
-	if out := run("-nginx-node", "east", "-nginx-mode", "protect", "-nginx-enable"); !strings.Contains(out, "已成功导入 3 个站点") {
+	if out := run("-nginx-node", "east", "-nginx-mode", "protect", "-nginx-enable"); !strings.Contains(out, "已成功导入 4 个站点") {
 		t.Fatal(out)
 	}
-	for _, s := range read()[before+3:] {
+	for _, s := range read()[before+4:] {
 		if s.NodeID != "east" || !s.Enabled || s.Mode != "protect" {
 			t.Fatal(s.ID, s.NodeID, s.Enabled, s.Mode)
 		}

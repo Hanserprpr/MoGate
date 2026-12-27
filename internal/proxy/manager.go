@@ -72,9 +72,9 @@ type vhosts struct {
 	inspectRPC bool
 }
 
-type originalPathKey struct{}
-
 type route struct {
+	paths            []*pathTarget
+	dataDir          string
 	dlpStats         *dlpCounters
 	hideEngine       bool
 	maintenanceAllow ipfilter.Filter
@@ -198,11 +198,10 @@ func compile(site model.Site, tr http.RoundTripper) (*route, error) {
 		}
 		site.Domains[i] = name
 	}
-	pool, err := newUpstreamPool(site)
-	if err != nil {
+	r := &route{site: site}
+	if err := r.compilePaths(); err != nil {
 		return nil, err
 	}
-	r := &route{site: site, pool: pool}
 	if err := r.prepareMaintenance(); err != nil {
 		return nil, err
 	}
@@ -216,9 +215,6 @@ func compile(site model.Site, tr http.RoundTripper) (*route, error) {
 	r.proxy = &httputil.ReverseProxy{
 		Transport: tr,
 		Rewrite: func(p *httputil.ProxyRequest) {
-			if site.DynamicEncrypt.Enabled {
-				p.Out = p.Out.WithContext(context.WithValue(p.Out.Context(), originalPathKey{}, p.In.URL.Path))
-			}
 			waitingroom.StripCookies(p.Out.Header)
 			stripPassCookie(p.Out.Header)
 			if site.Mode != "bypass" {
@@ -238,8 +234,7 @@ func compile(site model.Site, tr http.RoundTripper) (*route, error) {
 				}
 			}
 			ip := clientIP(p.In)
-			node := r.pool.pick(ip)
-			p.SetURL(node.target)
+			node := r.rewriteTarget(p, ip)
 			p.SetXForwarded()
 			p.Out.Header.Add("Via", via)
 			p.Out.Header.Set("X-Real-IP", ip)
@@ -260,16 +255,7 @@ func compile(site model.Site, tr http.RoundTripper) (*route, error) {
 			if site.TLSEnabled && site.HTTP3Enabled {
 				resp.Header.Del("Alt-Svc")
 			}
-			err := inspectDLP(resp, site, r.dlpStats)
-			mark := resp.Header.Get("X-MoGate-DLP")
-			if r.hideEngine {
-				resp.Header.Del("X-MoGate-DLP")
-			}
-			if err != nil || mark == "blocked" || mark == "blocked-strict" {
-				return err
-			}
-			path, _ := resp.Request.Context().Value(originalPathKey{}).(string)
-			return protectResponse(resp, site, path)
+			return r.inspectResponse(resp)
 		},
 	}
 	return r, nil
@@ -410,14 +396,31 @@ func (m *Manager) reloadLocked(sites []model.Site, settings model.Settings, data
 			}
 			r.proxy.Transport = grpcTransport{m.transport, rpcTransport}
 		}
-		if m.echo != nil && m.echo.bind(r.pool) {
+		r.dataDir = dataDir
+		hasEcho := false
+		bind := func(pool **upstreamPool, old *upstreamPool) {
+			if *pool == nil {
+				return
+			}
+			if m.echo != nil && m.echo.bind(*pool) {
+				hasEcho = true
+			}
+			if old != nil {
+				*pool = old
+			}
+			if r.site.HealthCheck.Enabled {
+				probes[*pool] = true
+			}
+		}
+		previous := m.routes.Load()
+		bind(&r.pool, previous.poolFor(r.site))
+		for _, t := range r.paths {
+			if t.pool != nil {
+				bind(&t.pool, previous.pathPoolFor(r.site, t.PathRoute))
+			}
+		}
+		if hasEcho {
 			r.proxy.Transport = echoTransport{m.echo, r.proxy.Transport}
-		}
-		if old := m.routes.Load().poolFor(r.site); old != nil {
-			r.pool = old
-		}
-		if r.site.HealthCheck.Enabled {
-			probes[r.pool] = true
 		}
 		if err := next.add(r); err != nil {
 			return err

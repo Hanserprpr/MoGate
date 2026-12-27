@@ -131,14 +131,33 @@ func (p *upstreamPool) update(i int, latency float64, failure string) {
 
 // Reuse a pool on unrelated configuration changes. This preserves live
 // failover state, probe cadence, and the round-robin position.
-func (t routingTable) poolFor(s model.Site) *upstreamPool {
+func (t routingTable) priorRoute(s model.Site) *route {
 	v := t[s.ListenPort]
 	if v == nil || len(s.Domains) == 0 {
 		return nil
 	}
 	r := v.byName[hostName(strings.TrimSpace(s.Domains[0]))]
 	if r == nil || r.site.ID != s.ID || r.site.HealthCheck != s.HealthCheck ||
-		r.site.LBStrategy != s.LBStrategy || !slices.Equal(r.site.Upstreams, s.Upstreams) {
+		r.site.LBStrategy != s.LBStrategy {
+		return nil
+	}
+	return r
+}
+
+func (t routingTable) pathPoolFor(s model.Site, rule model.PathRoute) *upstreamPool {
+	if r := t.priorRoute(s); r != nil {
+		for _, other := range r.paths {
+			if rule.Path == other.Path && rule.Exact == other.Exact && slices.Equal(rule.Upstreams, other.Upstreams) {
+				return other.pool
+			}
+		}
+	}
+	return nil
+}
+
+func (t routingTable) poolFor(s model.Site) *upstreamPool {
+	r := t.priorRoute(s)
+	if r == nil || !slices.Equal(r.site.Upstreams, s.Upstreams) {
 		return nil
 	}
 	return r.pool
@@ -153,4 +172,21 @@ func (m *Manager) UpstreamStats(s model.Site) []model.Upstream {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return slices.Clone(p.stats)
+}
+
+// RouteStats returns a detached copy with live health for matching path pools.
+func (m *Manager) RouteStats(s model.Site) []model.PathRoute {
+	if len(s.Routes) == 0 {
+		return nil
+	}
+	model.NormalizeSite(&s)
+	table := m.routes.Load()
+	for i, rule := range s.Routes {
+		if p := table.pathPoolFor(s, rule); p != nil {
+			p.mu.Lock()
+			s.Routes[i].Upstreams = slices.Clone(p.stats)
+			p.mu.Unlock()
+		}
+	}
+	return s.Routes
 }

@@ -1,3 +1,5 @@
+import { useAccess } from '../lib/access'
+import { routeErrors } from '../lib/routes'
 import { collect, inRange, type Errors } from '../lib/form'
 import { MODES } from '../lib/meta'
 import {
@@ -5,13 +7,14 @@ import {
   dlpConfig, dynamicEncrypt, gatewayDraft, gatewayInput, geoRule, upstreamErrors, vibeGuard, waitingRoom,
 } from '../lib/site'
 import type { GatewayConfig, SiteInput, SiteMode } from '../lib/types'
-import { Field, FieldGroup, NumberInput, Segmented } from './ui'
+import { Field, FieldGroup, NumberInput, Segmented, Switch } from './ui'
 
 const NEW_SITE: Omit<SiteInput, keyof GatewayConfig> = {
   name: '',
   domains: [],
   listen_port: 80,
   upstream: '',
+  routes: [],
   tls_enabled: false,
   cert_pem: '',
   key_pem: '',
@@ -35,9 +38,16 @@ const NEW_SITE: Omit<SiteInput, keyof GatewayConfig> = {
 export const splitDomains = (v: string) => [...new Set(v.split(/[\s,，、;；]+/).filter(Boolean))]
 const DOMAIN = /^(\*|(\*\.)?[a-z0-9_]([a-z0-9_-]*[a-z0-9_])?(\.[a-z0-9_]([a-z0-9_-]*[a-z0-9_])?)*)$/i
 
-export type MinimalSiteDraft = Pick<SiteInput, 'name' | 'listen_port' | 'upstream' | 'mode'> & { domains: string }
+export type MinimalSiteDraft = Pick<SiteInput, 'name' | 'listen_port' | 'upstream' | 'mode'> & {
+  domains: string
+  kind: 'proxy' | 'static' | 'mixed'
+  root: string
+  spa: boolean
+  apiPath: string
+}
 
 export const EMPTY_SITE_DRAFT: MinimalSiteDraft = {
+  kind: 'proxy', root: '', spa: false, apiPath: '/api/',
   name: '', domains: '', upstream: '', listen_port: NEW_SITE.listen_port, mode: NEW_SITE.mode,
 }
 
@@ -55,11 +65,15 @@ export function siteIdentityErrors(f: Pick<MinimalSiteDraft, 'name' | 'domains' 
 }
 
 export function minimalSiteErrors(f: MinimalSiteDraft): Errors {
-  return collect({ ...siteIdentityErrors(f), ...upstreamErrors([{ url: f.upstream, weight: 1 }]) })
+  const { routes, upstreams } = minimalSiteInput(f)
+  return collect({ ...siteIdentityErrors(f), ...upstreamErrors(upstreams), ...routeErrors(routes, upstreams.length > 0) })
 }
 
 export function minimalSiteInput(f: MinimalSiteDraft): SiteInput {
-  const upstream = f.upstream.trim()
+  const upstream = f.kind === 'proxy' ? f.upstream.trim() : ''
+  const routes: SiteInput['routes'] = []
+  if (f.kind !== 'proxy') routes.push({ path: '/', root: f.root.trim(), spa: f.spa })
+  if (f.kind === 'mixed') routes.push({ path: f.apiPath.trim(), upstreams: [{ url: f.upstream.trim(), weight: 1 }] })
   return {
     ...NEW_SITE,
     ...gatewayInput(gatewayDraft(null)),
@@ -68,7 +82,8 @@ export function minimalSiteInput(f: MinimalSiteDraft): SiteInput {
     listen_port: f.listen_port,
     mode: f.mode,
     upstream,
-    upstreams: [{ url: upstream, weight: 1 }],
+    upstreams: f.kind === 'proxy' ? [{ url: upstream, weight: 1 }] : [],
+    routes,
   }
 }
 
@@ -79,6 +94,7 @@ interface Props {
 }
 
 export function MinimalSiteFields({ value: f, onChange, errors }: Props) {
+  const { admin } = useAccess()
   return (
     <div className="module-stack">
       <FieldGroup title="基本信息">
@@ -95,9 +111,28 @@ export function MinimalSiteFields({ value: f, onChange, errors }: Props) {
         </div>
       </FieldGroup>
       <FieldGroup title="服务配置">
-        <Field label="上游地址" required error={errors.node_0}>
-          <input className="input num" type="url" spellCheck={false} placeholder="http://127.0.0.1:3000" value={f.upstream} onChange={(e) => onChange({ ...f, upstream: e.target.value })} />
-        </Field>
+        {admin && (
+          <Segmented<MinimalSiteDraft['kind']> full label="站点类型" value={f.kind} onChange={(kind) => onChange({ ...f, kind })}
+            options={[{ value: 'proxy', label: '反向代理' }, { value: 'static', label: '静态网站' }, { value: 'mixed', label: '静态 + API' }]} />
+        )}
+        {f.kind !== 'proxy' && (
+          <>
+            <Field label="静态目录" required error={errors.route_0_root} hint="填写部署节点上可读取的公开目录。默认首页为 index.html。">
+              <input className="input num" spellCheck={false} placeholder="/srv/www/dist" value={f.root} onChange={(e) => onChange({ ...f, root: e.target.value })} />
+            </Field>
+            <Switch showLabel label="单页应用（SPA）路由回退到首页" checked={f.spa} onChange={(spa) => onChange({ ...f, spa })} />
+          </>
+        )}
+        {f.kind === 'mixed' && (
+          <Field label="API 路径前缀" required error={errors.route_1_path} hint="匹配到的请求保留完整路径并转发给上游。">
+            <input className="input num" spellCheck={false} placeholder="/api/" value={f.apiPath} onChange={(e) => onChange({ ...f, apiPath: e.target.value })} />
+          </Field>
+        )}
+        {f.kind !== 'static' && (
+          <Field label="上游地址" required error={errors.node_0 || errors.route_1_node_0}>
+            <input className="input num" type="url" spellCheck={false} placeholder="http://127.0.0.1:3000" value={f.upstream} onChange={(e) => onChange({ ...f, upstream: e.target.value })} />
+          </Field>
+        )}
       </FieldGroup>
       <FieldGroup title="防护模式">
         <div>

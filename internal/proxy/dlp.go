@@ -4,6 +4,7 @@ import (
 	"mime"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -108,12 +109,16 @@ func PreviewDLP(text string, cfg model.DLPConfig) (types []string, masked string
 // limitDLPEncoding avoids negotiating formats the response scanner cannot
 // inspect. Pick the highest allowed quality, breaking ties in client order.
 func limitDLPEncoding(h http.Header) {
+	h.Set("Accept-Encoding", preferredEncoding(h, "gzip", "br", "zstd"))
+}
+
+func preferredEncoding(h http.Header, allowed ...string) string {
 	encoding, best := "identity", 0.0
 	for _, value := range h.Values("Accept-Encoding") {
 		for part := range strings.SplitSeq(value, ",") {
 			name, options, _ := strings.Cut(part, ";")
 			name = strings.ToLower(strings.TrimSpace(name))
-			if name != "gzip" && name != "br" && name != "zstd" && name != "identity" {
+			if name != "identity" && !slices.Contains(allowed, name) {
 				continue
 			}
 			q := 1.0
@@ -130,7 +135,7 @@ func limitDLPEncoding(h http.Header) {
 			}
 		}
 	}
-	h.Set("Accept-Encoding", encoding)
+	return encoding
 }
 
 func dlpMediaType(contentType string) bool {
@@ -207,8 +212,14 @@ func applyDLP(resp *http.Response, cfg model.DLPConfig, counters ...*dlpCounters
 		return nil, nil
 	}
 	if resp.Request != nil && resp.Request.URL != nil {
+		uri := resp.Request.URL.Path
+		// Existing default origins retain their historical backend-path
+		// exclusions. A path rule can replace that path during forwarding.
+		if state, ok := resp.Request.Context().Value(requestKey{}).(*requestState); ok && state.location != nil {
+			uri = state.request.URL.Path
+		}
 		for _, prefix := range cfg.ExcludePaths {
-			if strings.HasPrefix(resp.Request.URL.Path, prefix) {
+			if strings.HasPrefix(uri, prefix) {
 				return nil, nil
 			}
 		}

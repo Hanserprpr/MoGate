@@ -159,6 +159,10 @@ func TestDLPPreviewAndSiteValidation(t *testing.T) {
 func TestSiteUpstreamStatsAndLegacyEdit(t *testing.T) {
 	f := setup(t)
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/health" {
+			w.WriteHeader(502)
+			return
+		}
 		if r.URL.Path == "/health" {
 			w.WriteHeader(503)
 			return
@@ -166,18 +170,25 @@ func TestSiteUpstreamStatsAndLegacyEdit(t *testing.T) {
 		io.WriteString(w, "legacy")
 	}))
 	defer up.Close()
-	data, _ := json.Marshal(map[string]any{"upstreams": []map[string]string{{"url": up.URL}}, "health_check": map[string]any{"enabled": true, "path": "/health"}})
+	data, _ := json.Marshal(map[string]any{
+		"upstreams":    []map[string]string{{"url": up.URL}},
+		"routes":       []map[string]any{{"path": "/api/", "upstreams": []map[string]string{{"url": up.URL + "/api/"}}}},
+		"health_check": map[string]any{"enabled": true, "path": "/health"},
+	})
 	if site := f.call("PUT", "/sites/site-1", string(data), 200); site["upstream"] != up.URL {
 		t.Fatal(site)
 	}
 	for deadline := time.Now().Add(3 * time.Second); ; time.Sleep(time.Millisecond * 10) {
 		site := f.call("GET", "/sites", "", 200)["items"].([]any)[0].(map[string]any)
 		node := site["upstreams"].([]any)[0].(map[string]any)
-		if node["healthy"] == false && node["latency_ms"].(float64) > 0 && strings.Contains(node["last_error"].(string), "503") {
+		route := site["routes"].([]any)[0].(map[string]any)
+		pathNode := route["upstreams"].([]any)[0].(map[string]any)
+		if node["healthy"] == false && node["latency_ms"].(float64) > 0 && strings.Contains(node["last_error"].(string), "503") &&
+			pathNode["healthy"] == false && strings.Contains(pathNode["last_error"].(string), "502") {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatal(node)
+			t.Fatal(node, pathNode)
 		}
 	}
 	site := f.call("PUT", "/sites/site-1", fmt.Sprintf(`{"upstream":%q,"health_check":{"enabled":false}}`, up.URL+"/v2"), 200)

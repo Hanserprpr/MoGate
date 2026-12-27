@@ -1,4 +1,4 @@
-// Package nginximport converts HTTP reverse proxy configurations into MoGate sites.
+// Package nginximport converts HTTP proxy and static hosting configurations into MoGate sites.
 package nginximport
 
 import (
@@ -238,28 +238,41 @@ func (p *parser) expand(nodes []directive, depth int) []directive {
 			if !slices.Contains(p.plan.Warnings, msg) {
 				p.plan.Warnings = append(p.plan.Warnings, msg)
 			}
+			// A missing include inside a server/location could otherwise
+			// silently turn a restricted location into a public directory.
+			out = append(out, d)
 			continue
 		}
 		if depth >= 8 || d.arg(0) == "" {
 			p.plan.Warnings = append(p.plan.Warnings, "忽略空路径或超过 8 层的 include")
+			out = append(out, d)
 			continue
 		}
 		pattern := p.resolve(d.file, d.arg(0))
 		paths, err := matchFiles(pattern)
 		if err != nil || len(paths) == 0 {
-			if !strings.ContainsAny(pattern, "*?[") {
+			if err != nil || !strings.ContainsAny(pattern, "*?[") {
 				p.plan.Warnings = append(p.plan.Warnings, "include 未匹配文件: "+pattern)
+				out = append(out, d)
 			}
 			continue
 		}
 		for _, path := range paths {
 			if len(p.visited) >= 256 {
 				p.limitWarning()
+				out = append(out, d)
 				break
 			}
 			sub, err := p.read(path, depth+1)
 			if err != nil {
 				p.plan.Warnings = append(p.plan.Warnings, err.Error())
+				out = append(out, d)
+				continue
+			}
+			if sub == nil {
+				// Duplicate file skipped by read. Preserve this marker so
+				// dependent locations are not treated as complete.
+				out = append(out, d)
 				continue
 			}
 			out = append(out, sub...)
@@ -439,30 +452,40 @@ func parsePool(nodes []directive) pool {
 }
 
 func (p *parser) convert(nodes []directive) (*ImportPlan, error) {
-	var servers []directive
-	var collect func([]directive)
-	collect = func(nodes []directive) {
+	type serverBlock struct {
+		directive
+		defaults content
+	}
+	var servers []serverBlock
+	var collect func([]directive, content)
+	collect = func(nodes []directive, defaults content) {
 		for _, d := range nodes {
 			if d.body == nil {
 				continue
 			}
 			switch d.name {
 			case "http":
-				collect(d.body)
+				common := ImportCandidate{Supported: true}
+				inherited := common.readContent(d.body, content{}, httpScope)
+				for _, warning := range common.Warnings {
+					p.plan.Warnings = append(p.plan.Warnings, "http 块："+warning)
+				}
+				inherited.unsupported = !common.Supported
+				collect(d.body, inherited)
 			case "server":
-				servers = append(servers, d)
+				servers = append(servers, serverBlock{d, defaults})
 			case "upstream":
 				p.pools[strings.ToLower(d.arg(0))] = parsePool(d.body)
 			}
 		}
 	}
-	collect(nodes)
+	collect(nodes, content{})
 	redirects := make([]bool, len(servers))
 	https := map[string][]int{}
 	for i, d := range servers {
-		c, redirect := p.server(d)
+		c, redirect := p.server(d.directive, d.defaults)
 		if p.remaining < 0 || p.remainingBytes < 0 {
-			return nil, fmt.Errorf("展开的上游数量过多")
+			return nil, fmt.Errorf("展开的路径或上游配置过大")
 		}
 		if c.Site.TLSEnabled {
 			for _, domain := range c.Site.Domains {
@@ -503,48 +526,6 @@ func (p *parser) convert(nodes []directive) (*ImportPlan, error) {
 	return &p.plan, nil
 }
 
-type routes struct {
-	target                                    string
-	primary, split, redirect, static, fastcgi bool
-	skipped                                   map[string]bool
-}
-
-func (r *routes) scan(nodes []directive, root bool) {
-	for _, d := range nodes {
-		switch d.name {
-		case "location":
-			r.scan(d.body, d.arg(0) == "/" || d.arg(0) == "=" && d.arg(1) == "/")
-		case "if":
-			r.scan(d.body, root)
-		case "proxy_pass":
-			target := d.arg(0)
-			if r.target != "" && r.target != target {
-				r.split = true
-			}
-			if r.target == "" || root && !r.primary {
-				r.target = target
-				r.primary = root
-			}
-		case "root", "alias", "try_files":
-			r.static = true
-		case "fastcgi_pass", "uwsgi_pass", "scgi_pass":
-			r.fastcgi = true
-		case "return":
-			if (d.arg(0) == "301" || d.arg(0) == "308") && strings.HasPrefix(d.arg(1), "https://") {
-				r.redirect = true
-			}
-		case "rewrite":
-			if strings.HasPrefix(d.arg(1), "https://") && d.arg(2) == "permanent" {
-				r.redirect = true
-			} else {
-				r.skipped[d.name] = true
-			}
-		case "sub_filter", "auth_basic":
-			r.skipped[d.name] = true
-		}
-	}
-}
-
 func listenPort(addr string) int {
 	if _, port, err := net.SplitHostPort(addr); err == nil {
 		addr = port
@@ -556,7 +537,7 @@ func listenPort(addr string) int {
 	return n
 }
 
-func (p *parser) server(block directive) (ImportCandidate, bool) {
+func (p *parser) server(block directive, defaults content) (ImportCandidate, bool) {
 	c := ImportCandidate{ID: model.NewID("nginx"), SourceFile: block.file, Supported: true}
 	s := &c.Site
 	*s = model.Site{Domains: []string{}, Name: "Nginx", Mode: p.opts.DefaultMode, Enabled: p.opts.DefaultEnabled, NodeID: p.opts.NodeID, ListenPort: 80, CertStatus: "none",
@@ -626,40 +607,18 @@ func (p *parser) server(block directive) (ImportCandidate, bool) {
 	if len(ports) > 1 {
 		warn(fmt.Sprintf("存在多个监听端口，仅导入端口 %d", s.ListenPort))
 	}
-	r := routes{skipped: map[string]bool{}}
-	r.scan(block.body, false)
+	redirect, redirectOnly := p.convertRoutes(&c, block.body, defaults)
 	if s.TLSEnabled {
 		s.HTTPSPort = s.ListenPort
-		s.ForceHTTPS = r.redirect
+		s.ForceHTTPS = redirect
 		p.certificate(&c, cert, key)
 	}
-	if r.fastcgi {
-		warn("检测到 fastcgi_pass/PHP 后端，墨关不支持 FastCGI，建议保留本机 Nginx 走方案 A")
-	}
-	if r.split {
-		warn("包含多个不同后端的 location 分流路径（如 /api 等），墨关按域名级转发，已选用主路径，请确认或保留 Nginx 做路径分流")
-	}
-	for _, name := range []string{"rewrite", "sub_filter", "auth_basic"} {
-		if r.skipped[name] {
-			warn("已跳过 Nginx 专用指令 " + name + "，请手动确认")
-		}
-	}
-	if r.target == "" {
-		c.Supported = false
-		if r.static && !r.fastcgi {
-			warn("纯静态目录站点，墨关不直接托管静态文件，建议保留本机 Nginx 走方案 A")
-		} else if !r.fastcgi && !r.redirect {
-			warn("未找到 proxy_pass 上游")
-		}
-	} else {
-		p.resolveTarget(&c, r.target)
-		if len(s.Upstreams) == 0 {
-			c.Supported = false
-		}
-	}
 	model.NormalizeSite(s)
-	c.Recommended = c.Supported && len(s.Domains) > 0 && s.Upstream != ""
-	return c, !s.TLSEnabled && r.redirect && r.target == ""
+	if err := model.ValidateRoutes(s.Routes); err != nil {
+		c.reject("路径分流配置无效：" + err.Error())
+	}
+	c.Recommended = c.Supported && len(s.Domains) > 0 && (s.Upstream != "" || len(s.Routes) > 0)
+	return c, !s.TLSEnabled && redirectOnly
 }
 
 func (p *parser) certificate(c *ImportCandidate, cert, key string) {
@@ -679,32 +638,41 @@ func (p *parser) certificate(c *ImportCandidate, cert, key string) {
 	c.Warnings = append(c.Warnings, "未导入本地证书文件，已设为自动证书（ACME）模式，导入后可改为手动上传证书")
 }
 
-func (p *parser) resolveTarget(c *ImportCandidate, target string) {
+func (p *parser) resolveTarget(c *ImportCandidate, route *model.PathRoute, target string) {
+	// A literal URI replaces the matching location. A request_uri suffix
+	// explicitly appends the original request path, so keep the prefix.
+	keep := false
 	for _, suffix := range []string{"$request_uri", "${request_uri}", "$uri", "${uri}"} {
-		target = strings.TrimSuffix(target, suffix)
-	}
-	if i := strings.IndexByte(target, '$'); i >= 0 {
-		_, rest, _ := strings.Cut(target[:i], "://")
-		if !strings.ContainsAny(rest, "/?") {
-			c.Warnings = append(c.Warnings, "proxy_pass 包含动态主机变量，无法确定上游")
-			return
+		if prefix, ok := strings.CutSuffix(target, suffix); ok {
+			target, keep = prefix, true
+			if suffix == "$uri" || suffix == "${uri}" {
+				c.Warnings = append(c.Warnings, "proxy_pass 使用 $uri，墨关会保留原请求的查询参数，请核对")
+			}
+			break
 		}
-		target = strings.TrimSuffix(target[:i], "?")
-		c.Warnings = append(c.Warnings, "已忽略 proxy_pass 路径中的变量")
+	}
+	if strings.Contains(target, "$") {
+		c.reject("proxy_pass 包含不支持的动态变量，无法确定上游或路径")
+		return
 	}
 	u, err := url.Parse(target)
 	if err != nil || u.Hostname() == "" || u.Scheme != "http" && u.Scheme != "https" || u.User != nil || u.Fragment != "" || u.Host == "unix:" || u.Port() != "" && listenPort(u.Port()) == 0 {
-		c.Warnings = append(c.Warnings, "无法解析 proxy_pass，仅支持 HTTP(S) 上游")
+		c.reject("无法解析 proxy_pass，仅支持 HTTP(S) 上游")
 		return
 	}
+	if u.RawQuery != "" || u.ForceQuery {
+		c.reject("不支持含固定查询参数的 proxy_pass，请手动核对参数替换方式")
+		return
+	}
+	route.StripPrefix = !keep && u.Path != ""
 	group, ok := p.pools[strings.ToLower(u.Host)]
 	if !ok {
-		c.Site.Upstreams = []model.Upstream{{URL: target, Weight: 1}}
+		route.Upstreams = []model.Upstream{{URL: target, Weight: 1}}
 		return
 	}
 	c.Warnings = append(c.Warnings, group.warnings...)
 	if len(group.members) == 0 {
-		c.Warnings = append(c.Warnings, "upstream 没有可用的后端")
+		c.reject("upstream 没有可用的后端")
 		return
 	}
 	// Bound expansion of shared pools referenced by many pasted servers.
@@ -719,6 +687,6 @@ func (p *parser) resolveTarget(c *ImportCandidate, target string) {
 		}
 		u.Host = member.URL
 		member.URL = u.String()
-		c.Site.Upstreams = append(c.Site.Upstreams, member)
+		route.Upstreams = append(route.Upstreams, member)
 	}
 }

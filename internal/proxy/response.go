@@ -28,6 +28,24 @@ func validateSitePolicies(site model.Site) error {
 	return geoip.Validate(site.Geo)
 }
 
+// Response policies are configured against the public request path, before
+// prefix replacement. Static and upstream responses share the same checks.
+func (r *route) inspectResponse(resp *http.Response) error {
+	publicPath := resp.Request.URL.Path
+	if state, ok := resp.Request.Context().Value(requestKey{}).(*requestState); ok && state.request != nil {
+		publicPath = state.request.URL.Path
+	}
+	err := inspectDLP(resp, r.site, r.dlpStats)
+	mark := resp.Header.Get("X-MoGate-DLP")
+	if r.hideEngine {
+		resp.Header.Del("X-MoGate-DLP")
+	}
+	if err != nil || mark == "blocked" || mark == "blocked-strict" {
+		return err
+	}
+	return protectResponse(resp, r.site, publicPath)
+}
+
 // ModifyResponse runs synchronously on the forwarding goroutine. Never log
 // origin content or read the original request body again on a response hit.
 func inspectDLP(resp *http.Response, site model.Site, stats *dlpCounters) error {

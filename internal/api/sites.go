@@ -4,6 +4,8 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -13,34 +15,72 @@ import (
 	"mogate/internal/proxy"
 )
 
-// Compare complete URLs before NormalizeSite replaces the legacy URL with the
-// first pool entry. An existing exception belongs only to this site.
-func validateOperatorUpstreams(oldSite *model.Site, next model.Site) error {
-	existing := make(map[string]bool)
-	if oldSite != nil {
-		existing[oldSite.Upstream] = true
-		for _, upstream := range oldSite.Upstreams {
-			existing[upstream.URL] = true
+func hasStaticRoute(site model.Site) bool {
+	return slices.ContainsFunc(site.Routes, func(r model.PathRoute) bool { return r.Root != "" })
+}
+
+var staticSiteForbidden = &clientError{http.StatusForbidden, "运维员不可创建、删除或修改静态托管站点的路由、绑定和启用状态，请联系管理员配置"}
+
+// A more specific proxy route can hide part of a static tree. Removing that
+// route also changes which files are exposed, even if no root string changes.
+func validateOperatorRoutes(oldSite *model.Site, next model.Site) error {
+	if hasStaticRoute(next) || oldSite != nil && hasStaticRoute(*oldSite) {
+		if oldSite == nil || oldSite.NodeID != next.NodeID || oldSite.ListenPort != next.ListenPort ||
+			!slices.Equal(oldSite.Domains, next.Domains) || oldSite.Enabled != next.Enabled {
+			return staticSiteForbidden
+		}
+		normalized := next
+		model.NormalizeSite(&normalized)
+		if !reflect.DeepEqual(oldSite.Routes, normalized.Routes) || !slices.Equal(oldSite.Upstreams, normalized.Upstreams) {
+			return staticSiteForbidden
 		}
 	}
-	check := func(raw string) error {
-		if raw != "" && existing[raw] {
+
+	// An existing private origin can be reordered only in the same pool on
+	// the same node. In particular, never promote a path to a default origin.
+	type binding struct {
+		path         string
+		exact, strip bool
+		url          string
+	}
+	existing := make(map[binding]bool)
+	if oldSite != nil && oldSite.NodeID == next.NodeID {
+		existing[binding{url: oldSite.Upstream}] = true
+		for _, u := range oldSite.Upstreams {
+			existing[binding{url: u.URL}] = true
+		}
+		for _, route := range oldSite.Routes {
+			for _, u := range route.Upstreams {
+				existing[binding{route.Path, route.Exact, route.StripPrefix, u.URL}] = true
+			}
+		}
+	}
+	check := func(b binding) error {
+		if b.url != "" && existing[b] {
 			return nil
 		}
-		u, err := url.Parse(raw)
+		u, err := url.Parse(b.url)
 		if err != nil || !allowedOperatorHost(u.Hostname()) {
 			return &clientError{http.StatusForbidden, "运维员不可将站点上游指向本机、内网或元数据地址，请联系管理员配置"}
 		}
 		return nil
 	}
-	if next.Upstream != "" || len(next.Upstreams) == 0 {
-		if err := check(next.Upstream); err != nil {
+	// Check the legacy field before NormalizeSite overwrites it.
+	if next.Upstream != "" {
+		if err := check(binding{url: next.Upstream}); err != nil {
 			return err
 		}
 	}
-	for _, upstream := range next.Upstreams {
-		if err := check(upstream.URL); err != nil {
+	for _, u := range next.Upstreams {
+		if err := check(binding{url: u.URL}); err != nil {
 			return err
+		}
+	}
+	for _, route := range next.Routes {
+		for _, u := range route.Upstreams {
+			if err := check(binding{route.Path, route.Exact, route.StripPrefix, u.URL}); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -153,6 +193,7 @@ func (s *Server) listSites(r *http.Request) (any, error) {
 		s.proxy.CertStatus(r.Context(), sites[i]).Apply(&sites[i])
 		redactSite(&sites[i])
 		sites[i].Upstreams = s.proxy.UpstreamStats(sites[i])
+		sites[i].Routes = s.proxy.RouteStats(sites[i])
 		sites[i].WaitingRoomStats = s.proxy.WaitingRoomStats(sites[i])
 	}
 	return items(sites, nil)

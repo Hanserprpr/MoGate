@@ -82,7 +82,7 @@ const MESSAGES: Record<string, string> = {
   'invalid waiting_room configuration': '等候室配置无效：人数与时长需大于 0，路径需以 / 开头',
   'invalid dynamic_encrypt.exclude_paths': '排除路径无效，每条都需以 / 开头',
   'sample_html must be UTF-8 and at most 2 MiB': '示例内容不能超过 2 MB',
-  'upstream required': '请至少填写一个上游节点',
+  'upstream required': '请添加静态目录、代理路径或默认上游',
   'invalid lb_strategy': '负载均衡策略无效',
   'invalid health_check path, interval_sec or timeout_sec': '健康检查配置无效：路径需以 / 开头，间隔与超时需大于 0',
   'invalid crs_override paranoia_level or anomaly_threshold': '站点独立 CRS 配置无效，请检查偏执等级与评分阈值',

@@ -1,9 +1,10 @@
-import { ArrowRight, Bot, CircleAlert, EarthLock, ExternalLink, FileLock2, Globe, HeartPulse, Hourglass, LayoutGrid, Lock, Pencil, Plus, ScanEye, Server, ShieldCheck, Table2, Trash2, Upload, Wrench, type LucideIcon } from 'lucide-react'
+import { ArrowRight, Bot, CircleAlert, EarthLock, ExternalLink, FileLock2, FolderTree, Globe, HeartPulse, Hourglass, LayoutGrid, Lock, Pencil, Plus, ScanEye, Server, ShieldCheck, Table2, Trash2, Upload, Wrench, type LucideIcon } from 'lucide-react'
 import { useEffect, useId, useState, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import { Dialog } from '../components/Dialog'
 import { EMPTY_SITE_DRAFT, MinimalSiteFields, minimalSiteErrors, minimalSiteInput, siteIdentityErrors, splitDomains, type MinimalSiteDraft } from '../components/MinimalSiteFields'
 import { NginxImportModal } from '../components/NginxImportModal'
+import { cleanNodes, hasStatic, MAX_CACHE_SECONDS, MAX_ROUTES, routeErrors, routeInput, routeLabel } from '../lib/routes'
 import { readStored } from '../lib/storage'
 import { confirmAction, confirmDiscard } from '../components/Feedback'
 import { FormDialog } from '../components/FormDialog'
@@ -57,7 +58,7 @@ import {
   vibePreset,
   waitingRoom,
 } from '../lib/site'
-import type { CertStatus, EngineFlags, GatewayConfig, Settings, Site, SiteInput, SiteMode, Upstream } from '../lib/types'
+import type { CertStatus, EngineFlags, GatewayConfig, PathRoute, Settings, Site, SiteInput, SiteMode, Upstream } from '../lib/types'
 
 const VIEW_KEY = 'mogate.sites.view'
 type View = 'grid' | 'table'
@@ -130,7 +131,7 @@ export default function Sites() {
   const remove = async (s: Site) => {
     const ok = await confirmAction({
       title: `删除站点「${s.name}」？`,
-      body: `端口 ${s.listen_port} 上的 ${(s.domains ?? []).join('、')} 将停止转发，访问会失败。历史攻击日志会保留。此操作无法撤销。`,
+      body: `端口 ${s.listen_port} 上的 ${(s.domains ?? []).join('、')} 将停止服务，访问会失败。历史攻击日志会保留。此操作无法撤销。`,
       action: '删除站点',
       danger: true,
     })
@@ -187,7 +188,7 @@ export default function Sites() {
           ) : !sites.length ? (
             <div className="card">
               <Empty icon={Globe} title="还没有防护站点" action={<div className="flex flex-wrap justify-center gap-2">{createActions}</div>}>
-                填写域名、监听端口和上游地址后，流量会先经过检测再转发给你的服务。
+                填写域名和监听端口，选择托管静态文件、代理后端服务，或按请求路径分流。
               </Empty>
             </div>
           ) : view === 'grid' ? (
@@ -204,7 +205,7 @@ export default function Sites() {
                   <tr>
                     <th scope="col">启用</th>
                     <th scope="col">站点</th>
-                    <th scope="col">监听与上游</th>
+                    <th scope="col">监听与路由</th>
                     <th scope="col">防护模式</th>
                     <th scope="col">防护能力</th>
                     <th scope="col" className="text-right!">24h 请求</th>
@@ -244,7 +245,7 @@ const ViewLabel = ({ icon: Icon, text }: { icon: typeof Table2; text: string }) 
 
 function useSiteActions({ site, onUpdate }: CardProps) {
   const { pending, run } = useAction()
-  const { readOnly } = useAccess()
+  const { readOnly, admin } = useAccess()
   const apply = (key: string, fn: () => Promise<Site>, msg: string) =>
     // 统计数字只在列表接口中计算，保留当前显示值
     run(key, async () => {
@@ -253,6 +254,7 @@ function useSiteActions({ site, onUpdate }: CardProps) {
     }, msg)
   return {
     disabled: readOnly || !!pending,
+    staticLocked: !admin && hasStatic(site.routes),
     setMode: (mode: SiteMode) =>
       apply('mode', () => api.patch<Site>(`/sites/${site.id}/mode`, { mode }), `「${site.name}」已切换为${MODES.find((m) => m.value === mode)!.label}模式`),
     setEngine: (key: keyof EngineFlags, on: boolean) =>
@@ -288,10 +290,10 @@ function SiteCard(p: CardProps) {
         <h2 className="mr-auto min-w-0 truncate text-[15px] font-semibold" title={s.name}>
           {s.name}
         </h2>
-        <Switch checked={s.enabled} disabled={act.disabled} onChange={act.setEnabled} label={`启用站点 ${s.name}`} />
+        <Switch checked={s.enabled} disabled={act.disabled || act.staticLocked} onChange={act.setEnabled} label={`启用站点 ${s.name}`} />
         <WriteOnly>
           <IconButton label={`编辑 ${s.name}`} icon={Pencil} onClick={onEdit} />
-          <IconButton label={`删除 ${s.name}`} icon={Trash2} danger onClick={onDelete} />
+          {!act.staticLocked && <IconButton label={`删除 ${s.name}`} icon={Trash2} danger onClick={onDelete} />}
         </WriteOnly>
       </header>
       <div className={cx('flex flex-1 flex-col divide-y divide-line border-t border-line *:px-5 *:py-4', !s.enabled && 'grayscale')}>
@@ -342,7 +344,7 @@ function SiteRow(p: CardProps) {
   return (
     <tr>
       <td>
-        <Switch checked={s.enabled} disabled={act.disabled} onChange={act.setEnabled} label={`启用站点 ${s.name}`} />
+        <Switch checked={s.enabled} disabled={act.disabled || act.staticLocked} onChange={act.setEnabled} label={`启用站点 ${s.name}`} />
       </td>
       <td className="max-w-64">
         <span className="block truncate font-medium" title={s.name}>
@@ -372,7 +374,7 @@ function SiteRow(p: CardProps) {
       <td className="text-right whitespace-nowrap">
         <WriteOnly>
           <IconButton label={`编辑 ${s.name}`} icon={Pencil} onClick={onEdit} />
-          <IconButton label={`删除 ${s.name}`} icon={Trash2} danger onClick={onDelete} />
+          {!act.staticLocked && <IconButton label={`删除 ${s.name}`} icon={Trash2} danger onClick={onDelete} />}
         </WriteOnly>
       </td>
     </tr>
@@ -421,10 +423,18 @@ function NodeDot({ node, check }: { node: Upstream; check: boolean }) {
 const nodeTitle = (n: Upstream, check: boolean) =>
   `${n.url}\n${check ? NODE_STATE[nodeState(n, check)].label : '未开启健康检查'}${n.last_error ? `：${n.last_error}` : ''}`
 
+function routeSummary(s: Site) {
+  if (!s.routes?.length) return ''
+  const isStatic = hasStatic(s.routes)
+  const isProxy = !!upstreams(s).length || s.routes.some((r) => r.upstreams?.length)
+  return `${isStatic ? isProxy ? '混合站点' : '静态托管' : '代理分流'} · ${s.routes.length} 条规则`
+}
+
 function Flow({ site: s }: { site: Site }) {
   const nodes = upstreams(s)
   const check = healthCheck(s).enabled
-  const down = nodes.filter((n) => nodeState(n, check) === 'down').length
+  const allNodes = nodes.concat(s.routes?.flatMap((r) => r.upstreams ?? []) ?? [])
+  const down = allNodes.filter((n) => nodeState(n, check) === 'down').length
   return (
     <div className="text-[13px]">
       <div className="flex items-center gap-2">
@@ -432,14 +442,24 @@ function Flow({ site: s }: { site: Site }) {
         <ArrowRight size={14} className="shrink-0 text-ink-3" role="img" aria-label="转发到" />
         <span className="flex min-w-0 items-center gap-1.5">
           <Server size={14} className="shrink-0 text-ink-2" aria-hidden />
-          <span className="whitespace-nowrap">{nodes.length} 个节点</span>
+          <span className="whitespace-nowrap">{routeSummary(s) || `${nodes.length} 个节点`}</span>
           {nodes.length > 1 && <span className="truncate text-xs text-ink-2">{LB_LABEL[s.lb_strategy ?? 'round_robin']}</span>}
           {down > 0 && <span className="text-xs whitespace-nowrap text-danger-text">{down} 个异常</span>}
         </span>
       </div>
       <ul className="mt-2.5 max-h-24 space-y-1.5 overflow-y-auto">
+        {s.routes?.map((r, i) => (
+          <li key={i} className="flex items-center gap-2" title={routeLabel(r)}>
+            <Badge>{r.root ? r.alias ? '别名' : '静态' : '代理'}</Badge>
+            <span className="num min-w-0 truncate">{routeLabel(r)}</span>
+            {check && r.upstreams?.map((n, j) => (
+              <span key={j} className="inline-flex" title={nodeTitle(n, check)}><NodeDot node={n} check={check} /></span>
+            ))}
+          </li>
+        ))}
         {nodes.map((n) => (
           <li key={n.url} className="flex items-center gap-2" title={nodeTitle(n, check)}>
+            {!!s.routes?.length && <Badge>默认</Badge>}
             <NodeDot node={n} check={check} />
             <span className="num min-w-0 flex-1 truncate">{n.url}</span>
             {nodes.length > 1 && <span className="shrink-0 text-xs text-ink-3">权重 {n.weight ?? 1}</span>}
@@ -451,14 +471,14 @@ function Flow({ site: s }: { site: Site }) {
   )
 }
 
-/** 表格视图中的监听与上游摘要 */
+/** 表格视图中的监听与路由摘要 */
 function NodeSummary({ site: s }: { site: Site }) {
   const nodes = upstreams(s)
   const check = healthCheck(s).enabled
   return (
-    <span className="flex min-w-0 items-center gap-1.5" title={nodes.map((n) => nodeTitle(n, check)).join('\n')}>
+    <span className="flex min-w-0 items-center gap-1.5" title={[...(s.routes ?? []).map(routeLabel), ...nodes.map((n) => nodeTitle(n, check))].join('\n')}>
       <span className="num truncate">
-        :{s.listen_port} → {nodes[0]?.url}
+        :{s.listen_port} → {routeSummary(s) || nodes[0]?.url}
       </span>
       {nodes.map((n) => (
         <NodeDot key={n.url} node={n} check={check} />
@@ -699,6 +719,7 @@ function validateSite(f: SiteDraft, keySaved = false): Errors {
     gate_paths: gate.enabled && pathsError(gate.exclude_paths),
     upload_size: upload.enabled && !inRange(upload.max_body_mb, 1, Number.MAX_SAFE_INTEGER) && '上传上限应为正整数',
     ...upstreamErrors(f.upstreams),
+    ...routeErrors(f.routes, f.upstreams.length > 0),
     ...(f.health_check.enabled && healthErrors(f.health_check)),
     cert_pem: manual && !pemBlock(f.cert_pem, 'CERTIFICATE') && '请粘贴 PEM 证书，需包含 BEGIN CERTIFICATE 与 END CERTIFICATE',
     key_pem: manual && !(keySaved && !f.key_pem) && !pemBlock(f.key_pem, 'PRIVATE KEY') && '请粘贴 PEM 私钥，需包含 BEGIN PRIVATE KEY 与 END PRIVATE KEY',
@@ -717,7 +738,7 @@ function validateSite(f: SiteDraft, keySaved = false): Errors {
 
 type FormTab = 'basic' | 'tls' | 'security' | 'advanced'
 const FORM_TABS: { value: FormTab; label: string; fields: RegExp }[] = [
-  { value: 'basic', label: '基础与上游', fields: /^(name$|domains$|listen_port$|node_|weight_|hc_)/ },
+  { value: 'basic', label: '基础与路由', fields: /^(name$|domains$|listen_port$|node_|weight_|hc_|route)/ },
   { value: 'tls', label: '证书与模式', fields: /(_pem|^allow_ips|^https_port)$/ },
   { value: 'security', label: '核心安全', fields: /^(crs|geo|adaptive)_/ },
   { value: 'advanced', label: '高级防护', fields: /^(dlp_|gate_|upload_|pow_|max_concurrent$|session_ttl_sec$|queue_timeout_sec$|path_pattern$|exclude$)/ },
@@ -771,7 +792,7 @@ function MinimalCreate({ onAdvanced, onClose, onSaved }: { onAdvanced: (draft: N
             <DeploymentField value={f.node_id} onChange={(node_id) => set({ node_id })} />
           </FieldGroup>
           <button type="button" className="inline-flex self-start items-center gap-1 text-left text-[13px] text-ink-2 hover:text-accent-text" onClick={() => onAdvanced(f)}>
-            需要证书、多上游或高级防护？打开完整配置
+            配置路径分流、多上游、证书和高级防护
             <ArrowRight size={14} className="shrink-0" aria-hidden />
           </button>
         </fieldset>
@@ -784,6 +805,7 @@ function SiteForm({ initialSite, onClose, onSaved }: { initialSite: Site | NewSi
   const site = 'id' in initialSite ? initialSite : null
   const engines = useQuery<EngineMap>('/engines').data
   const { admin } = useAccess()
+  const staticLocked = !admin && hasStatic(site?.routes)
   const settings = useQuery<Settings>(admin ? '/system/settings' : null)
   const [tab, setTab] = useState<FormTab>('basic')
   const [initial] = useState<SiteDraft>(() => {
@@ -808,7 +830,8 @@ function SiteForm({ initialSite, onClose, onSaved }: { initialSite: Site | NewSi
       waiting_room: waitingRoom(s),
       dynamic_encrypt,
       exclude: dynamic_encrypt.exclude_paths.join('\n'),
-      upstreams: upstreams(s).map((n) => ({ url: n.url, weight: n.weight || 1 })),
+      upstreams: cleanNodes(upstreams(s)),
+      routes: s.routes ?? [],
       lb_strategy: s.lb_strategy ?? 'round_robin',
       health_check: healthCheck(s),
       crs_override: crsOverride(s),
@@ -838,12 +861,13 @@ function SiteForm({ initialSite, onClose, onSaved }: { initialSite: Site | NewSi
       onSaved={onSaved}
       save={(f) => {
         const { exclude, dlpPaths, allow_ips, gateway, ...rest } = f
-        const nodes = f.upstreams.map((n) => ({ url: n.url.trim(), weight: n.weight ?? 1 }))
+        const nodes = cleanNodes(f.upstreams)
         const body: SiteInput = {
           ...rest,
           ...gatewayInput(gateway),
           name: f.name.trim(),
-          upstream: nodes[0].url,
+          upstream: nodes[0]?.url ?? '',
+          routes: staticLocked ? f.routes : f.routes.map(routeInput),
           upstreams: nodes,
           health_check: settled({ ...f.health_check, path: f.health_check.path.trim() }, healthErrors(f.health_check), DEFAULT_HEALTH_CHECK),
           crs_override: settled(f.crs_override, crsErrors(f.crs_override), DEFAULT_CRS),
@@ -872,39 +896,46 @@ function SiteForm({ initialSite, onClose, onSaved }: { initialSite: Site | NewSi
               <Field label="站点名称" required error={err.name}>
                 <input className="input" value={f.name} maxLength={80} onChange={(e) => set({ name: e.target.value })} />
               </Field>
-              <DeploymentField value={deploymentNode(f)} onChange={(node_id) => set({ node_id })} />
-              <div className="grid gap-3 sm:grid-cols-[1fr_9rem]">
-                <Field label="域名" required error={err.domains} hint="每行一个。支持 *.example.com，填 * 匹配任意域名。">
-                  <textarea className="input num min-h-20" rows={3} spellCheck={false} placeholder="www.example.com" value={f.domains} onChange={(e) => set({ domains: e.target.value })} />
-                </Field>
-                <Field label="监听端口" required error={err.listen_port}>
-                  <NumberInput min={1} max={65535} value={f.listen_port} onValue={(listen_port) => set({ listen_port })} />
-                </Field>
-              </div>
-            </FieldGroup>
-            <UpstreamSection f={f} set={set} err={err} site={site} />
-            <Section
-              icon={HeartPulse}
-              color="--engine-coraza"
-              title="主动健康检查"
-              hint="定时探测每个节点，异常节点自动停止转发，恢复后重新加入。"
-              action={<Switch label="启用主动健康检查" checked={f.health_check.enabled} onChange={(enabled) => set({ health_check: { ...f.health_check, enabled } })} />}
-            >
-              {f.health_check.enabled && (
-                <div className="grid gap-4 sm:grid-cols-[1fr_8rem_8rem]">
-                  <Field label="探测路径" required error={err.hc_path} hint="返回 2xx 或 3xx 视为健康">
-                    <input className="input num" spellCheck={false} value={f.health_check.path} onChange={(e) => set({ health_check: { ...f.health_check, path: e.target.value } })} />
+              {staticLocked && <p className="text-[13px] text-ink-2">含静态目录的站点仅超级管理员可修改绑定、路由和启用状态。</p>}
+              <fieldset disabled={staticLocked} className="min-w-0 space-y-3">
+                <DeploymentField value={deploymentNode(f)} onChange={(node_id) => set({ node_id })} />
+                <div className="grid gap-3 sm:grid-cols-[1fr_9rem]">
+                  <Field label="域名" required error={err.domains} hint="每行一个。支持 *.example.com，填 * 匹配任意域名。">
+                    <textarea className="input num min-h-20" rows={3} spellCheck={false} placeholder="www.example.com" value={f.domains} onChange={(e) => set({ domains: e.target.value })} />
                   </Field>
-                  <Field label="间隔（秒）" required error={err.hc_interval}>
-                    <NumberInput min={1} value={f.health_check.interval_sec} onValue={(interval_sec) => set({ health_check: { ...f.health_check, interval_sec } })} />
-                  </Field>
-                  <Field label="超时（秒）" required error={err.hc_timeout}>
-                    <NumberInput min={1} value={f.health_check.timeout_sec} onValue={(timeout_sec) => set({ health_check: { ...f.health_check, timeout_sec } })} />
+                  <Field label="监听端口" required error={err.listen_port}>
+                    <NumberInput min={1} max={65535} value={f.listen_port} onValue={(listen_port) => set({ listen_port })} />
                   </Field>
                 </div>
-              )}
-            </Section>
-            <Switch showLabel label="启用站点" checked={f.enabled} onChange={(enabled) => set({ enabled })} />
+              </fieldset>
+            </FieldGroup>
+            <fieldset disabled={staticLocked} className="min-w-0">
+              <UpstreamSection f={f} set={set} err={err} site={site} />
+            </fieldset>
+            {(f.upstreams.length > 0 || f.routes.some((r) => r.upstreams?.length) || f.health_check.enabled) && (
+              <Section
+                icon={HeartPulse}
+                color="--engine-coraza"
+                title="主动健康检查"
+                hint="定时探测每个节点，异常节点自动停止转发，恢复后重新加入。"
+                action={<Switch label="启用主动健康检查" checked={f.health_check.enabled} onChange={(enabled) => set({ health_check: { ...f.health_check, enabled } })} />}
+              >
+                {f.health_check.enabled && (
+                  <div className="grid gap-4 sm:grid-cols-[1fr_8rem_8rem]">
+                    <Field label="探测路径" required error={err.hc_path} hint="返回 2xx 或 3xx 视为健康">
+                      <input className="input num" spellCheck={false} value={f.health_check.path} onChange={(e) => set({ health_check: { ...f.health_check, path: e.target.value } })} />
+                    </Field>
+                    <Field label="间隔（秒）" required error={err.hc_interval}>
+                      <NumberInput min={1} value={f.health_check.interval_sec} onValue={(interval_sec) => set({ health_check: { ...f.health_check, interval_sec } })} />
+                    </Field>
+                    <Field label="超时（秒）" required error={err.hc_timeout}>
+                      <NumberInput min={1} value={f.health_check.timeout_sec} onValue={(timeout_sec) => set({ health_check: { ...f.health_check, timeout_sec } })} />
+                    </Field>
+                  </div>
+                )}
+              </Section>
+            )}
+            <Switch showLabel label="启用站点" disabled={staticLocked} checked={f.enabled} onChange={(enabled) => set({ enabled })} />
           </FormPanel>
 
           <FormPanel value="tls" current={tab}>
@@ -1058,83 +1089,176 @@ interface DraftProps {
   site: Site | null
 }
 
+function PoolFields({ nodes, live, check, prefix = '', err, onChange }: {
+  nodes: Upstream[]
+  live?: Upstream[]
+  check: boolean
+  prefix?: string
+  err: Errors
+  onChange: (nodes: Upstream[]) => void
+}) {
+  const total = nodes.reduce((n, x) => n + (x.weight || 0), 0)
+  const patch = (i: number, p: Partial<Upstream>) => onChange(nodes.map((n, j) => (j === i ? { ...n, ...p } : n)))
+  return (
+    <ul className="space-y-3">
+      {nodes.map((n, i) => {
+        const status = live?.find((u) => u.url === n.url.trim())
+        const m = status && NODE_STATE[nodeState(status, check)]
+        return (
+          <li key={i}>
+            <div className="flex items-start gap-2">
+              <Field label={nodes.length > 1 ? `节点 ${i + 1} 地址` : '节点地址'} required error={err[`${prefix}node_${i}`]} className="min-w-0 flex-1">
+                <input className="input num" type="url" spellCheck={false} placeholder="http://127.0.0.1:3000" value={n.url} onChange={(e) => patch(i, { url: e.target.value })} />
+              </Field>
+              {nodes.length > 1 && (
+                <Field label="权重" error={err[`${prefix}weight_${i}`]} className="w-20 shrink-0">
+                  <NumberInput min={1} max={1000} value={n.weight ?? 1} onValue={(weight) => patch(i, { weight })} />
+                </Field>
+              )}
+              {(nodes.length > 1 || !prefix) && (
+                <span className="shrink-0 pt-6">
+                  <IconButton label={`删除节点 ${i + 1}`} icon={Trash2} danger onClick={() => onChange(nodes.filter((_, j) => j !== i))} />
+                </span>
+              )}
+            </div>
+            {(m || nodes.length > 1) && (
+              <p className="mt-1 flex flex-wrap items-center gap-x-3 text-xs text-ink-2">
+                {m && check && (
+                  <span className="inline-flex items-center gap-1.5">
+                    <NodeDot node={status} check={check} />
+                    {m.label}
+                    {status.healthy && <span className="num">{dec1(status.latency_ms)} ms</span>}
+                  </span>
+                )}
+                {nodes.length > 1 && total > 0 && !!n.weight && <span>约承担 {Math.round((n.weight / total) * 100)}% 的流量</span>}
+                {check && status?.last_error && <span className="[overflow-wrap:anywhere] text-danger-text">{status.last_error}</span>}
+              </p>
+            )}
+          </li>
+        )
+      })}
+    </ul>
+  )
+}
+
 function UpstreamSection({ f, set, err, site }: DraftProps) {
-  // 列表接口带有实时探测结果；按地址匹配，刚修改的地址没有状态
+  const { admin } = useAccess()
   const live = useQuery<{ items: Site[] | null }>(site ? '/sites' : null, { interval: 10_000 }).data?.items?.find((s) => s.id === site?.id)
   const check = !!live && healthCheck(live).enabled
-  const nodes = f.upstreams
-  const total = nodes.reduce((n, x) => n + (x.weight || 0), 0)
-  const patch = (i: number, p: Partial<Upstream>) => set({ upstreams: nodes.map((n, j) => (j === i ? { ...n, ...p } : n)) })
-
+  const { upstreams: nodes, routes } = f
+  const add = (route: PathRoute) => {
+    // A blank default node is just the initial placeholder in the new-site form.
+    const clearPlaceholder = !site && nodes.length === 1 && !nodes[0].url.trim()
+    set({ routes: [...routes, route], upstreams: clearPlaceholder ? [] : nodes })
+  }
+  const allPaths = routes.some((r) => !r.exact && r.path.trim() === '/')
+  const canAdd = routes.length < MAX_ROUTES
+  const multiple = nodes.length > 1 || routes.some((r) => (r.upstreams?.length ?? 0) > 1)
   return (
-    <Section
-      icon={Server}
-      color="--accent-cyber"
-      title="上游节点"
-      hint="你的服务实际运行的地址。添加多个节点后自动分配流量。"
-      action={
-        <Button small icon={Plus} onClick={() => set({ upstreams: [...nodes, { url: '', weight: 1 }] })}>
-          添加节点
-        </Button>
-      }
-    >
-      <ul className="space-y-3">
-        {nodes.map((n, i) => {
-          const status = live && upstreams(live).find((u) => u.url === n.url.trim())
-          const m = status && NODE_STATE[nodeState(status, check)]
+    <>
+      <Section
+        icon={FolderTree}
+        color="--engine-coraza"
+        title="路径分流"
+        hint="先匹配精确路径，再选最长前缀。未匹配时走默认上游，没有默认上游则返回 404。"
+        action={<Badge>{routes.length} 条</Badge>}
+      >
+        {err.routes && <p role="alert" className="text-[13px] text-danger-text">{err.routes}</p>}
+        {routes.map((r, i) => {
+          const field = `route_${i}_`
+          const patch = (p: Partial<PathRoute>) => set({ routes: routes.map((v, j) => i === j ? { ...v, ...p } : v) })
+          const pool = r.upstreams ?? []
+          const status = live?.routes?.find((v) => v.path === r.path && !!v.exact === !!r.exact)
           return (
-            <li key={i}>
-              <div className="flex items-start gap-2">
-                <Field label={nodes.length > 1 ? `节点 ${i + 1} 地址` : '节点地址'} required error={err[`node_${i}`]} className="min-w-0 flex-1">
-                  <input className="input num" type="url" spellCheck={false} placeholder="http://127.0.0.1:3000" value={n.url} onChange={(e) => patch(i, { url: e.target.value })} />
-                </Field>
-                {nodes.length > 1 && (
-                  <>
-                    <Field label="权重" error={err[`weight_${i}`]} className="w-20 shrink-0">
-                      <NumberInput min={1} max={1000} value={n.weight ?? 1} onValue={(weight) => patch(i, { weight })} />
-                    </Field>
-                    <span className="shrink-0 pt-6">
-                      <IconButton label={`删除节点 ${i + 1}`} icon={Trash2} danger onClick={() => set({ upstreams: nodes.filter((_, j) => j !== i) })} />
-                    </span>
-                  </>
-                )}
+            <fieldset key={i} className="min-w-0 space-y-3 rounded-control border border-line bg-surface p-3" aria-label={`路径规则 ${i + 1}`}>
+              <div className="flex items-center justify-between gap-2">
+                <Badge tone={r.root != null ? 'accent' : 'cyber'}>{r.root != null ? '静态托管' : '反向代理'}</Badge>
+                <IconButton danger icon={Trash2} label={`删除路径规则 ${i + 1}`} onClick={() => set({ routes: routes.filter((_, j) => j !== i) })} />
               </div>
-              {(m || nodes.length > 1) && (
-                <p className="mt-1 flex flex-wrap items-center gap-x-3 text-xs text-ink-2">
-                  {m && check && (
-                    <span className="inline-flex items-center gap-1.5">
-                      <NodeDot node={status} check={check} />
-                      {m.label}
-                      {status.healthy && <span className="num">{dec1(status.latency_ms)} ms</span>}
-                    </span>
-                  )}
-                  {nodes.length > 1 && total > 0 && !!n.weight && <span>约承担 {Math.round((n.weight / total) * 100)}% 的流量</span>}
-                  {check && status?.last_error && <span className="[overflow-wrap:anywhere] text-danger-text">{status.last_error}</span>}
-                </p>
+              <div className="grid gap-3 sm:grid-cols-[9rem_1fr]">
+                <Field label="匹配方式">
+                  <select className="input" value={r.exact ? 'exact' : 'prefix'} onChange={(e) => patch({ exact: e.target.value === 'exact' })}>
+                    <option value="prefix">前缀匹配</option>
+                    <option value="exact">精确匹配</option>
+                  </select>
+                </Field>
+                <Field label="请求路径" required error={err[field + 'path']}>
+                  <input className="input num" spellCheck={false} placeholder={r.root != null ? '/assets/' : '/api/'} value={r.path} onChange={(e) => patch({ path: e.target.value })} />
+                </Field>
+              </div>
+              {r.root != null ? (
+                <>
+                  <Field label="静态目录" required error={err[field + 'root']} hint="每个部署节点都需要有这个可读的公开目录。">
+                    <input className="input num" spellCheck={false} placeholder="/srv/www/dist" value={r.root} onChange={(e) => patch({ root: e.target.value })} />
+                  </Field>
+                  <Field label="目录映射">
+                    <select className="input" value={r.alias ? 'alias' : 'root'} onChange={(e) => patch({ alias: e.target.value === 'alias' })}>
+                      <option value="root">root · 拼接完整请求路径</option>
+                      <option value="alias">alias · 去掉匹配路径后拼接</option>
+                    </select>
+                  </Field>
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <Field label="首页文件" error={err[field + 'index']}>
+                      <input className="input num" spellCheck={false} placeholder="index.html" value={r.index ?? ''} onChange={(e) => patch({ index: e.target.value })} />
+                    </Field>
+                    <Field label="缓存时间（秒）" hint="0 表示协商缓存。首页始终需要重新验证。" error={err[field + 'cache']}>
+                      <NumberInput min={0} max={MAX_CACHE_SECONDS} value={r.cache_seconds ?? 0} onValue={(cache_seconds) => patch({ cache_seconds })} />
+                    </Field>
+                  </div>
+                  <Switch showLabel label="单页应用（SPA）路由回退到首页" checked={!!r.spa} onChange={(spa) => patch({ spa })} />
+                  {r.spa && <p className="text-xs text-ink-2">仅无扩展名的路径在找不到文件时回退。缺失的脚本和样式文件仍返回 404。</p>}
+                </>
+              ) : (
+                <>
+                  <PoolFields nodes={pool} live={status?.upstreams} check={check} prefix={field} err={err} onChange={(upstreams) => patch({ upstreams })} />
+                  {err[field + 'nodes'] && <p role="alert" className="text-[13px] text-danger-text">{err[field + 'nodes']}</p>}
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <Switch showLabel label="用上游路径替换匹配部分" checked={!!r.strip_prefix} onChange={(strip_prefix) => patch({ strip_prefix })} />
+                    <Button small icon={Plus} onClick={() => patch({ upstreams: [...pool, { url: '', weight: 1 }] })}>添加代理节点</Button>
+                  </div>
+                  <p className="text-xs text-ink-2">{r.strip_prefix ? '例如将 /api/ 替换成 /v1/，/api/users 会转到 /v1/users。注意上游地址末尾的斜杠。' : '将完整请求路径拼接到上游地址。'}</p>
+                </>
               )}
-            </li>
+            </fieldset>
           )
         })}
-      </ul>
-      {nodes.length > 1 && (
-        <div>
-          <p className="mb-1.5 text-[13px] font-medium text-ink-2">负载均衡策略</p>
-          <Segmented
-            full
-            label="负载均衡策略"
-            value={f.lb_strategy}
-            options={[
-              { value: 'round_robin', label: '加权轮询' },
-              { value: 'ip_hash', label: '来源 IP 固定' },
-            ]}
-            onChange={(lb_strategy) => set({ lb_strategy })}
-          />
-          <p className="mt-1 text-xs text-ink-3">
-            {f.lb_strategy === 'round_robin' ? '按权重依次分配请求，适合无状态服务。' : '同一访客始终访问同一节点，适合把登录状态存在本地的服务。'}
-          </p>
+        <div className="flex flex-wrap gap-2">
+          {admin && <Button small icon={Plus} disabled={!canAdd} onClick={() => add({ path: !allPaths && !nodes.some((n) => n.url.trim()) ? '/' : '', root: '' })}>添加静态目录</Button>}
+          <Button small icon={Plus} disabled={!canAdd} onClick={() => add({ path: '', upstreams: [{ url: '', weight: 1 }] })}>添加代理路径</Button>
         </div>
+      </Section>
+      {(!allPaths || nodes.length > 0 || multiple) && (
+        <Section
+          icon={Server}
+          color="--accent-cyber"
+          title={allPaths && !nodes.length ? '代理策略' : '默认上游'}
+          hint={allPaths && !nodes.length ? '负载均衡策略应用于每条代理规则。' : '未匹配到路径规则时转发到这里。添加多个节点后自动分配流量。'}
+          action={!allPaths && (
+            <Button small icon={Plus} onClick={() => set({ upstreams: [...nodes, { url: '', weight: 1 }] })}>添加节点</Button>
+          )}
+        >
+          {!!nodes.length && <PoolFields nodes={nodes} live={live && upstreams(live)} check={check} err={err} onChange={(upstreams) => set({ upstreams })} />}
+          {multiple && (
+            <div>
+              <p className="mb-1.5 text-[13px] font-medium text-ink-2">负载均衡策略</p>
+              <Segmented
+                full
+                label="负载均衡策略"
+                value={f.lb_strategy}
+                options={[
+                  { value: 'round_robin', label: '加权轮询' },
+                  { value: 'ip_hash', label: '来源 IP 固定' },
+                ]}
+                onChange={(lb_strategy) => set({ lb_strategy })}
+              />
+              <p className="mt-1 text-xs text-ink-3">
+                {f.lb_strategy === 'round_robin' ? '按权重依次分配请求，适合无状态服务。' : '同一访客始终访问同一节点，适合把登录状态存在本地的服务。'}
+              </p>
+            </div>
+          )}
+        </Section>
       )}
-    </Section>
+    </>
   )
 }
 

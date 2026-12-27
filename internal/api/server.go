@@ -484,6 +484,9 @@ func (s *Server) changeSite(r *http.Request) (any, error) {
 	edited.DynamicEncrypt.ExcludePaths = append([]string{}, old.DynamicEncrypt.ExcludePaths...)
 	var persist func() error
 	if r.Method == "DELETE" {
+		if currentUser(r).Role != "admin" && hasStaticRoute(old) {
+			return nil, staticSiteForbidden
+		}
 		state, err := s.Store.EmergencyStatus()
 		if err != nil {
 			return nil, err
@@ -505,11 +508,12 @@ func (s *Server) changeSite(r *http.Request) (any, error) {
 			// auto-TLS site while issuance is suspended.
 			input := struct {
 				*model.Site
-				AuthGate    authGateInput     `json:"auth_gate"`
-				AutoTLS     *bool             `json:"auto_tls"`
-				Upstream    *string           `json:"upstream"`
-				Upstreams   *[]model.Upstream `json:"upstreams"`
-				ClearKeyPEM bool              `json:"clear_key_pem"`
+				AuthGate    authGateInput      `json:"auth_gate"`
+				AutoTLS     *bool              `json:"auto_tls"`
+				Upstream    *string            `json:"upstream"`
+				Upstreams   *[]model.Upstream  `json:"upstreams"`
+				Routes      *[]model.PathRoute `json:"routes"`
+				ClearKeyPEM bool               `json:"clear_key_pem"`
 			}{Site: &edited, AuthGate: authGateInput{AuthGateConfig: old.AuthGate}}
 			if err := decode(r, &input); err != nil {
 				return nil, err
@@ -537,13 +541,22 @@ func (s *Server) changeSite(r *http.Request) (any, error) {
 			}
 			if input.Upstreams != nil {
 				edited.Upstreams = *input.Upstreams
+				if len(edited.Upstreams) == 0 && input.Upstream == nil {
+					// An explicitly emptied pool must not resurrect the old default.
+					edited.Upstream = ""
+				}
+			}
+			if input.Routes != nil {
+				// Decode replacements into new storage so old remains a reliable
+				// permission baseline, including nested path upstreams.
+				edited.Routes = *input.Routes
 			}
 			if currentUser(r).Role != "admin" {
 				var previous *model.Site
 				if idx >= 0 {
 					previous = &old
 				}
-				if err := validateOperatorUpstreams(previous, edited); err != nil {
+				if err := validateOperatorRoutes(previous, edited); err != nil {
 					return nil, err
 				}
 			}

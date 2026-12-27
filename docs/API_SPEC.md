@@ -108,6 +108,46 @@ Site 对象：
 - `PATCH /api/v1/sites/:id/mode` -> Req: `{ "mode": "protect"|"observe"|"bypass", "engines"?: {...} }`
 - `DELETE /api/v1/sites/:id` -> 删除站点
 
+### 3.1 路径分流与静态托管
+
+`POST /api/v1/sites` 和 `PUT /api/v1/sites/:id` 接受可选的 `routes` 数组。以下请求创建一个暂未启用的混合站点。
+
+```json
+{
+  "name": "业务前端",
+  "domains": ["app.example.com"],
+  "listen_port": 8080,
+  "enabled": false,
+  "mode": "observe",
+  "upstream": "",
+  "upstreams": [],
+  "routes": [
+    {"path": "/", "root": "/srv/app/dist", "index": "index.html", "spa": true},
+    {"path": "/assets/", "root": "/srv/app/dist", "cache_seconds": 86400},
+    {"path": "/files/", "root": "/srv/public", "alias": true},
+    {"path": "/api/", "strip_prefix": true, "upstreams": [
+      {"url": "http://127.0.0.1:9000/v1/", "weight": 2},
+      {"url": "http://127.0.0.1:9001/v1/", "weight": 1}
+    ]},
+    {"path": "/api/health", "exact": true, "upstreams": [{"url": "http://127.0.0.1:9100"}]}
+  ]
+}
+```
+
+- 每站最多 256 条规则。按解码后的路径匹配，忽略查询串。`exact: true` 优先，然后取最长字面前缀，顺序无关。`/api` 也能匹配 `/apix`，仅需子路径时用 `/api/`。同一匹配方式下路径不可重复。
+- 每条规则必须在 `root` 和非空 `upstreams` 中选择一项。未匹配时使用站点级默认上游，缺省返回 404。默认上游与前缀 `/` 互斥。站点至少要有一个目标。PUT 省略 `routes` 保留原值，传 `[]` 清空。将原代理改为纯静态时同时传 `"upstream": "", "upstreams": []`。
+- `root` 为节点上的绝对目录。默认拼接完整路径，上例 `/assets/main.js` 读取 `/srv/app/dist/assets/main.js`。`alias: true` 先移除匹配部分，`/files/a.pdf` 读取 `/srv/public/a.pdf`。仅接受 GET 和 HEAD，不列目录，不提供隐藏文件、目录内符号链接或特殊文件。
+- `index` 默认 `index.html`，只接受单个文件名。`spa: true` 仅在无扩展名的路径缺失时回退到该规则根目录的首页。静态命中后不会再转发给其他上游。
+- `cache_seconds` 取 0 到 31536000，默认 0。首页和 0 秒使用 `no-cache`。常规资源支持 ETag、Last-Modified 和 Range，可按 Accept-Encoding 选择不早于原文件的预压缩 `.gz` 或 `.br` 文件。需要响应检查的文本使用原文件、禁用分段和缓存，按站点策略执行脱敏和动态加密。
+- 代理默认保留请求路径。开启 `strip_prefix` 后，上游 URL 的路径（缺省为 `/`）直接替换匹配部分，保留查询串。上例 `/api/list?p=2` 转为 `/v1/list?p=2`，`/api/health` 则由精确规则保留原路径。各池独立维护健康状态，共用站点负载均衡策略和探测参数。GET 列表返回每条代理规则的节点状态。
+- 只有管理员可以创建、导入、删除含静态目录的站点，或修改其域名、监听端口、部署节点、启用状态及路由。运维员可调整防护设置，新增代理目标沿用现有上游访问限制。
+
+### 3.2 Nginx 导入
+
+向 `POST /api/v1/sites/import/nginx/preview` 提交 `{"config":"server { server_name app.example.com; root /srv/app/dist; }"}`，或由管理员向 `POST /api/v1/sites/import/nginx/scan-local` 提交 `{}`。默认生成禁用、观察模式的候选项。检查 `candidates[].supported`、`recommended`、`warnings`、`conflicts` 与 `site.routes` 后，将选定的完整 `site` 对象组成 `{"sites":[...]}` 提交到 `POST /api/v1/sites/import/nginx/apply`，每批 1 至 100 项。
+
+支持前缀、`^~` 和精确 `=` location。普通 `proxy_pass` 不含 URI 时保留原路径，含 URI 时替换匹配部分。静态规则可继承目录、首页和缓存设置，多个首页只取首项。`try_files` 支持 `$uri`、可选的 `$uri/`，最后跟首页路径或 `=404`。导入不会复制静态文件，也不会执行 Nginx 配置。
+
 ## 4. 攻击日志与溯源 (`/api/v1/events`)
 AttackEvent 列表项：
 ```json

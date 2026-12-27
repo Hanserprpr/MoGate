@@ -181,6 +181,18 @@ export interface Upstream {
   last_error?: string
 }
 
+export interface PathRoute {
+  path: string
+  exact?: boolean
+  root?: string
+  alias?: boolean
+  index?: string
+  spa?: boolean
+  cache_seconds?: number
+  upstreams?: Upstream[]
+  strip_prefix?: boolean
+}
+
 export type LBStrategy = 'round_robin' | 'ip_hash'
 
 export interface HealthCheckConfig {
@@ -329,6 +341,7 @@ export interface Site {
   dynamic_encrypt?: (Partial<Omit<DynamicEncryptConfig, 'exclude_paths'>> & { exclude_paths?: string[] | null }) | null
   waiting_room_stats?: WaitingRoomStats | null
   upstreams?: Upstream[] | null
+  routes?: PathRoute[]
   lb_strategy?: LBStrategy
   health_check?: Partial<HealthCheckConfig> | null
   crs_override?: Nullable<CRSOverride, 'disabled_groups'> | null
@@ -354,6 +367,7 @@ export type SiteInput = GatewayConfig & Pick<
   waiting_room: WaitingRoomConfig
   dynamic_encrypt: DynamicEncryptConfig
   upstreams: Upstream[]
+  routes: PathRoute[]
   lb_strategy: LBStrategy
   health_check: HealthCheckConfig
   crs_override: CRSOverride

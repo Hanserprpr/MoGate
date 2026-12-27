@@ -301,17 +301,56 @@ func printNginxPlan(out io.Writer, plan *nginximport.ImportPlan, existing []mode
 		if s.ForceHTTPS {
 			badge += "/HTTPS 重定向"
 		}
-		var upstreams []string
-		for _, u := range s.Upstreams {
-			upstreams = append(upstreams, u.URL)
+		dest := "未识别到目标"
+		if len(s.Upstreams) > 0 {
+			dest = upstreamSummary(s.Upstreams)
+		} else if len(s.Routes) > 0 {
+			dest = "按路径分流，未匹配返回 404"
 		}
-		if len(upstreams) == 0 {
-			upstreams = append(upstreams, "无")
+		fmt.Fprintf(out, "[%s] %s 端口 %d [%s] → %s\n", status, strings.Join(s.Domains, ", "), s.ListenPort, badge, dest)
+		for _, r := range s.Routes {
+			match := "前缀"
+			if r.Exact {
+				match = "精确"
+			}
+			fmt.Fprintf(out, "  %s %s → %s\n", match, r.Path, routeSummary(r))
 		}
-		fmt.Fprintf(out, "[%s] %s 端口 %d [%s] → %s\n", status, strings.Join(s.Domains, ", "), s.ListenPort, badge, strings.Join(upstreams, ", "))
 		for _, warning := range append(c.Warnings, c.Conflicts...) {
 			fmt.Fprintln(out, "  警告：", warning)
 		}
 	}
 	return ready
+}
+
+func upstreamSummary(nodes []model.Upstream) string {
+	targets := make([]string, 0, len(nodes))
+	for _, u := range nodes {
+		target := u.URL
+		if u.Weight > 1 {
+			target += fmt.Sprintf("（权重 %d）", u.Weight)
+		}
+		targets = append(targets, target)
+	}
+	return strings.Join(targets, ", ")
+}
+
+func routeSummary(r model.PathRoute) string {
+	if r.Root == "" {
+		if r.StripPrefix {
+			return "替换前缀 " + upstreamSummary(r.Upstreams)
+		}
+		return "保留路径 " + upstreamSummary(r.Upstreams)
+	}
+	kind := "root"
+	if r.Alias {
+		kind = "alias"
+	}
+	dest := kind + " " + r.Root + "，首页 " + r.Index
+	if r.SPA {
+		dest += "，SPA 回退"
+	}
+	if r.CacheSeconds > 0 {
+		dest += fmt.Sprintf("，缓存 %d 秒", r.CacheSeconds)
+	}
+	return dest
 }

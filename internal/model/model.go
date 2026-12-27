@@ -102,6 +102,7 @@ func DefaultDynamicEncrypt() DynamicEncryptConfig {
 }
 
 type Site struct {
+	Routes           []PathRoute           `json:"routes,omitempty"`
 	NodeID           string                `json:"node_id,omitempty"` // Empty for local only, "*" for all nodes, or a managed node ID.
 	ForceHTTPS       bool                  `json:"force_https"`
 	HTTPSPort        int                   `json:"https_port"`

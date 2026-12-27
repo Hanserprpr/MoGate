@@ -20,11 +20,12 @@ import (
 
 type requestKey struct{}
 type requestState struct {
-	ip      string
-	request *http.Request
-	start   time.Time
-	sink    Sink
-	blocked bool
+	location *pathTarget
+	ip       string
+	request  *http.Request
+	start    time.Time
+	sink     Sink
+	blocked  bool
 }
 
 func (m *Manager) ClientIP(r *http.Request) string {
@@ -171,7 +172,7 @@ func (m *Manager) serve(port int, w http.ResponseWriter, r *http.Request) {
 			}
 			// Response-side DLP adds its own engine and rule headers.
 			writer.hideEngine = m.settings.Load().HideEngineHeaders
-			target.proxy.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), requestKey{}, state)))
+			target.forward(w, r.WithContext(context.WithValue(r.Context(), requestKey{}, state)), state)
 		}
 	}
 	if verdict.Action == "" || verdict.Action == "allow" {

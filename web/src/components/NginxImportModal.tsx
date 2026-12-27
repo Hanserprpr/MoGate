@@ -2,7 +2,8 @@ import { Info, Lock, ScanSearch, Upload } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { useAccess } from '../lib/access'
 import { api, ApiError, errorText } from '../lib/api'
-import { upstreamErrors, upstreams } from '../lib/site'
+import { hasStatic, routeLabel } from '../lib/routes'
+import { upstreams } from '../lib/site'
 import { toast } from '../lib/toast'
 import type { FleetNode, NginxImportCandidate, NginxImportPlan, Site } from '../lib/types'
 import { Dialog } from './Dialog'
@@ -17,16 +18,17 @@ interface Props {
 const example = `server {
     listen 443 ssl;
     server_name app.example.com;
+    root /srv/www/dist;
     location / {
+        try_files $uri $uri/ /index.html;
+    }
+    location /api/ {
         proxy_pass http://127.0.0.1:3000;
     }
 }`
 
 function selectable(c: NginxImportCandidate) {
-  if (!c.site.domains?.length) return false
-  if (c.supported) return true
-  const targets = upstreams(c.site)
-  return targets.length > 0 && !Object.values(upstreamErrors(targets)).some(Boolean)
+  return c.supported && !!c.site.domains?.length && (!!c.site.routes?.length || !!upstreams(c.site).length)
 }
 
 function recommendedIds(candidates: NginxImportCandidate[]) {
@@ -65,15 +67,28 @@ function CandidateRow({ candidate: c, checked, onChange }: {
         </span>
       </label>
       <div className="space-y-2 pl-6.5 text-[13px] text-ink-2 [overflow-wrap:anywhere]">
-        <div className="flex flex-wrap gap-x-3">
-          <span>上游{targets.length > 1 && `（${targets.length} 个）`}</span>
+        {!!site.routes?.length && (
+          <ul className="space-y-1.5">
+            {site.routes.map((r, i) => (
+              <li key={i}>
+                <Badge tone={r.root ? 'accent' : 'cyber'}>{r.root ? r.alias ? 'alias' : 'root' : '代理'}</Badge>{' '}
+                <code>{routeLabel(r)}</code>{' '}
+                <span className="text-xs text-ink-2">
+                  {r.root ? `首页 ${r.index || 'index.html'}${r.spa ? ' · SPA 回退' : ''}${r.cache_seconds ? ` · 缓存 ${r.cache_seconds} 秒` : ''}`
+                    : `${r.strip_prefix ? '替换匹配路径' : '保留原路径'}${(r.upstreams?.length ?? 0) > 1 ? ` · 权重 ${r.upstreams?.map((n) => n.weight ?? 1).join(' / ')}` : ''}`}
+                </span>
+              </li>
+            ))}
+          </ul>
+        )}
+        {!!targets.length && <div className="flex flex-wrap gap-x-3">
+          <span>默认上游{targets.length > 1 && `（${targets.length} 个）`}</span>
           <div>
-            {!targets.length && '未识别到 HTTP(S) 上游'}
             {targets.map(({ url, weight }, i) => (
               <div key={i}><code>{url}</code>{(targets.length > 1 || (weight ?? 1) > 1) && `（权重 ${weight ?? 1}）`}</div>
             ))}
           </div>
-        </div>
+        </div>}
         {c.conflicts?.map((message, i) => (
           <div key={i} className="flex items-start gap-2 text-danger-text"><Badge tone="danger">冲突</Badge>{message}</div>
         ))}
@@ -112,7 +127,7 @@ export function NginxImportModal({ nodes, onClose, onImported }: Props) {
       await task()
     } catch (e) {
       setError(e instanceof ApiError && e.status === 403
-        ? `权限不足（403）。若上游指向本机回环地址，请联系超级管理员导入。服务端提示：${e.message}`
+        ? `权限不足（403）。静态目录、本机或内网上游请联系超级管理员导入。服务端提示：${e.message}`
         : errorText(e))
     } finally {
       setPending(null)
@@ -186,6 +201,11 @@ export function NginxImportModal({ nodes, onClose, onImported }: Props) {
             <Button small disabled={!candidates.length} onClick={() => setSelected(recommendedIds(candidates))}>全选推荐项</Button>
           </div>
           <Warnings items={plan.warnings} />
+          {candidates.some((c) => hasStatic(c.site.routes)) && (
+            <p className="rounded-control bg-subtle p-3 text-[13px] text-ink-2">
+              仅导入目录配置。请确认每个目标节点已有前端文件，且墨关服务可读取目录。路径前的 = 表示精确匹配。
+            </p>
+          )}
           {!candidates.length && <p className="py-6 text-center text-ink-2">未找到站点，请返回并粘贴包含 server 块的配置。</p>}
           <ul className="space-y-2">
             {candidates.map((c) => (
