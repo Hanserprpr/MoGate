@@ -143,6 +143,25 @@ Site 对象：
 - 代理默认保留请求路径。开启 `strip_prefix` 后，上游 URL 的路径（缺省为 `/`）直接替换匹配部分，保留查询串。上例 `/api/list?p=2` 转为 `/v1/list?p=2`，`/api/health` 则由精确规则保留原路径。`auto_slash: true` 仅适用于区分大小写、以 `/` 结尾的非根代理或应用前缀，缺少末尾斜杠时保留查询串并跳转，精确路径优先。启用后可设 `auto_slash_code` 为 301（默认）或 308（保留方法和正文）。各池独立维护健康状态，共用站点负载均衡策略和探测参数。GET 列表返回每条代理规则的节点状态。
 - 静态托管、高级路由、网关策略和四层转发由管理员配置。运维员可在授权范围内调整网站防护设置，不能更改上述站点的路由、上下游绑定、启用状态或部署范围。
 
+#### 批量管理网站
+
+控制台以站点的第一个域名分组，同组的站点保留独立 ID、监听地址、端口、证书和回源规则。批量操作只影响明确选中的站点，别名不会重复计入。
+
+`POST /api/v1/sites/batch` 接受 1 至 100 个不重复的网站 ID。每次只传 `enabled` 或 `mode` 之一，模式可选 `protect`、`observe`、`maintenance`、`bypass`。不支持四层转发，权限与单站操作一致。
+
+```json
+{
+  "ids": ["site-a", "site-b"],
+  "enabled": true,
+  "expected_updated_at": {
+    "site-a": "2026-12-01T01:02:03Z",
+    "site-b": "2026-12-01T04:05:06Z"
+  }
+}
+```
+
+可选的 `expected_updated_at` 应包含全部所选 ID 和列表中的原始 `updated_at`。版本过期返回 HTTP 409，刷新后重新核对。任一目标校验失败时整批不写入。成功返回 `data.updated`，只计入实际变更的站点。受管节点按现有策略同步机制生效。
+
 ### 3.2 Nginx 导入
 
 向 `POST /api/v1/sites/import/nginx/preview` 提交 `{"config":"server { server_name app.example.com; root /srv/app/dist; }"}`，或由管理员向 `POST /api/v1/sites/import/nginx/scan-local` 提交 `{}`。默认生成禁用、观察模式的候选项。检查 `candidates[].supported`、`recommended`、`warnings`、`conflicts` 与 `site.routes` 后，将选定的完整 `site` 对象组成 `{"sites":[...]}` 提交到 `POST /api/v1/sites/import/nginx/apply`，每批 1 至 100 项。
