@@ -23,6 +23,7 @@ const example = `server {
 }`
 
 function selectable(c: NginxImportCandidate) {
+  if (!c.site.domains?.length) return false
   if (c.supported) return true
   const targets = upstreams(c.site)
   return targets.length > 0 && !Object.values(upstreamErrors(targets)).some(Boolean)

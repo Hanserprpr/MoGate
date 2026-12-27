@@ -3,7 +3,9 @@ package nginximport
 
 import (
 	"crypto/tls"
+	"errors"
 	"fmt"
+	"io/fs"
 	"net"
 	"net/url"
 	"os"
@@ -245,7 +247,9 @@ func (p *parser) expand(nodes []directive, depth int) []directive {
 		pattern := p.resolve(d.file, d.arg(0))
 		paths, err := matchFiles(pattern)
 		if err != nil || len(paths) == 0 {
-			p.plan.Warnings = append(p.plan.Warnings, "include 未匹配文件: "+pattern)
+			if !strings.ContainsAny(pattern, "*?[") {
+				p.plan.Warnings = append(p.plan.Warnings, "include 未匹配文件: "+pattern)
+			}
 			continue
 		}
 		for _, path := range paths {
@@ -298,6 +302,9 @@ func (p *parser) read(path string, depth int) ([]directive, error) {
 	defer delete(p.active, key)
 	data, err := p.opts.ReadFile(path)
 	if err != nil {
+		if errors.Is(err, fs.ErrPermission) {
+			return nil, fmt.Errorf("无权读取 %s（非 root 服务账号无法访问私有目录；如含站点或回源规则，请改用 sudo mogate-ctl import-nginx 或手动核对）", path)
+		}
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 	p.plan.ScannedFiles = append(p.plan.ScannedFiles, path)
@@ -556,7 +563,7 @@ func (p *parser) server(block directive) (ImportCandidate, bool) {
 		Engines: model.Engines{Coraza: true, Semantic: true, CC: true}, WaitingRoom: model.DefaultWaitingRoom(), DynamicEncrypt: model.DefaultDynamicEncrypt()}
 	warn := func(msg string) { c.Warnings = append(c.Warnings, msg) }
 	var cert, key string
-	var hasListen bool
+	var hasListen, hasServerName, hasCatchAll bool
 	seen := map[string]bool{}
 	for _, d := range block.body {
 		switch d.name {
@@ -565,9 +572,14 @@ func (p *parser) server(block directive) (ImportCandidate, bool) {
 		case "ssl_certificate_key":
 			key = p.resolve(d.file, d.arg(0))
 		case "server_name":
+			hasServerName = true
 			for _, name := range d.args {
 				name = strings.ToLower(name)
-				if name == "" || name == "_" || seen[name] {
+				if name == "" || name == "_" {
+					hasCatchAll = true
+					continue
+				}
+				if seen[name] {
 					continue
 				}
 				seen[name] = true
@@ -581,6 +593,10 @@ func (p *parser) server(block directive) (ImportCandidate, bool) {
 	}
 	if len(s.Domains) > 0 {
 		s.Name = s.Domains[0]
+	} else if hasCatchAll || !hasServerName {
+		s.Domains = []string{"*"}
+		s.Name = "默认站点 (*)"
+		warn("原配置未指定具体域名（如 server_name _），已映射为通配兜底域名 *，建议导入后按需改为具体域名")
 	} else {
 		c.Supported = false
 		warn("缺少有效 server_name 域名")

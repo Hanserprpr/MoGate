@@ -4,6 +4,7 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"fmt"
+	"io/fs"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -47,7 +48,7 @@ func TestParseHTTP(t *testing.T) {
 
 func TestUnsupportedAndSyntax(t *testing.T) {
 	for body, warning := range map[string]string{
-		"server_name _;proxy_pass http://abc;":                 "缺少有效",
+		"server_name ~^bad;proxy_pass http://abc;":             "缺少有效",
 		"server_name a;location / { fastcgi_pass x; }":         "FastCGI",
 		"server_name a;root /var;":                             "纯静态",
 		"server_name a;proxy_pass http://${host}$request_uri;": "动态",
@@ -57,6 +58,20 @@ func TestUnsupportedAndSyntax(t *testing.T) {
 		if err != nil || len(p.Candidates) != 1 || p.Candidates[0].Recommended || p.Candidates[0].Supported || !strings.Contains(strings.Join(p.Candidates[0].Warnings, " "), warning) {
 			t.Fatal(body, p, err)
 		}
+	}
+	// Catch-all server_name _ maps to MoGate's wildcard domain "*".
+	catchAll, err := ParseConfig("server { listen 80; server_name _; proxy_pass http://127.0.0.1:18091/; }", ParseOptions{})
+	if err != nil || len(catchAll.Candidates) != 1 || !catchAll.Candidates[0].Supported || !catchAll.Candidates[0].Recommended || len(catchAll.Candidates[0].Site.Domains) != 1 || catchAll.Candidates[0].Site.Domains[0] != "*" {
+		t.Fatal(catchAll, err)
+	}
+	// Empty wildcard include glob stays quiet; permission error gives Chinese guidance.
+	permPlan, err := ParseConfig("include /nonexistent/empty/*; include /etc/nginx/private/secret.conf;", ParseOptions{
+		ReadFile: func(path string) ([]byte, error) {
+			return nil, fmt.Errorf("stat %s: %w", path, fs.ErrPermission)
+		},
+	})
+	if err != nil || len(permPlan.Warnings) != 1 || !strings.Contains(permPlan.Warnings[0], "无权读取") || !strings.Contains(permPlan.Warnings[0], "sudo mogate-ctl import-nginx") {
+		t.Fatal(permPlan, err)
 	}
 	for _, bad := range []string{"}", "server {", "server {root x}", "server_name 'a;", "x \\", strings.Repeat("if {", 150)} {
 		if _, err := ParseConfig(bad, ParseOptions{}); err == nil {
