@@ -25,7 +25,7 @@ const DESCRIPTIONS: Record<EngineKey, string> = {
 export default function Engines() {
   const q = useQuery<EngineMap>('/engines', { interval: 15_000 })
   return (
-    <div className="space-y-4">
+    <div className="module-stack">
       <Async
         q={q}
         skeleton={
@@ -138,7 +138,7 @@ function CoreEngines({ engines, config, reload }: { engines: EngineMap; config: 
 
 function EngineGrid({ engines, children }: { engines: EngineMap; children?: ReactNode }) {
   return (
-    <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-5">
+    <div role="group" aria-label="引擎运行状态" className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-5">
       {ENGINE_KEYS.map((k) => (
         <EngineCard key={k} id={k} e={engines[k]}>{k === 'coraza' && children}</EngineCard>
       ))}
@@ -183,7 +183,7 @@ function EngineCard({ id, e, children }: { id: EngineKey; e: EngineStatus | unde
         {metrics.map(([label, value, title]) => (
           <div key={label} title={title} className="flex items-baseline justify-between gap-3">
             <dt className="shrink-0 text-xs text-ink-2">{label}</dt>
-            <dd className="num text-right text-[13px] font-medium">{e ? value : '—'}</dd>
+            <dd className="num text-right text-[13px] font-medium wrap-anywhere">{e ? value : '—'}</dd>
           </div>
         ))}
       </dl>

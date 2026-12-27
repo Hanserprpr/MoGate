@@ -83,14 +83,14 @@ export function Login() {
               {notice}
             </p>
           )}
-          <form onSubmit={submit} noValidate className="space-y-4">
+          <form onSubmit={submit} noValidate className="space-y-5">
             {secondStep ? (
               <div className="animate-reveal space-y-3">
                 <p className="text-sm text-ink-2 break-all">请在身份验证器中查看 {username.trim()} 的动态验证码。</p>
                 <TotpField inputRef={codeRef} value={code} onValue={setCode} />
               </div>
             ) : (
-              <fieldset className="space-y-4" disabled={busy}>
+              <fieldset className="space-y-3" disabled={busy}>
                 <Field label="用户名">
                   <input
                     className="input"

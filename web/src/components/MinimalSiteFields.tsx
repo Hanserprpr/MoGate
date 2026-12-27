@@ -5,7 +5,7 @@ import {
   dlpConfig, dynamicEncrypt, gatewayDraft, gatewayInput, geoRule, upstreamErrors, vibeGuard, waitingRoom,
 } from '../lib/site'
 import type { GatewayConfig, SiteInput, SiteMode } from '../lib/types'
-import { Field, NumberInput, Segmented } from './ui'
+import { Field, FieldGroup, NumberInput, Segmented } from './ui'
 
 const NEW_SITE: Omit<SiteInput, keyof GatewayConfig> = {
   name: '',
@@ -80,26 +80,31 @@ interface Props {
 
 export function MinimalSiteFields({ value: f, onChange, errors }: Props) {
   return (
-    <div className="space-y-4">
-      <Field label="站点名称" required error={errors.name}>
-        <input className="input" maxLength={80} placeholder="我的网站" value={f.name} onChange={(e) => onChange({ ...f, name: e.target.value })} />
-      </Field>
-      <div className="grid gap-4 sm:grid-cols-[1fr_8rem]">
-        <Field label="域名" required error={errors.domains}>
-          <input className="input num" spellCheck={false} placeholder="www.example.com" value={f.domains} onChange={(e) => onChange({ ...f, domains: e.target.value })} />
+    <div className="module-stack">
+      <FieldGroup title="基本信息">
+        <Field label="站点名称" required error={errors.name}>
+          <input className="input" maxLength={80} placeholder="我的网站" value={f.name} onChange={(e) => onChange({ ...f, name: e.target.value })} />
         </Field>
-        <Field label="监听端口" required error={errors.listen_port}>
-          <NumberInput min={1} max={65535} value={f.listen_port} onValue={(listen_port) => onChange({ ...f, listen_port })} />
+        <div className="grid grid-cols-[minmax(0,1fr)_6rem] gap-3 sm:grid-cols-[1fr_8rem]">
+          <Field label="域名" required error={errors.domains}>
+            <input className="input num" spellCheck={false} placeholder="www.example.com" value={f.domains} onChange={(e) => onChange({ ...f, domains: e.target.value })} />
+          </Field>
+          <Field label="监听端口" required error={errors.listen_port}>
+            <NumberInput min={1} max={65535} value={f.listen_port} onValue={(listen_port) => onChange({ ...f, listen_port })} />
+          </Field>
+        </div>
+      </FieldGroup>
+      <FieldGroup title="服务配置">
+        <Field label="上游地址" required error={errors.node_0}>
+          <input className="input num" type="url" spellCheck={false} placeholder="http://127.0.0.1:3000" value={f.upstream} onChange={(e) => onChange({ ...f, upstream: e.target.value })} />
         </Field>
-      </div>
-      <Field label="上游地址" required error={errors.node_0}>
-        <input className="input num" type="url" spellCheck={false} placeholder="http://127.0.0.1:3000" value={f.upstream} onChange={(e) => onChange({ ...f, upstream: e.target.value })} />
-      </Field>
-      <div>
-        <p className="mb-1 text-[13px] font-medium text-ink-2">防护模式</p>
-        <Segmented<SiteMode> full label="防护模式" value={f.mode} options={MODES} onChange={(mode) => onChange({ ...f, mode })} />
-        <p className="mt-1 text-xs text-ink-2">{MODES.find((m) => m.value === f.mode)?.hint}</p>
-      </div>
+      </FieldGroup>
+      <FieldGroup title="防护模式">
+        <div>
+          <Segmented<SiteMode> full label="防护模式" value={f.mode} options={MODES} onChange={(mode) => onChange({ ...f, mode })} />
+          <p className="mt-1 text-xs text-ink-2">{MODES.find((m) => m.value === f.mode)?.hint}</p>
+        </div>
+      </FieldGroup>
     </div>
   )
 }

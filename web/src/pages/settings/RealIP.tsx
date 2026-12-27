@@ -62,9 +62,15 @@ export function RealIP({ settings, onSaved }: { settings: FullSettings; onSaved:
         }}
       >
         <p className="text-[13px] text-ink-2">网站经过 CDN 或反向代理时，需要从请求头还原访客 IP，否则封禁、限流和地区策略会作用在代理节点上。</p>
-        <div>
+        <div className="@container">
           <p className="mb-1 text-[13px] font-medium text-ink-2">客户端 IP 来源</p>
-          <Segmented<RealIPMode> label="客户端 IP 来源" value={f.mode} options={MODE_KEYS.map((value) => ({ value, label: MODES[value].label }))} onChange={(mode) => set({ mode })} />
+          <Segmented<RealIPMode>
+            className="@max-[22rem]:flex @max-[22rem]:flex-col"
+            label="客户端 IP 来源"
+            value={f.mode}
+            options={MODE_KEYS.map((value) => ({ value, label: MODES[value].label }))}
+            onChange={(mode) => set({ mode })}
+          />
           <p className="mt-1.5 text-xs text-ink-2">{MODES[f.mode].hint}</p>
         </div>
         {f.mode === 'header' && (

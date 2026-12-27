@@ -22,10 +22,11 @@ import { RealIP } from './settings/RealIP'
 import { AdminAllowIPs, HeaderPrivacy, TransportHardening, TwoFactor } from './settings/Security'
 
 const SECTIONS = [
-  { value: 'general', label: '常规与访客页' },
+  { value: 'general', label: '常规设置' },
   { value: 'network', label: '网络与证书', adminOnly: true },
   { value: 'security', label: '账号与安全' },
-  { value: 'integrations', label: '告警、监控与集群', adminOnly: true },
+  { value: 'integrations', label: '告警与监控', adminOnly: true },
+  { value: 'maintenance', label: '集群与备份', adminOnly: true },
 ]
 
 export default function SettingsPage() {
@@ -59,15 +60,14 @@ export default function SettingsPage() {
   }, [hash, ready])
 
   return (
-    <div className="space-y-4">
-      <div className="max-sm:[&>div]:grid max-sm:[&>div]:grid-cols-2">
-        <Segmented
-          label="设置分区"
-          value={section}
-          options={options}
-          onChange={(section) => setParams({ section }, { replace: true })}
-        />
-      </div>
+    <div className="module-stack">
+      <Segmented
+        className="max-sm:flex-wrap max-sm:[&>button]:flex-[1_0_30%] sm:self-start"
+        label="设置分区"
+        value={section}
+        options={options}
+        onChange={(section) => setParams({ section }, { replace: true })}
+      />
       {section === 'general' && <Resources />}
       {section === 'security' && !readOnly && (
         <div className="grid items-start gap-4 lg:grid-cols-2">
@@ -87,13 +87,13 @@ export default function SettingsPage() {
             <div key={revision}>
               {/* 切换分区保留表单草稿，隐藏分区暂停轮询。 */}
               <Activity mode={section === 'general' ? 'visible' : 'hidden'}>
-                <div className="space-y-4">
+                <div className="module-stack">
                   <BlockPageEditor settings={d} />
                   <Retention settings={d} />
                 </div>
               </Activity>
               <Activity mode={section === 'network' ? 'visible' : 'hidden'}>
-                <div className="space-y-4">
+                <div className="module-stack">
                   <div className="grid items-start gap-4 xl:grid-cols-2">
                     <div id="acme" ref={acme} className="min-w-0 scroll-mt-18">
                       <Acme settings={d} onSaved={onSaved} />
@@ -104,15 +104,19 @@ export default function SettingsPage() {
                 </div>
               </Activity>
               <Activity mode={section === 'security' ? 'visible' : 'hidden'}>
-                <div className="space-y-4">
+                <div className="module-stack">
                   <HeaderPrivacy settings={d} onSaved={onSaved} />
                   <AdminAllowIPs settings={d} onSaved={onSaved} />
                 </div>
               </Activity>
               <Activity mode={section === 'integrations' ? 'visible' : 'hidden'}>
-                <div className="space-y-4">
+                <div className="module-stack">
                   <Alerts settings={d} />
                   <Observability settings={d} onSaved={q.reload} />
+                </div>
+              </Activity>
+              <Activity mode={section === 'maintenance' ? 'visible' : 'hidden'}>
+                <div className="module-stack">
                   <Backup onImported={imported} />
                   <Cluster config={d.cluster} onSaved={q.reload} />
                 </div>

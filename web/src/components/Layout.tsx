@@ -158,19 +158,27 @@ export function Layout() {
       </aside>
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="sticky top-0 z-20 flex h-14 items-center gap-1.5 border-b border-line bar-glass px-2 sm:gap-3 sm:px-6">
+        <header className="sticky top-0 z-20 flex h-14 items-center gap-1 border-b border-line bar-glass px-2 sm:gap-4 sm:px-6">
           <IconButton label="打开导航" icon={MenuIcon} className="md:hidden" onClick={() => setMobileNav(true)} />
           <h1 className="mr-auto truncate text-[15px] font-semibold">{title}</h1>
-          <LiveIndicator />
-          <MemoryPill className="max-md:hidden" />
-          {writable && <EmergencyControl />}
-          {writable ? (
-            <Button variant="primary" icon={Crosshair} onClick={openDrill} aria-label="安全演练" className="max-sm:px-3">
-              <span className="max-sm:hidden">安全演练</span>
-            </Button>
-          ) : <Badge>{managed ? '纳管只读' : '只读审计模式'}</Badge>}
-          <ThemeToggle />
-          <UserMenu user={me.data} writable={writable} />
+          <div role="group" aria-label="运行状态" className="flex items-center gap-2">
+            <LiveIndicator />
+            <MemoryPill className="max-md:hidden" />
+          </div>
+          <div role="group" aria-label="防护与演练" className="flex items-center gap-1 sm:gap-2 sm:border-x sm:border-line sm:px-4">
+            {writable ? (
+              <>
+                <EmergencyControl />
+                <Button variant="primary" icon={Crosshair} onClick={openDrill} aria-label="安全演练" className="max-sm:px-3">
+                  <span className="max-sm:hidden">安全演练</span>
+                </Button>
+              </>
+            ) : <Badge>{managed ? '纳管只读' : '只读审计模式'}</Badge>}
+          </div>
+          <div role="group" aria-label="外观与账号" className="flex items-center sm:gap-1">
+            <ThemeToggle />
+            <UserMenu user={me.data} writable={writable} />
+          </div>
         </header>
         <main id="main" tabIndex={-1} className="mx-auto w-full max-w-[1680px] min-w-0 flex-1 p-3 outline-none sm:p-6">
           {managed && (
@@ -209,7 +217,7 @@ function NavList({ collapsed, onNavigate }: { collapsed: boolean; onNavigate?: (
   return (
     <nav aria-label="主导航" className={cx('flex min-h-0 flex-col overflow-y-auto px-3 pb-3', collapsed ? 'gap-3 pt-2' : 'gap-5 pt-3')}>
       {NAV_GROUPS.map((g) => (
-        <div key={g.label} role="group" aria-label={g.label} className="flex flex-col gap-0.5">
+        <div key={g.label} role="group" aria-label={g.label} className={cx('flex flex-col gap-0.5', collapsed && 'not-first:border-t not-first:border-line not-first:pt-3')}>
           {!collapsed && (
             <span className="mb-1 px-3 text-[11px] font-medium text-ink-3" aria-hidden>
               {g.label}

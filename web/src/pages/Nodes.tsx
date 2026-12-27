@@ -64,7 +64,7 @@ function Hub({ fleet, reload }: { fleet: Fleet; reload: () => void }) {
   const tokens = useQuery<{ items: FleetJoinToken[] }>(admin ? '/fleet/tokens' : null, { interval: 30_000 })
   const { summary: s, items } = fleet
   return (
-    <div className="space-y-4">
+    <div className="module-stack">
       <dl className="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
         <Kpi icon={Server} label="纳管节点" value={<><span className="text-accent-text">{int(s.online_nodes)}</span> / {int(s.total_nodes)}</>}>
           在线 / 总数 · 离线 {int(s.offline_nodes)} · 异常 {int(s.error_nodes)}
@@ -149,7 +149,7 @@ function NodeRow({ node: n, onEdit, reload }: { node: FleetNode; onEdit: () => v
         {n.last_error && <p className="text-xs text-danger-text [overflow-wrap:anywhere]">{n.last_error}</p>}
       </div>
       {!readOnly && (
-        <div className="flex flex-wrap items-center gap-1 lg:col-span-2 lg:justify-end 2xl:col-span-1">
+        <div role="group" aria-label="节点操作" className="flex flex-wrap items-center gap-2 border-line max-2xl:border-t max-2xl:pt-3 lg:col-span-2 lg:justify-end 2xl:col-span-1 2xl:border-l 2xl:pl-4">
           <Button small icon={RefreshCw} disabled={!!pending} loading={pending === 'sync'} onClick={sync}>立即同步</Button>
           {admin && <>
             <Button small variant="ghost" icon={Pencil} disabled={!!pending} onClick={onEdit}>编辑</Button>

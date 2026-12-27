@@ -94,22 +94,24 @@ function OverviewView({ nodeId }: { nodeId: string }) {
   const rangeLabel = RANGES.find((r) => r.value === range)!.label
 
   return (
-    <div className="space-y-4">
+    <div className="module-stack">
       <Async q={q} skeleton={<DashboardSkeleton />}>
         {(d) => (
           <>
-            {nodeId !== 'local' && (nodeId || fleet?.items?.length) ? (
-              <section aria-label="节点状态" className="card flex flex-wrap items-center gap-4 px-5 py-3 text-[13px] text-ink-2">
-                <h2 className="mr-auto font-medium break-all text-ink">{nodeId ? node?.name || nodeId : `全网汇总 · ${fleet?.summary.online_nodes} 个节点在线`}</h2>
-                <span>QPS <strong className="num text-ink">{dec1(nodeId ? node?.qps ?? d.kpi.qps : fleet?.summary.total_qps)}</strong></span>
-                <span>拦截率 <strong className="num text-ink">{dec2(d.kpi.block_rate)}%</strong></span>
-                {!readOnly && !nodeId && <button type="button" className="min-h-9 hover:text-accent-text" onClick={() => setOnboarding(true)}>新手引导</button>}
-                <Segmented label="时间范围" value={range} options={RANGES.map((r) => ({ value: r.value, label: r.value, title: r.label }))} onChange={onRange} />
-              </section>
-            ) : (
-              <StatusBar onGuide={readOnly ? undefined : () => setOnboarding(true)} d={d} sites={scopedSites} range={range} rangeLabel={rangeLabel} onRange={onRange} />
-            )}
-            <Kpis d={d} range={range} rangeLabel={rangeLabel} />
+            <div role="group" aria-label="防护概览" className="space-y-4">
+              {nodeId !== 'local' && (nodeId || fleet?.items?.length) ? (
+                <section aria-label="节点状态" className="card flex flex-wrap items-center gap-4 px-5 py-3 text-[13px] text-ink-2">
+                  <h2 className="mr-auto font-medium break-all text-ink">{nodeId ? node?.name || nodeId : `全网汇总 · ${fleet?.summary.online_nodes} 个节点在线`}</h2>
+                  <span>QPS <strong className="num text-ink">{dec1(nodeId ? node?.qps ?? d.kpi.qps : fleet?.summary.total_qps)}</strong></span>
+                  <span>拦截率 <strong className="num text-ink">{dec2(d.kpi.block_rate)}%</strong></span>
+                  {!readOnly && !nodeId && <button type="button" className="min-h-9 hover:text-accent-text" onClick={() => setOnboarding(true)}>新手引导</button>}
+                  <Segmented label="时间范围" value={range} options={RANGES.map((r) => ({ value: r.value, label: r.value, title: r.label }))} onChange={onRange} />
+                </section>
+              ) : (
+                <StatusBar onGuide={readOnly ? undefined : () => setOnboarding(true)} d={d} sites={scopedSites} range={range} rangeLabel={rangeLabel} onRange={onRange} />
+              )}
+              <Kpis d={d} range={range} rangeLabel={rangeLabel} />
+            </div>
             <div className="grid gap-4 xl:grid-cols-12">
               <Traffic d={d} range={range} />
               {nodeId ? <NodeEvents recent={recent} nodeId={nodeId} onOpen={setOpenId} />

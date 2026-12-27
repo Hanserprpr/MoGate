@@ -15,7 +15,7 @@ export function PresetsPatchesTab() {
   const presets = useQuery<{ items?: RulePreset[] | null }>('/rules/presets')
   const sites = useSites()
   return (
-    <div className="space-y-4">
+    <div className="module-stack">
       <Panel title="常见业务一键防误报预设包" icon={PackageCheck}>
         <p className="mb-4 text-[13px] text-ink-2">仅为匹配的业务路径排除指定规则。每个预设可应用于一个站点或全部站点，启用后立即生效。</p>
         <Async q={presets}>

@@ -14,24 +14,26 @@ import type { CorazaGroup, CorazaGroups } from '../../lib/types'
 export function CorazaTab() {
   const q = useQuery<CorazaGroups>('/rules/coraza/groups')
   return (
-    <div className="space-y-4">
+    <div className="module-stack">
       <EngineNotice engine="coraza" />
       <Async q={q} skeleton={<div className="space-y-4"><Skeleton className="h-44" /><Skeleton className="h-80" /></div>}>
         {(d) => (
           <>
             <WriteFields><Sensitivity key={`${d.paranoia_level}/${d.anomaly_threshold}`} d={d} onSaved={q.reload} /></WriteFields>
-            <h2 className="pt-6 pb-3 text-sm font-semibold">攻击分类</h2>
-            <WriteFields>
-              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-5">
-                {(d.groups ?? []).map((g) => (
-                  <GroupCard
-                    key={g.id}
-                    g={g}
-                    onChange={(enabled) => q.setData((prev) => ({ ...prev, groups: (prev.groups ?? []).map((x) => (x.id === g.id ? { ...x, enabled } : x)) }))}
-                  />
-                ))}
-              </div>
-            </WriteFields>
+            <section className="space-y-3">
+              <h2 className="text-sm font-semibold">攻击分类</h2>
+              <WriteFields>
+                <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,15rem),1fr))] gap-3">
+                  {(d.groups ?? []).map((g) => (
+                    <GroupCard
+                      key={g.id}
+                      g={g}
+                      onChange={(enabled) => q.setData((prev) => ({ ...prev, groups: (prev.groups ?? []).map((x) => (x.id === g.id ? { ...x, enabled } : x)) }))}
+                    />
+                  ))}
+                </div>
+              </WriteFields>
+            </section>
           </>
         )}
       </Async>
@@ -50,10 +52,10 @@ function Sensitivity({ d, onSaved }: { d: CorazaGroups; onSaved: () => void }) {
     if (await run('save', () => api.put('/rules/coraza/settings', { paranoia_level: level, anomaly_threshold: threshold }), '检测强度已保存')) onSaved()
   }
   return (
-    <Panel title="检测强度" icon={Gauge} color="--engine-coraza">
+    <Panel title="检测强度" className="@container" icon={Gauge} color="--engine-coraza">
       <form
         noValidate
-        className="grid gap-x-8 gap-y-4 lg:grid-cols-[minmax(0,1fr)_16rem_auto]"
+        className="grid gap-x-8 gap-y-4 @min-[47rem]:grid-cols-[minmax(0,1fr)_16rem_auto]"
         onSubmit={(e) => {
           e.preventDefault()
           void save()
@@ -81,7 +83,7 @@ function Sensitivity({ d, onSaved }: { d: CorazaGroups; onSaved: () => void }) {
         <Field label="异常评分阈值" error={valid ? null : '请填写 1 到 1000 的整数'} hint="累计得分达到该值时拦截。值越小越严格，CRS 默认 5。">
           <NumberInput min={1} max={1000} value={threshold} onValue={setThreshold} />
         </Field>
-        <div className="flex items-start gap-2 lg:pt-6">
+        <div className="flex items-start gap-2 @min-[47rem]:pt-6">
           <Button variant="primary" type="submit" loading={!!pending} disabled={!dirty}>
             保存检测强度
           </Button>
@@ -104,11 +106,11 @@ function GroupCard({ g, onChange }: { g: CorazaGroup; onChange: (v: boolean) => 
         </span>
         <div className="min-w-0 flex-1">
           <h3 className="font-medium">{g.name}</h3>
-          <p className="num text-xs text-ink-3">{g.crs_file}</p>
+          <p className="num text-xs wrap-anywhere text-ink-3">{g.crs_file}</p>
         </div>
         <Switch checked={g.enabled} disabled={!!pending} onChange={toggle} label={g.name} />
       </div>
-      <p className={cx('mt-auto flex justify-between text-[13px] text-ink-2', !g.enabled && 'opacity-80')}>
+      <p className={cx('mt-auto flex flex-wrap justify-between gap-x-2 text-[13px] text-ink-2', !g.enabled && 'opacity-80')}>
         <span>
           <span className="num text-ink">{int(g.rule_count)}</span> 条规则
         </span>

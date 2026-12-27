@@ -8,7 +8,7 @@ import { MODE_NOTES, VECTORS } from './DrillModal'
 import { useFleet } from './Layout'
 import { EMPTY_SITE_DRAFT, MinimalSiteFields, minimalSiteErrors, minimalSiteInput } from './MinimalSiteFields'
 import { NginxImportModal } from './NginxImportModal'
-import { Badge, Button, cx } from './ui'
+import { Badge, Button, cx, FieldGroup } from './ui'
 
 const scenarios = [
   { id: 'blog', title: '个人博客 / CMS', icon: BookOpen, detail: '启用 WordPress 和富文本防误报预设，减少后台编辑时的误拦截。' },
@@ -142,15 +142,17 @@ export function OnboardingModal({ sites, onClose, onChanged }: { sites: Site[]; 
         <fieldset disabled={busy} className="min-w-0 space-y-4">
           <MinimalSiteFields value={draft} onChange={setDraft} errors={submitted ? minimalSiteErrors(draft) : {}} />
           {scenario && <p className="text-[13px] text-ink-2">{scenarios.find((s) => s.id === scenario)?.detail}</p>}
-          <Button className="w-full" icon={Upload} onClick={() => setImportingNginx(true)}>从 Nginx 配置导入</Button>
-          {demo && <Button className="w-full" onClick={() => next(demo)}>先用默认演示站点继续</Button>}
-          {!!existing.length && <div className="flex gap-2">
-            <select aria-label="已有站点" className="input min-w-0" value={existingId} onChange={(e) => setExistingId(e.target.value)}>
-              <option value="">选择已有站点</option>
-              {existing.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
-            </select>
-            <Button disabled={!existing.some((s) => s.id === existingId)} onClick={() => next(existing.find((s) => s.id === existingId))}>使用此站点</Button>
-          </div>}
+          <FieldGroup title="其他接入方式">
+            <Button className="w-full" icon={Upload} onClick={() => setImportingNginx(true)}>从 Nginx 配置导入</Button>
+            {demo && <Button className="w-full" onClick={() => next(demo)}>先用默认演示站点继续</Button>}
+            {!!existing.length && <div className="flex gap-2">
+              <select aria-label="已有站点" className="input min-w-0" value={existingId} onChange={(e) => setExistingId(e.target.value)}>
+                <option value="">选择已有站点</option>
+                {existing.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+              </select>
+              <Button disabled={!existing.some((s) => s.id === existingId)} onClick={() => next(existing.find((s) => s.id === existingId))}>使用此站点</Button>
+            </div>}
+          </FieldGroup>
         </fieldset>
       </form>}
       {step === 2 && target && <div className="space-y-4">

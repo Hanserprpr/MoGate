@@ -107,7 +107,7 @@ const GEO_ACTIONS: { value: GeoAction; label: string; hint: string }[] = [
 export function GeoFields({ value: g, onChange, errors }: { value: GeoRuleConfig; onChange: (patch: Partial<GeoRuleConfig>) => void; errors: Errors }) {
   return (
     <>
-      <div className="grid gap-4 sm:grid-cols-2">
+      <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,13rem),1fr))] gap-4">
         <div>
           <Legend>限制方式</Legend>
           <Segmented<GeoRuleConfig['mode']>
@@ -356,9 +356,9 @@ export function DlpFields({ value: d, onChange, saveLimit, disabled, paths, onPa
         </Field>
         {pathsAction}
       </div>
-      <fieldset disabled={disabled}>
+      <fieldset disabled={disabled} className="@container min-w-0">
         <legend className="mb-1.5 text-[13px] font-medium text-ink-2">检测内容</legend>
-        <div className="grid gap-1.5 sm:grid-cols-2">
+        <div className="grid gap-1.5 @min-[21rem]:grid-cols-2">
           {DLP_FLAGS.map((o) => (
             <label
               key={o.key}

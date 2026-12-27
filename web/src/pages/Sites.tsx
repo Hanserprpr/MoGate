@@ -10,7 +10,7 @@ import { FormDialog } from '../components/FormDialog'
 import { useFleet } from '../components/Layout'
 import { CrsFields, DlpFields, GatewayFields, GeoFields, PowFields, ProtocolFields, VibeGuardFields } from '../components/ProtectionFields'
 import { EncryptFlags, MaintenanceFields, WaitingRoomFields } from '../components/SiteFeatures'
-import { Async, Badge, Bar, Button, cx, Empty, Field, IconButton, NumberInput, Segmented, Skeleton, Switch, Tabs, tone } from '../components/ui'
+import { Async, Badge, Bar, Button, cx, Empty, Field, FieldGroup, IconButton, NumberInput, Segmented, Skeleton, Switch, Tabs, tone } from '../components/ui'
 import { useAccess, WriteOnly } from '../lib/access'
 import { api } from '../lib/api'
 import { engineStatus, type EngineMap } from '../lib/engines'
@@ -111,8 +111,10 @@ export default function Sites() {
   const [importingNginx, setImportingNginx] = useState(false)
   const createActions = (
     <WriteOnly>
-      <Button icon={Upload} onClick={() => setImportingNginx(true)}>从 Nginx 导入</Button>
-      <Button variant="primary" icon={Plus} onClick={() => setEditing('new')}>添加站点</Button>
+      <div role="group" aria-label="站点接入" className="flex flex-wrap items-center gap-2">
+        <Button icon={Upload} onClick={() => setImportingNginx(true)}>从 Nginx 导入</Button>
+        <Button variant="primary" icon={Plus} onClick={() => setEditing('new')}>添加站点</Button>
+      </div>
     </WriteOnly>
   )
   const { reload } = q
@@ -763,10 +765,12 @@ function MinimalCreate({ onAdvanced, onClose, onSaved }: { onAdvanced: (draft: N
           onClose()
         }
       }}>
-        <fieldset disabled={pending} className="min-w-0 space-y-4">
+        <fieldset disabled={pending} className="module-stack">
           <MinimalSiteFields value={f} onChange={set} errors={errors} />
-          <DeploymentField value={f.node_id} onChange={(node_id) => set({ node_id })} />
-          <button type="button" className="mt-5 inline-flex items-center gap-1 text-left text-[13px] text-ink-2 hover:text-accent-text" onClick={() => onAdvanced(f)}>
+          <FieldGroup title="部署配置">
+            <DeploymentField value={f.node_id} onChange={(node_id) => set({ node_id })} />
+          </FieldGroup>
+          <button type="button" className="inline-flex self-start items-center gap-1 text-left text-[13px] text-ink-2 hover:text-accent-text" onClick={() => onAdvanced(f)}>
             需要证书、多上游或高级防护？打开完整配置
             <ArrowRight size={14} className="shrink-0" aria-hidden />
           </button>
@@ -864,18 +868,20 @@ function SiteForm({ initialSite, onClose, onSaved }: { initialSite: Site | NewSi
       {(f, set, err) => (
         <>
           <FormPanel value="basic" current={tab}>
-            <Field label="站点名称" required error={err.name}>
-              <input className="input" value={f.name} maxLength={80} onChange={(e) => set({ name: e.target.value })} />
-            </Field>
-            <DeploymentField value={deploymentNode(f)} onChange={(node_id) => set({ node_id })} />
-            <div className="grid gap-4 sm:grid-cols-[1fr_9rem]">
-              <Field label="域名" required error={err.domains} hint="每行一个。支持 *.example.com，填 * 匹配任意域名。">
-                <textarea className="input num min-h-20" rows={3} spellCheck={false} placeholder="www.example.com" value={f.domains} onChange={(e) => set({ domains: e.target.value })} />
+            <FieldGroup title="基本信息">
+              <Field label="站点名称" required error={err.name}>
+                <input className="input" value={f.name} maxLength={80} onChange={(e) => set({ name: e.target.value })} />
               </Field>
-              <Field label="监听端口" required error={err.listen_port}>
-                <NumberInput min={1} max={65535} value={f.listen_port} onValue={(listen_port) => set({ listen_port })} />
-              </Field>
-            </div>
+              <DeploymentField value={deploymentNode(f)} onChange={(node_id) => set({ node_id })} />
+              <div className="grid gap-3 sm:grid-cols-[1fr_9rem]">
+                <Field label="域名" required error={err.domains} hint="每行一个。支持 *.example.com，填 * 匹配任意域名。">
+                  <textarea className="input num min-h-20" rows={3} spellCheck={false} placeholder="www.example.com" value={f.domains} onChange={(e) => set({ domains: e.target.value })} />
+                </Field>
+                <Field label="监听端口" required error={err.listen_port}>
+                  <NumberInput min={1} max={65535} value={f.listen_port} onValue={(listen_port) => set({ listen_port })} />
+                </Field>
+              </div>
+            </FieldGroup>
             <UpstreamSection f={f} set={set} err={err} site={site} />
             <Section
               icon={HeartPulse}
@@ -1039,7 +1045,7 @@ function SiteForm({ initialSite, onClose, onSaved }: { initialSite: Site | NewSi
 /** 四个面板始终挂载，切换标签不会丢失输入 */
 function FormPanel({ value, current, children }: { value: FormTab; current: FormTab; children: ReactNode }) {
   return (
-    <div role="tabpanel" id={`site-form-panel-${value}`} aria-labelledby={`site-form-tab-${value}`} hidden={value !== current} className="space-y-4">
+    <div role="tabpanel" id={`site-form-panel-${value}`} aria-labelledby={`site-form-tab-${value}`} hidden={value !== current} className="space-y-5 sm:space-y-6">
       {children}
     </div>
   )

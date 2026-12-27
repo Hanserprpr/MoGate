@@ -72,6 +72,16 @@
 }
 
 @layer components {
+  /* 独立模块间距大于同组卡片的 16px 和字段的 12px。 */
+  .module-stack {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    gap: 20px;
+    @media (width >= 40rem) {
+      gap: 24px;
+    }
+  }
   .num {
     font-family: var(--font-mono);
     font-variant-numeric: tabular-nums;

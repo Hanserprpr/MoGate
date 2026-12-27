@@ -29,7 +29,7 @@ export function APIShieldTab() {
         const site = list?.items?.find((s) => s.id === selection) ?? list?.items?.[0]
         if (!site?.id) return <NoSites />
         return (
-          <div className="space-y-4">
+          <div className="module-stack">
             <div className="flex flex-wrap items-center gap-3">
               <label htmlFor="api-site" className="text-[13px] font-medium text-ink-2">
                 防护站点

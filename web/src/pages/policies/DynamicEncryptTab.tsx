@@ -21,9 +21,9 @@ export function DynamicEncryptTab() {
         !items?.length ? (
           <NoSites />
         ) : (
-          <div className="space-y-4">
+          <div className="module-stack">
             <WriteFields>
-              <div className="grid gap-4 lg:grid-cols-2 2xl:grid-cols-3">
+              <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,22rem),1fr))] gap-4">
                 {items.map((s) => (
                   <EncryptCard key={s.id} site={s} onUpdate={update} />
                 ))}

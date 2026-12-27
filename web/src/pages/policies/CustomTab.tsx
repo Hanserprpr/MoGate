@@ -3,7 +3,7 @@ import { useState } from 'react'
 import { confirmAction } from '../../components/Feedback'
 import { FormDialog } from '../../components/FormDialog'
 import { siteName, SiteSelect, useSites } from '../../components/SiteSelect'
-import { Async, Badge, Button, CopyButton, Empty, Field, IconButton, NumberInput, Panel, Segmented, SkeletonRows, Switch, type Tone } from '../../components/ui'
+import { Async, Badge, Button, CopyButton, Empty, Field, FieldGroup, IconButton, NumberInput, Panel, Segmented, SkeletonRows, Switch, type Tone } from '../../components/ui'
 import { useAccess, WriteOnly } from '../../lib/access'
 import { api } from '../../lib/api'
 import { collect, inRange, validIpCidr, type Errors } from '../../lib/form'
@@ -205,8 +205,8 @@ function RuleForm({ rule, onClose, onSaved }: { rule: CustomRule | null; onClose
         const seclang = toSecLang(f)
         return (
           <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_22rem]">
-            <div className="min-w-0 space-y-5">
-              <div className="grid gap-4 sm:grid-cols-[minmax(0,1fr)_minmax(0,12rem)_7rem]">
+            <div className="module-stack">
+              <FieldGroup title="规则与范围" className="sm:grid-cols-[minmax(0,1fr)_minmax(0,12rem)_7rem]">
                 <Field label="规则名称" required error={err.name}>
                   <input className="input" maxLength={80} value={f.name} onChange={(e) => set({ name: e.target.value })} />
                 </Field>
@@ -216,11 +216,10 @@ function RuleForm({ rule, onClose, onSaved }: { rule: CustomRule | null; onClose
                 <Field label="优先级" required error={err.priority} hint="数字小的先匹配">
                   <NumberInput value={f.priority} onValue={(priority) => set({ priority })} />
                 </Field>
-              </div>
+              </FieldGroup>
 
-              <fieldset className="space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <legend className="float-left text-sm font-semibold">匹配条件</legend>
+              <FieldGroup title="匹配条件">
+                <div>
                   <Segmented<Draft['logic']>
                     label="条件关系"
                     value={f.logic}
@@ -245,14 +244,13 @@ function RuleForm({ rule, onClose, onSaved }: { rule: CustomRule | null; onClose
                     </li>
                   ))}
                 </ul>
-                <Button small icon={Plus} onClick={() => set({ conditions: [...f.conditions, BLANK] })}>
+                <Button small className="justify-self-start" icon={Plus} onClick={() => set({ conditions: [...f.conditions, BLANK] })}>
                   添加条件
                 </Button>
-              </fieldset>
+              </FieldGroup>
 
-              <div className="space-y-3">
+              <FieldGroup title="命中后动作">
                 <div>
-                  <p className="mb-1 text-sm font-semibold">命中后动作</p>
                   <Segmented<CustomRule['action']> label="命中后动作" value={f.action} options={ACTIONS} onChange={(action) => set({ action })} />
                   <p className="mt-1 text-xs text-ink-3">{actionOf(f.action).hint}</p>
                 </div>
@@ -262,7 +260,7 @@ function RuleForm({ rule, onClose, onSaved }: { rule: CustomRule | null; onClose
                   </Field>
                 )}
                 <Switch showLabel label="启用规则" checked={f.enabled} onChange={(enabled) => set({ enabled })} />
-              </div>
+              </FieldGroup>
             </div>
 
             <section aria-label="SecLang 预览" className="flex min-w-0 flex-col gap-2 lg:sticky lg:top-0 lg:self-start">

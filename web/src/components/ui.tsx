@@ -82,6 +82,18 @@ export function CopyButton({ text, what, label = '复制' }: { text: string; wha
   )
 }
 
+/** 用轻量标题划分同一张表单，不再嵌套卡片。 */
+export function FieldGroup({ title, children, className }: { title: string; children: ReactNode; className?: string }) {
+  return (
+    <fieldset className="min-w-0">
+      <legend className="mb-2 w-full text-[13px] font-semibold">
+        <span className="flex items-center gap-3 after:h-px after:flex-1 after:bg-line">{title}</span>
+      </legend>
+      <div className={cx('grid min-w-0 gap-3', className)}>{children}</div>
+    </fieldset>
+  )
+}
+
 interface FieldProps {
   label: string
   hint?: ReactNode
@@ -174,6 +186,7 @@ export function Switch({ checked, onChange, label, disabled, showLabel }: Switch
 }
 
 interface SegmentedProps<T extends string> {
+  className?: string
   value: T
   options: { value: T; label: ReactNode; title?: string }[]
   onChange: (v: T) => void
@@ -184,7 +197,7 @@ interface SegmentedProps<T extends string> {
 }
 
 /** 单选分段控件：方向键切换，符合 radiogroup 约定 */
-export function Segmented<T extends string>({ value, options, onChange, label, disabled, tone, full }: SegmentedProps<T>) {
+export function Segmented<T extends string>({ value, options, onChange, label, disabled, tone, full, className }: SegmentedProps<T>) {
   const root = useRef<HTMLDivElement>(null)
   const onKey = (e: KeyboardEvent) => {
     const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key]
@@ -200,7 +213,7 @@ export function Segmented<T extends string>({ value, options, onChange, label, d
       role="radiogroup"
       aria-label={label}
       onKeyDown={onKey}
-      className={cx('inline-flex rounded-control bg-subtle p-0.5', full && 'flex w-full')}
+      className={cx('inline-flex rounded-control bg-subtle p-0.5', full && 'flex w-full', className)}
     >
       {options.map((o) => {
         const on = o.value === value

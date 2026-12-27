@@ -27,7 +27,7 @@ export function WaitingRoomTab() {
         if (!items?.length) return <NoSites />
         const current = items.find((s) => s.id === selected) ?? items.find((s) => waitingRoom(s).enabled) ?? items[0]
         return (
-          <div className="grid items-start gap-4 xl:grid-cols-[1fr_30rem]">
+          <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_min(48%,30rem)]">
             <div className="space-y-4">
               {items.map((s) => (
                 <RoomCard
@@ -109,12 +109,12 @@ function RoomCard({ site: s, current, open, onSelect, onUpdate, onDraft, onReloa
   }
 
   return (
-    <article className={cx('card', current && 'border-(--tone)/45!')} style={tone(room.enabled ? '--engine-waiting' : '--text-muted')} aria-label={s.name}>
+    <article className={cx('card @container', current && 'border-(--tone)/45!')} style={tone(room.enabled ? '--engine-waiting' : '--text-muted')} aria-label={s.name}>
       <header className="flex flex-wrap items-center gap-x-3 gap-y-2 px-5 pt-5">
         <span className="tile">
           <Hourglass size={17} aria-hidden />
         </span>
-        <div className="mr-auto min-w-0">
+        <div className="min-w-0 flex-1">
           <h2 className="truncate font-semibold">{s.name}</h2>
           <p className="num truncate text-xs text-ink-2">{(s.domains ?? []).join(', ')}</p>
         </div>
@@ -128,8 +128,8 @@ function RoomCard({ site: s, current, open, onSelect, onUpdate, onDraft, onReloa
         />
       </header>
 
-      <div className={cx('grid gap-x-6 gap-y-4 px-5 py-4 sm:grid-cols-[1fr_auto_auto]', !room.enabled && 'grayscale')}>
-        <div className="self-end">
+      <div className={cx('grid grid-cols-2 gap-x-6 gap-y-4 px-5 py-4 @min-[31rem]:grid-cols-[1fr_auto_auto]', !room.enabled && 'grayscale')}>
+        <div className="self-end @max-[31rem]:col-span-full">
           <p className="mb-1.5 flex items-baseline justify-between gap-3 text-[13px] text-ink-2">
             活跃通行人数
             <span>
@@ -154,7 +154,7 @@ function RoomCard({ site: s, current, open, onSelect, onUpdate, onDraft, onReloa
             一键清空队列
           </Button>
         </WriteOnly>
-        <span className="ml-auto text-xs text-ink-2">
+        <span className="ml-auto text-xs wrap-anywhere text-ink-2">
           对 <span className="num text-ink">{room.path_pattern}</span> 生效，通行有效期 {duration(room.session_ttl_sec)}
         </span>
       </footer>

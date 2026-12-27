@@ -7,7 +7,7 @@ import { openDrill } from '../components/DrillModal'
 import { ForensicDrawer } from '../components/ForensicDrawer'
 import { useFleet } from '../components/Layout'
 import { useSites } from '../components/SiteSelect'
-import { Async, Badge, Button, cx, Empty, Field, Pagination, SkeletonRows } from '../components/ui'
+import { Async, Badge, Button, cx, Empty, Field, FieldGroup, Pagination, SkeletonRows } from '../components/ui'
 import { WriteOnly } from '../lib/access'
 import { qs } from '../lib/api'
 import { dateTime, dec1, shortDateTime } from '../lib/format'
@@ -53,7 +53,8 @@ export default function Events() {
       end,
     })}`
   }, [filterKey, page, size, stamp])
-  const q = useQuery<EventPage>(path)
+  const badTime = range === 'custom' && Date.parse(get('start')) > Date.parse(get('end'))
+  const q = useQuery<EventPage>(badTime ? null : path)
 
   const update = (changes: Record<string, string>, opts?: { replace?: boolean }) =>
     setParams(
@@ -85,30 +86,24 @@ export default function Events() {
 
   const active = FILTERS.some((k) => get(k))
   const clear = () => update(Object.fromEntries(FILTERS.map((k) => [k, ''])))
-  const badTime = range === 'custom' && get('start') && get('end') && get('start') > get('end')
 
   return (
     <div className="space-y-4">
-      <Filters get={get} update={update} />
-      {badTime && (
-        <p role="alert" className="text-[13px] text-danger-text">
-          开始时间晚于结束时间，请调整
-        </p>
-      )}
+      <Filters get={get} update={update} badTime={badTime} />
       <section className="card overflow-hidden" aria-label="攻击日志列表">
         <div className="flex min-h-12 flex-wrap items-center gap-2 border-b border-line px-5 py-2">
           <span className="mr-auto text-[13px] text-ink-2" role="status">
-            {arrived > 0 ? `收到 ${arrived} 条新事件` : q.data ? `更新于 ${new Date().toLocaleTimeString('zh-CN', { hour12: false })}` : ''}
+            {badTime ? '请调整查询范围' : arrived > 0 ? `收到 ${arrived} 条新事件` : q.data ? `更新于 ${new Date().toLocaleTimeString('zh-CN', { hour12: false })}` : ''}
           </span>
           {active && (
             <Button small variant="ghost" icon={X} onClick={clear}>
               清除筛选
             </Button>
           )}
-          <Button small icon={RotateCw} loading={q.loading && !!q.data} onClick={refresh}>
+          <Button small icon={RotateCw} disabled={badTime} loading={!badTime && q.loading && !!q.data} onClick={refresh}>
             {arrived > 0 ? '显示新事件' : '刷新'}
           </Button>
-          <select aria-label="每页条数" className="input w-auto! py-0.5! text-[13px]! md:min-h-7!" value={size} onChange={(e) => update({ size: e.target.value })}>
+          <select aria-label="每页条数" disabled={badTime} className="input w-auto! py-0.5! text-[13px]! md:min-h-7!" value={size} onChange={(e) => update({ size: e.target.value })}>
             {[20, 50, 100].map((n) => (
               <option key={n} value={n}>
                 {n} 条/页
@@ -116,7 +111,7 @@ export default function Events() {
             ))}
           </select>
         </div>
-        <Async
+        {!badTime && <Async
           q={{ ...q, reload: refresh }}
           skeleton={
             <div className="p-5">
@@ -222,7 +217,7 @@ export default function Events() {
               </>
             )
           }}
-        </Async>
+        </Async>}
       </section>
       {eventId && <EventDrawer key={eventId} id={eventId} event={q.data?.items?.find((e) => e.id === eventId)} onClose={() => update({ event: '' })} />}
     </div>
@@ -263,7 +258,7 @@ function EventDrawer({ id, event, onClose }: { id: string; event?: AttackEvent; 
   )
 }
 
-function Filters({ get, update }: { get: (k: string) => string; update: (c: Record<string, string>) => void }) {
+function Filters({ get, update, badTime }: { get: (k: string) => string; update: (c: Record<string, string>) => void; badTime: boolean }) {
   const sites = useSites().data?.items ?? []
   const nodes = useFleet().data?.items ?? []
   const showNodes = nodes.length > 0 || !!get('node_id')
@@ -283,51 +278,65 @@ function Filters({ get, update }: { get: (k: string) => string; update: (c: Reco
     </Field>
   )
   return (
-    <section aria-label="筛选" className={cx('card grid grid-cols-2 gap-3 p-3 sm:p-4 md:grid-cols-4', showNodes ? '2xl:grid-cols-8' : '2xl:grid-cols-7')}>
-      <TextFilter label="关键词" placeholder="URI、规则描述、载荷" value={get('q')} onCommit={(v) => update({ q: v })} />
-      <TextFilter label="源 IP" placeholder="完整 IP 地址" value={get('ip')} onCommit={(v) => update({ ip: v })} mono />
-      {select(
-        '引擎',
-        'engine',
-        Object.entries(ENGINES).map(([k, m]) => [k, m.label]),
-      )}
-      {select(
-        '攻击类型',
-        'attack_type',
-        ATTACK_TYPES.map((t) => [t, attackLabel(t)]),
-      )}
-      {select(
-        '动作',
-        'action',
-        ACTION_KEYS.map((a) => [a, actionMeta(a).label]),
-      )}
-      {select(
-        '站点',
-        'site_id',
-        sites.map((s) => [s.id, s.name]),
-      )}
-      {showNodes && select('来源节点', 'node_id', [['local', '主控本机'], ...nodes.map((n): [string, string] => [n.id, n.name || n.id])])}
-      <Field label="时间范围" className={cx('min-w-0', !showNodes && 'col-span-2 2xl:col-span-1')}>
-        <select className="input" value={range} onChange={(e) => update({ range: e.target.value, ...(e.target.value === 'custom' ? {} : { start: '', end: '' }) })}>
-          <option value="">全部时间</option>
-          {RANGES.map((r) => (
-            <option key={r.value} value={r.value}>
-              {r.label}
-            </option>
-          ))}
-          <option value="custom">自定义时间</option>
-        </select>
-      </Field>
-      {range === 'custom' && (
-        <>
-          <Field label="开始时间" className="col-span-2">
-            <input type="datetime-local" className="input num" value={get('start')} max={get('end') || undefined} onChange={(e) => update({ start: e.target.value })} />
+    <section aria-label="筛选" className={cx(
+      'card grid gap-5 p-4 md:grid-cols-[2fr_3fr] md:gap-6',
+      range !== 'custom' && (showNodes ? 'min-[86rem]:grid-cols-[2.4fr_3fr_3fr]' : 'min-[86rem]:grid-cols-[2.4fr_3fr_2fr]'),
+    )}>
+      <FieldGroup title="查询条件" className="grid-cols-2">
+        <TextFilter label="关键词" placeholder="URI、规则、载荷" value={get('q')} onCommit={(v) => update({ q: v })} />
+        <TextFilter label="源 IP" placeholder="完整 IP 地址" value={get('ip')} onCommit={(v) => update({ ip: v })} mono />
+      </FieldGroup>
+      <FieldGroup title="攻击特征" className="grid-cols-3">
+        {select(
+          '引擎',
+          'engine',
+          Object.entries(ENGINES).map(([k, m]) => [k, m.label]),
+        )}
+        {select(
+          '攻击类型',
+          'attack_type',
+          ATTACK_TYPES.map((t) => [t, attackLabel(t)]),
+        )}
+        {select(
+          '动作',
+          'action',
+          ACTION_KEYS.map((a) => [a, actionMeta(a).label]),
+        )}
+      </FieldGroup>
+      <div className={cx('min-w-0 md:col-span-2', range !== 'custom' && 'min-[86rem]:col-span-1')}>
+        <FieldGroup title="查询范围" className={cx(
+          showNodes ? 'grid-cols-3' : 'grid-cols-2',
+          range === 'custom' && (showNodes ? 'xl:grid-cols-[1fr_1fr_1fr_15rem_15rem]' : 'xl:grid-cols-4'),
+        )}>
+          {select(
+            '站点',
+            'site_id',
+            sites.map((s) => [s.id, s.name]),
+          )}
+          {showNodes && select('来源节点', 'node_id', [['local', '主控本机'], ...nodes.map((n): [string, string] => [n.id, n.name || n.id])])}
+          <Field label="时间范围" className="min-w-0">
+            <select className="input" value={range} onChange={(e) => update({ range: e.target.value, ...(e.target.value === 'custom' ? {} : { start: '', end: '' }) })}>
+              <option value="">全部时间</option>
+              {RANGES.map((r) => (
+                <option key={r.value} value={r.value}>
+                  {r.label}
+                </option>
+              ))}
+              <option value="custom">自定义时间</option>
+            </select>
           </Field>
-          <Field label="结束时间" className="col-span-2">
-            <input type="datetime-local" className="input num" value={get('end')} min={get('start') || undefined} onChange={(e) => update({ end: e.target.value })} />
-          </Field>
-        </>
-      )}
+          {range === 'custom' && (
+            <div className="col-span-full grid gap-3 sm:grid-cols-2 xl:contents">
+              <Field label="开始时间" className="min-w-0">
+                <input type="datetime-local" className="input num" value={get('start')} max={get('end') || undefined} onChange={(e) => update({ start: e.target.value })} />
+              </Field>
+              <Field label="结束时间" className="min-w-0" error={badTime ? '开始时间晚于结束时间，请调整' : undefined}>
+                <input type="datetime-local" className="input num" value={get('end')} min={get('start') || undefined} onChange={(e) => update({ end: e.target.value })} />
+              </Field>
+            </div>
+          )}
+        </FieldGroup>
+      </div>
     </section>
   )
 }

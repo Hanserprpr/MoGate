@@ -82,8 +82,8 @@ export function StatusBar({ d, sites, range, rangeLabel, onRange, onGuide }: Sta
           </p>
         </div>
       </div>
-      <div className="flex flex-wrap items-center gap-x-6 gap-y-3">
-        <dl className="flex items-center gap-6">
+      <div className="flex flex-wrap items-center gap-x-6 gap-y-3 max-sm:w-full">
+        <dl className="flex items-center gap-6 max-sm:w-full max-sm:justify-between max-sm:border-b max-sm:border-line max-sm:pb-3">
           <Metric label="实时 QPS">{dec1(live?.qps ?? d.kpi.qps)}</Metric>
           <Metric label="实时拦截" unit="次/秒">
             {dec1(live?.blocked_ps)}
@@ -92,7 +92,7 @@ export function StatusBar({ d, sites, range, rangeLabel, onRange, onGuide }: Sta
             {dec2(d.kpi.block_rate)}%
           </Metric>
         </dl>
-        {onGuide && <button type="button" className="min-h-9 text-[13px] text-ink-2 underline-offset-4 hover:text-accent-text hover:underline" onClick={onGuide}>新手引导</button>}
+        {onGuide && <button type="button" className="min-h-9 text-[13px] max-sm:mr-auto text-ink-2 underline-offset-4 hover:text-accent-text hover:underline" onClick={onGuide}>新手引导</button>}
         <Segmented label="时间范围" value={range} options={RANGES.map((r) => ({ value: r.value, label: r.value, title: r.label }))} onChange={onRange} />
       </div>
     </section>

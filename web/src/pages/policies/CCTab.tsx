@@ -5,7 +5,7 @@ import { confirmAction } from '../../components/Feedback'
 import { FormDialog } from '../../components/FormDialog'
 import { CHALLENGE_MODES, PowFields, powEstimate } from '../../components/ProtectionFields'
 import { siteName, SiteSelect, useSites } from '../../components/SiteSelect'
-import { Async, Badge, Button, cx, Empty, Field, IconButton, NumberInput, Panel, Segmented, SkeletonRows, Switch, tone } from '../../components/ui'
+import { Async, Badge, Button, cx, Empty, Field, FieldGroup, IconButton, NumberInput, Panel, Segmented, SkeletonRows, Switch, tone } from '../../components/ui'
 import { useAccess, WriteOnly } from '../../lib/access'
 import { api } from '../../lib/api'
 import { collect, inRange } from '../../lib/form'
@@ -52,7 +52,7 @@ export function CCTab() {
   )
 
   return (
-    <div className="space-y-4">
+    <div className="module-stack">
       <EngineNotice engine="cc" />
       <Panel title="限流规则" icon={Gauge} color="--engine-cc" actions={create} bodyClass="">
         <Async
@@ -338,71 +338,75 @@ function CCForm({ rule, onClose, onSaved }: { rule: CCRule | null; onClose: () =
       onSaved={onSaved}
     >
       {(f, set, err) => (
-        <>
-          <div className="grid gap-4 sm:grid-cols-2">
+        <div className="module-stack">
+          <FieldGroup title="生效范围" className="sm:grid-cols-2">
             <Field label="规则名称" required error={err.name}>
               <input className="input" maxLength={80} value={f.name} onChange={(e) => set({ name: e.target.value })} />
             </Field>
             <Field label="生效站点">
               <SiteSelect value={f.site_id} onValue={(site_id) => set({ site_id })} />
             </Field>
-          </div>
-          <div className="grid gap-4 sm:grid-cols-2">
-            <Field label="限流维度">
-              <select className="input" value={f.key_type} onChange={(e) => set({ key_type: e.target.value as KeyType, key_name: '' })}>
-                {Object.entries(KEYS).map(([key, item]) => (
-                  <option key={key} value={key}>
-                    {item.label}
-                  </option>
-                ))}
-              </select>
+            <Field label="路径" className="sm:col-span-2" required error={err.path_pattern} hint="* 可匹配任意字符，例如 /api/* 匹配该前缀下的全部路径。不含 * 时只匹配完全相同的路径。">
+              <input className="input num" spellCheck={false} value={f.path_pattern} onChange={(e) => set({ path_pattern: e.target.value })} />
             </Field>
-            {f.key_type && f.key_type !== 'ip' && (
-              <div>
-                <Field label={`${KEYS[f.key_type]?.label ?? ''}名称`} required error={err.key_name}>
-                  <input className="input num" value={f.key_name ?? ''} spellCheck={false} onChange={(e) => set({ key_name: e.target.value })} />
-                </Field>
-                <div className="mt-1 flex flex-wrap gap-1">
-                  {KEYS[f.key_type]?.examples.map((key_name) => (
-                    <Button small key={key_name} onClick={() => set({ key_name })}>
-                      {key_name}
-                    </Button>
+          </FieldGroup>
+          <FieldGroup title="限流条件">
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Field label="限流维度">
+                <select className="input" value={f.key_type} onChange={(e) => set({ key_type: e.target.value as KeyType, key_name: '' })}>
+                  {Object.entries(KEYS).map(([key, item]) => (
+                    <option key={key} value={key}>
+                      {item.label}
+                    </option>
                   ))}
+                </select>
+              </Field>
+              {f.key_type && f.key_type !== 'ip' && (
+                <div>
+                  <Field label={`${KEYS[f.key_type]?.label ?? ''}名称`} required error={err.key_name}>
+                    <input className="input num" value={f.key_name ?? ''} spellCheck={false} onChange={(e) => set({ key_name: e.target.value })} />
+                  </Field>
+                  <div className="mt-1 flex flex-wrap gap-1">
+                    {KEYS[f.key_type]?.examples.map((key_name) => (
+                      <Button small key={key_name} onClick={() => set({ key_name })}>
+                        {key_name}
+                      </Button>
+                    ))}
+                  </div>
                 </div>
-              </div>
-            )}
-          </div>
-          <Field label="路径" required error={err.path_pattern} hint="* 可匹配任意字符，例如 /api/* 匹配该前缀下的全部路径。不含 * 时只匹配完全相同的路径。">
-            <input className="input num" spellCheck={false} value={f.path_pattern} onChange={(e) => set({ path_pattern: e.target.value })} />
-          </Field>
-          <div className="grid gap-4 sm:grid-cols-2">
-            <Field label="统计窗口（秒）" required error={err.window_seconds}>
-              <NumberInput min={1} value={f.window_seconds} onValue={(window_seconds) => set({ window_seconds })} />
+              )}
+            </div>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Field label="统计窗口（秒）" required error={err.window_seconds}>
+                <NumberInput min={1} value={f.window_seconds} onValue={(window_seconds) => set({ window_seconds })} />
+              </Field>
+              <Field label="窗口内最多请求数" required error={err.max_requests} hint="按所选维度与路径分别计数">
+                <NumberInput min={1} max={65536} value={f.max_requests} onValue={(max_requests) => set({ max_requests })} />
+              </Field>
+            </div>
+          </FieldGroup>
+          <FieldGroup title="超限处理">
+            <div>
+              <p className="mb-1 text-[13px] font-medium text-ink-2">超限动作</p>
+              <Segmented<CCRule['action']>
+                label="超限动作"
+                value={f.action}
+                options={(['block', 'challenge'] as const).map((a) => ({ value: a, label: ACTIONS[a].label }))}
+                onChange={(action) => set({ action })}
+              />
+              <p className="mt-1 text-xs text-ink-3">{ACTIONS[f.action]?.hint}</p>
+            </div>
+            <Field
+              label="封禁时长（秒）"
+              required
+              error={err.ban_seconds}
+              hint={f.ban_seconds > 0 ? `超限后处置持续 ${duration(f.ban_seconds)}` : '填 0 表示只处置超限的请求，不持续封禁'}
+            >
+              <NumberInput min={0} value={f.ban_seconds} onValue={(ban_seconds) => set({ ban_seconds })} />
             </Field>
-            <Field label="窗口内最多请求数" required error={err.max_requests} hint="按所选维度与路径分别计数">
-              <NumberInput min={1} max={65536} value={f.max_requests} onValue={(max_requests) => set({ max_requests })} />
-            </Field>
-          </div>
-          <div>
-            <p className="mb-1 text-[13px] font-medium text-ink-2">超限动作</p>
-            <Segmented<CCRule['action']>
-              label="超限动作"
-              value={f.action}
-              options={(['block', 'challenge'] as const).map((a) => ({ value: a, label: ACTIONS[a].label }))}
-              onChange={(action) => set({ action })}
-            />
-            <p className="mt-1 text-xs text-ink-3">{ACTIONS[f.action]?.hint}</p>
-          </div>
-          <Field
-            label="封禁时长（秒）"
-            required
-            error={err.ban_seconds}
-            hint={f.ban_seconds > 0 ? `超限后处置持续 ${duration(f.ban_seconds)}` : '填 0 表示只处置超限的请求，不持续封禁'}
-          >
-            <NumberInput min={0} value={f.ban_seconds} onValue={(ban_seconds) => set({ ban_seconds })} />
-          </Field>
-          <Switch showLabel label="启用规则" checked={f.enabled} onChange={(enabled) => set({ enabled })} />
-        </>
+            <Switch showLabel label="启用规则" checked={f.enabled} onChange={(enabled) => set({ enabled })} />
+          </FieldGroup>
+        </div>
       )}
     </FormDialog>
   )
