@@ -100,10 +100,29 @@ export interface DirectiveReport {
   detail?: string
 }
 
+export interface RemoteRuntime {
+  node_id: string
+  node_name: string
+  status: 'online' | 'offline' | 'error' | 'missing'
+  last_seen_at?: string | null
+  applied_revision: number
+  desired_revision: number
+  sync_requested: boolean
+  last_error?: string
+  state: 'pending' | 'ready' | 'stale' | 'unsupported' | 'offline' | 'missing' | 'error'
+  sampled_at?: string
+  message?: string
+}
+
 export interface SiteRuntime {
   local: boolean
-  cache: { entries: number; bytes: number; hits: number; misses: number; stale: number }
-  stream: { active: number; accepted: number; denied: number; upload: number; download: number }
+  remote?: RemoteRuntime
+  enabled?: boolean
+  listeners?: { address: string; protocol: string; listening: boolean }[] | null
+  origins?: { path: string; url: string; healthy: boolean | null; latency_ms?: number; last_error?: string }[] | null
+  limited?: boolean
+  cache?: { entries: number; bytes: number; hits: number; misses: number; stale: number }
+  stream?: { active: number; accepted: number; denied: number; upload: number; download: number }
 }
 
 export interface AccessEntry {
@@ -128,6 +147,7 @@ export interface AccessEntry {
 }
 
 export interface AccessPage {
+  remote?: RemoteRuntime
   items: AccessEntry[] | null
   dropped: number
   write_errors: number

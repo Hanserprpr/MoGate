@@ -65,7 +65,19 @@ type FleetRegisterResponse struct {
 	PolicyRevision int64  `json:"policy_revision"`
 }
 
+// FleetRuntimeQuery requests a read-only sample for a single assigned site.
+// The node responds separately, keeping access logs out of heartbeats.
+type FleetRuntimeQuery struct {
+	ID      string `json:"id"`
+	SiteID  string `json:"site_id"`
+	Logs    bool   `json:"logs,omitempty"`
+	Keyword string `json:"keyword,omitempty"`
+	Status  int    `json:"status,omitempty"`
+	Limit   int    `json:"limit,omitempty"`
+}
+
 type FleetHeartbeatRequest struct {
+	RuntimeCapable  bool       `json:"runtime_capable,omitempty"`
 	Version         string     `json:"version"`
 	EngineVersion   string     `json:"engine_version"`
 	OSArch          string     `json:"os_arch"`
@@ -82,11 +94,12 @@ type FleetHeartbeatRequest struct {
 }
 
 type FleetHeartbeatResponse struct {
-	DesiredRevision   int64      `json:"desired_revision"`
-	SyncRequired      bool       `json:"sync_required"`
-	BansHash          string     `json:"bans_hash"` // SHA-256 of the merged global ban set.
-	GlobalBans        []FleetBan `json:"global_bans,omitempty"`
-	GlobalBansChanged bool       `json:"global_bans_changed"` // True with an empty list clears previous bans.
+	RuntimeQueries    []FleetRuntimeQuery `json:"runtime_queries,omitempty"`
+	DesiredRevision   int64               `json:"desired_revision"`
+	SyncRequired      bool                `json:"sync_required"`
+	BansHash          string              `json:"bans_hash"` // SHA-256 of the merged global ban set.
+	GlobalBans        []FleetBan          `json:"global_bans,omitempty"`
+	GlobalBansChanged bool                `json:"global_bans_changed"` // True with an empty list clears previous bans.
 }
 
 // FleetNodeSettings explicitly limits which settings a hub may replace.

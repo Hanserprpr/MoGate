@@ -447,6 +447,22 @@ func (a *accessLog) write() {
 // Recent-window queries avoid unbounded scans of an active log. Older
 // segments are available to local log collectors as newline-delimited JSON.
 func (m *Manager) AccessLogs(ctx context.Context, dataDir, siteID, query string, status, limit int) (AccessPage, error) {
+	return m.readAccessLogs(ctx, dataDir, siteID, query, status, limit, false)
+}
+
+// RemoteAccessLogs filters the redacted records, not the original query
+// strings. A search must not reveal whether a hidden parameter was present.
+func (m *Manager) RemoteAccessLogs(ctx context.Context, dataDir, siteID, query string, status, limit int) (AccessPage, error) {
+	return m.readAccessLogs(ctx, dataDir, siteID, query, status, limit, true)
+}
+
+func (e *AccessEntry) RedactRemote() {
+	e.URI, _, _ = strings.Cut(e.URI, "?")
+	e.Origin, _, _ = strings.Cut(e.Origin, "?")
+	e.Line, e.UserAgent = "", ""
+}
+
+func (m *Manager) readAccessLogs(ctx context.Context, dataDir, siteID, query string, status, limit int, remote bool) (AccessPage, error) {
 	a := &m.access
 	page := AccessPage{Items: []AccessEntry{}}
 	var barrier chan struct{}
@@ -512,6 +528,9 @@ func (m *Manager) AccessLogs(ctx context.Context, dataDir, siteID, query string,
 			var e AccessEntry
 			if json.Unmarshal(line, &e) != nil || status != 0 && status != e.Status {
 				continue
+			}
+			if remote {
+				e.RedactRemote()
 			}
 			if query != "" && !strings.Contains(strings.ToLower(e.IP+" "+e.Host+" "+e.URI+" "+e.Method+" "+e.Origin+" "+e.ID), query) {
 				continue

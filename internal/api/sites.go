@@ -371,10 +371,32 @@ func restoreOriginKey(site *model.Site, old model.Site) {
 	cfg.KeyPEM = prev.KeyPEM
 }
 
+// A broadcast site is installed on the hub and every agent. Only such
+// sites allow a different target to be selected in the console.
+func (s *Server) runtimeSite(r *http.Request) (model.Site, error) {
+	site, err := s.Store.Site(r.PathValue("id"))
+	if err != nil {
+		return site, err
+	}
+	id := r.URL.Query().Get("node_id")
+	if id == "" || id == site.NodeID || id == "local" && isLocalSite(site) {
+		return site, nil
+	}
+	if site.NodeID != "*" || s.fleetManaged.Load() != nil {
+		return model.Site{}, bad("站点未部署在指定节点")
+	}
+	site.NodeID = id
+	return site, nil
+}
+
+func assignedTo(site model.Site, node string) bool {
+	return site.NodeID == node || site.NodeID == "*"
+}
+
 // Caches and access logs belong to the serving node. A hub must not return
 // a successful remote purge when it only has a configuration snapshot.
 func (s *Server) siteRuntime(r *http.Request) (any, error) {
-	site, err := s.Store.Site(r.PathValue("id"))
+	site, err := s.runtimeSite(r)
 	if err != nil {
 		return nil, err
 	}
@@ -383,19 +405,19 @@ func (s *Server) siteRuntime(r *http.Request) (any, error) {
 	if clearAll && (!local || site.Stream != nil) {
 		return nil, bad("请在提供 HTTP 服务的节点上清除缓存")
 	}
-	return map[string]any{
-		"local": local, "cache": s.proxy.SiteCache(site.ID, clearAll),
-		"stream": s.proxy.StreamStatus(site.ID),
-	}, nil
+	if !local {
+		return s.remoteRuntime(site, model.FleetRuntimeQuery{SiteID: site.ID}, false)
+	}
+	return runtimeView{Local: true, runtimeMetrics: s.metricsForSite(site, clearAll)}, nil
 }
 
 func (s *Server) accessLogs(r *http.Request) (any, error) {
-	site, err := s.Store.Site(r.PathValue("id"))
+	site, err := s.runtimeSite(r)
 	if err != nil {
 		return nil, err
 	}
-	if !isLocalSite(site) || site.Stream != nil {
-		return nil, bad("请在提供 HTTP 服务的节点上查看访问日志")
+	if site.Stream != nil {
+		return nil, bad("访问日志仅适用于 HTTP 站点")
 	}
 	q := r.URL.Query()
 	limit, status := 100, 0
@@ -413,6 +435,12 @@ func (s *Server) accessLogs(r *http.Request) (any, error) {
 	}
 	if len(q.Get("q")) > 512 {
 		return nil, bad("查询关键词过长")
+	}
+	if !isLocalSite(site) {
+		if limit > 100 {
+			return nil, bad("远程访问日志每次最多查询 100 条")
+		}
+		return s.remoteRuntime(site, model.FleetRuntimeQuery{SiteID: site.ID, Logs: true, Keyword: q.Get("q"), Status: status, Limit: limit}, q.Get("refresh") == "1")
 	}
 	return s.proxy.AccessLogs(r.Context(), s.Store.DataDir(), site.ID, q.Get("q"), status, limit)
 }

@@ -69,13 +69,15 @@ func (t *Telemetry) publish(e *model.AttackEvent, retryable bool) bool {
 }
 
 type Server struct {
-	hubCertPin   atomic.Pointer[string]
-	fleetManaged atomic.Pointer[model.FleetAgentConfig]
-	fleetBans    fleetBanRegistry
-	cluster      atomic.Pointer[cluster.Adapter]
-	feedSync     atomic.Bool
-	certCheck    chan struct{}
-	patchClient  *http.Client
+	hubCertPin     atomic.Pointer[string]
+	fleetManaged   atomic.Pointer[model.FleetAgentConfig]
+	fleetBans      fleetBanRegistry
+	runtimeReports runtimeRegistry
+	fleetApplied   atomic.Int64
+	cluster        atomic.Pointer[cluster.Adapter]
+	feedSync       atomic.Bool
+	certCheck      chan struct{}
+	patchClient    *http.Client
 	*Telemetry
 	pipeline *engine.Pipeline
 	proxy    *proxy.Manager

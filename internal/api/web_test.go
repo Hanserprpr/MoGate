@@ -178,7 +178,9 @@ func TestGatewayFleetScopeAndRuntime(t *testing.T) {
 		t.Fatal("remote runtime reported as local")
 	}
 	hub.call("POST", endpoint+"/cache/clear", "{}", 400)
-	hub.call("GET", endpoint+"/access-logs", "", 400)
+	if logs := hub.call("GET", endpoint+"/access-logs?q=hello&status=200", "", 200); logs["remote"].(map[string]any)["state"] != "pending" || logs["items"] != nil {
+		t.Fatal(logs)
+	}
 	otherSnap := fleetCall[model.FleetSnapshot](hub, other, "GET", "/fleet/snapshot", nil, 200)
 	if len(otherSnap.Sites) != 0 {
 		t.Fatal("another agent received private site configuration")
@@ -210,6 +212,55 @@ func TestGatewayFleetScopeAndRuntime(t *testing.T) {
 	page := agent.call("GET", endpoint+"/access-logs", "", 200)
 	if len(page["items"].([]any)) != 2 {
 		t.Fatal(page)
+	}
+	// Reuse the actual proxy requests above: serve cache hits and logs only
+	// through the agent that owns this website.
+	hb := model.FleetHeartbeatRequest{RuntimeCapable: true, AppliedRevision: snap.Revision}
+	if len(heartbeat(hub, other, hb).RuntimeQueries) != 0 {
+		t.Fatal("unrelated node saw queries")
+	}
+	queries := heartbeat(hub, peer, hb).RuntimeQueries
+	if len(queries) != 2 {
+		t.Fatal(queries)
+	}
+	for _, q := range queries {
+		report, err := agent.s.FleetRuntimeReport(t.Context(), q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fleetCall[any](hub, other, "POST", "/fleet/runtime", report, 400)
+		fleetCall[any](hub, peer, "POST", "/fleet/runtime", report, 200)
+		fleetCall[any](hub, peer, "POST", "/fleet/runtime", report, 409)
+	}
+	live := hub.call("GET", endpoint+"/runtime", "", 200)
+	if live["local"] != false || live["remote"].(map[string]any)["state"] != "ready" ||
+		live["cache"].(map[string]any)["hits"] != float64(1) || live["listeners"].([]any)[0].(map[string]any)["listening"] != true ||
+		live["origins"].([]any)[0].(map[string]any)["path"] != "/api/" || live["limited"] != false {
+		t.Fatal(live)
+	}
+	remote := hub.call("GET", endpoint+"/access-logs?q=hello&status=200", "", 200)
+	if len(remote["items"].([]any)) != 2 || strings.Contains(fmt.Sprint(remote), "q=1") {
+		t.Fatal(remote)
+	}
+	for _, q := range heartbeat(hub, peer, hb).RuntimeQueries {
+		if q.Logs {
+			t.Fatal("replayed log query")
+		}
+	}
+	// Query matching also uses sanitized values.
+	hub.call("GET", endpoint+"/access-logs?q=q%3D1", "", 200)
+	for _, q := range heartbeat(hub, peer, hb).RuntimeQueries {
+		if !q.Logs {
+			continue
+		}
+		report, err := agent.s.FleetRuntimeReport(t.Context(), q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fleetCall[any](hub, peer, "POST", "/fleet/runtime", report, 200)
+	}
+	if raw := hub.call("GET", endpoint+"/access-logs?q=q%3D1", "", 200); len(raw["items"].([]any)) != 0 {
+		t.Fatal(raw)
 	}
 	before, _ := agent.s.Store.PolicyRevision()
 	agent.call("POST", endpoint+"/cache/clear", "{}", 200)
