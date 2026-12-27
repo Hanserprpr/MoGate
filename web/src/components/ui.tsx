@@ -264,7 +264,7 @@ export function Tabs<T extends string>({ value, tabs, onChange, label, idPrefix,
     root.current?.querySelectorAll<HTMLElement>('[role=tab]')[i]?.focus()
   }
   return (
-    <div ref={root} role="tablist" aria-label={label} onKeyDown={onKey} className={cx('flex gap-1 overflow-x-auto border-b border-line', wrap && 'md:flex-wrap')}>
+    <div ref={root} role="tablist" aria-label={label} onKeyDown={onKey} className={cx('flex gap-1 overflow-x-auto border-b border-line', wrap && 'max-md:gap-0.5 md:flex-wrap')}>
       {tabs.map((t) => {
         const on = t.value === value
         return (
@@ -279,6 +279,7 @@ export function Tabs<T extends string>({ value, tabs, onChange, label, idPrefix,
             onClick={() => onChange(t.value)}
             className={cx(
               'min-h-11 shrink-0 border-b-2 px-3 text-sm whitespace-nowrap transition-colors duration-150 -outline-offset-2 max-md:min-h-11',
+              wrap && 'max-md:grow max-md:px-1 max-md:text-xs',
               on
                 ? 'border-accent font-medium text-ink'
                 : 'border-transparent text-ink-2 hover:text-ink',

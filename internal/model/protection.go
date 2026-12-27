@@ -25,6 +25,7 @@ func ValidSiteMode(mode string) bool {
 }
 
 type Upstream struct {
+	Backup    bool    `json:"backup,omitempty"`
 	URL       string  `json:"url"`
 	Weight    int     `json:"weight"`
 	Healthy   bool    `json:"healthy"`
@@ -223,9 +224,30 @@ func NormalizeSite(s *Site) {
 	if len(s.Upstreams) == 0 && s.Upstream != "" {
 		s.Upstreams = []Upstream{{URL: s.Upstream}}
 	}
+	s.Web = s.Web.Clone()
+	s.Stream = s.Stream.Clone()
+	if s.Stream != nil {
+		s.Mode = "bypass"
+		s.Engines = Engines{}
+		if len(s.Domains) == 0 {
+			s.Domains = []string{"*"}
+		}
+	}
 	s.Routes = slices.Clone(s.Routes)
 	for i := range s.Routes {
-		s.Routes[i].Upstreams = normalizeUpstreams(s.Routes[i].Upstreams)
+		r := &s.Routes[i]
+		r.Upstreams = normalizeUpstreams(r.Upstreams)
+		r.Indexes = slices.Clone(r.Indexes)
+		r.TryFiles = slices.Clone(r.TryFiles)
+		r.When = slices.Clone(r.When)
+		r.Policy = r.Policy.Clone()
+		if r.App != nil {
+			r.App = new(*r.App)
+			r.App.Params = slices.Clone(r.App.Params)
+		}
+		if r.Redirect != nil {
+			r.Redirect = new(*r.Redirect)
+		}
 	}
 	s.Upstreams = normalizeUpstreams(s.Upstreams)
 	if len(s.Upstreams) > 0 {

@@ -3,10 +3,12 @@ package proxy
 import (
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"io/fs"
 	"mime"
 	"net/http"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -67,8 +69,7 @@ func staticInfo(root *os.Root, name string) (fs.FileInfo, error) {
 	return info, nil
 }
 
-// For a directory, return only its metadata. Callers must explicitly
-// resolve an index file and never pass a directory to a listing handler.
+// For a directory, return only its metadata. Listing must be explicitly enabled.
 func openAsset(root *os.Root, name string) (*os.File, fs.FileInfo, error) {
 	info, err := staticInfo(root, name)
 	if err != nil {
@@ -109,20 +110,28 @@ func (r *route) serveStatic(w http.ResponseWriter, req *http.Request, t *pathTar
 	}
 	name := strings.Trim(uri, "/")
 	home := name == ""
-	if home {
-		name = t.Index
+	var f *os.File
+	var info fs.FileInfo
+	if !home {
+		f, info, err = openAsset(root, name)
 	}
-	f, info, err := openAsset(root, name)
-	if err == nil && info.IsDir() {
-		if !strings.HasSuffix(req.URL.Path, "/") {
-			dest := *req.URL
-			dest.Path += "/"
-			dest.RawPath, dest.Scheme, dest.Host = "", "", ""
-			http.Redirect(w, req, dest.RequestURI(), http.StatusMovedPermanently)
+	if home || err == nil && info.IsDir() {
+		if !home && !strings.HasSuffix(req.URL.Path, "/") {
+			http.Redirect(w, req, withTrailingSlash(req.URL), http.StatusMovedPermanently)
 			return
 		}
-		name += "/" + t.Index
-		f, info, err = openAsset(root, name)
+		dir := name
+		for _, index := range t.indexFiles() {
+			name = path.Join(dir, index)
+			f, info, err = openAsset(root, name)
+			if f != nil || !errors.Is(err, fs.ErrNotExist) && err != nil {
+				break
+			}
+		}
+		if f == nil && t.AutoIndex && (err == nil || errors.Is(err, fs.ErrNotExist)) {
+			serveDirectory(w, req, root, dir)
+			return
+		}
 	} else if f != nil && !home && strings.HasSuffix(uri, "/") {
 		f.Close()
 		http.NotFound(w, req)
@@ -137,6 +146,10 @@ func (r *route) serveStatic(w http.ResponseWriter, req *http.Request, t *pathTar
 		return
 	}
 	defer f.Close()
+	if isScript(name) {
+		http.NotFound(w, req)
+		return
+	}
 	inspect := r.site.Mode != "bypass" && (r.site.DLP.Enabled || r.site.DynamicEncrypt.Enabled)
 	// A build's encoded sidecar must not expose an unchecked copy of
 	// a protected document when accessed by its literal filename.
@@ -156,7 +169,7 @@ func (r *route) serveStatic(w http.ResponseWriter, req *http.Request, t *pathTar
 	h.Set("Content-Type", contentType)
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Cache-Control", "no-cache")
-	if t.CacheSeconds > 0 && name != t.Index && !strings.HasSuffix(name, "/"+t.Index) {
+	if t.CacheSeconds > 0 && !slices.Contains(t.indexFiles(), path.Base(name)) {
 		h.Set("Cache-Control", fmt.Sprintf("max-age=%d", t.CacheSeconds))
 	}
 	if r.site.AuthGate.Enabled {
@@ -229,5 +242,134 @@ func (r *route) serveInspected(w http.ResponseWriter, req *http.Request, f *os.F
 		if _, err := io.CopyN(w, resp.Body, resp.ContentLength); err != nil {
 			panic(http.ErrAbortHandler)
 		}
+	}
+}
+
+// Never fall back to downloading a PHP source file when a gateway or a
+// location is missing. Check the original name of compressed variants too.
+func isScript(name string) bool {
+	for _, part := range strings.Split(strings.ToLower(path.Base(name)), ".")[1:] {
+		if strings.HasPrefix(part, "php") || part == "phtml" || part == "phar" || part == "inc" {
+			return true
+		}
+	}
+	return false
+}
+
+func (t *pathTarget) indexFiles() []string {
+	return append([]string{t.Index}, t.Indexes...)
+}
+
+// tryFile may select another content handler, for example an index.php
+// front controller. All lookups stay inside the same checked document root.
+func (r *route) tryFile(s *requestState, t *pathTarget) string {
+	root, err := staticRoot(t.Root, r.dataDir)
+	if err != nil {
+		return "=404"
+	}
+	defer root.Close()
+	uri := s.effective.Path
+	if t.Alias {
+		uri = strings.TrimPrefix(uri, t.Path)
+	}
+	name := strings.Trim(uri, "/")
+	if n := len(t.TryFiles); n != 0 {
+		found := false
+		for _, item := range t.TryFiles[:n-1] {
+			wantDir := strings.HasSuffix(item, "/")
+			candidate := strings.Trim(strings.Replace(item, "$uri", uri, 1), "/")
+			if candidate == "" {
+				if !wantDir {
+					continue
+				}
+			} else {
+				info, err := staticInfo(root, candidate)
+				if err != nil || info.IsDir() != wantDir {
+					continue
+				}
+			}
+			found = true
+			name = candidate
+			u := *s.effective
+			u.Path = "/" + candidate
+			if t.Alias {
+				u.Path = strings.TrimRight(t.Path, "/") + u.Path
+			}
+			// A trailing slash in a try_files expression tests for a
+			// directory. Preserve the request's original slash so the
+			// static handler can redirect before serving its index.
+			if wantDir && strings.HasSuffix(uri, "/") && !strings.HasSuffix(u.Path, "/") {
+				u.Path += "/"
+			}
+			u.RawPath = ""
+			s.setEffective(&u)
+			break
+		}
+		if !found {
+			return t.TryFiles[n-1]
+		}
+	}
+	if strings.HasSuffix(s.effective.Path, "/") {
+		for _, index := range t.indexFiles() {
+			if info, err := staticInfo(root, path.Join(name, index)); err == nil && info.Mode().IsRegular() {
+				if isScript(index) {
+					return path.Join(s.effective.Path, index)
+				}
+				break
+			}
+		}
+	}
+	return ""
+}
+
+func serveDirectory(w http.ResponseWriter, req *http.Request, root *os.Root, dir string) {
+	if dir == "" {
+		dir = "."
+	}
+	file, err := root.Open(dir)
+	if err != nil {
+		http.NotFound(w, req)
+		return
+	}
+	defer file.Close()
+	entries, err := file.ReadDir(2001)
+	if err != nil && !errors.Is(err, io.EOF) {
+		http.NotFound(w, req)
+		return
+	}
+	if len(entries) > 2000 {
+		http.Error(w, "Too many entries", 403)
+		return
+	}
+	slices.SortFunc(entries, func(a, b fs.DirEntry) int { return strings.Compare(a.Name(), b.Name()) })
+	var b strings.Builder
+	title := html.EscapeString(req.URL.Path)
+	fmt.Fprintf(&b, `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>%s</title><h1>%s</h1><ul>`, title, title)
+	for _, item := range entries {
+		name := item.Name()
+		if isScript(name) || strings.ContainsAny(name, "\\\n\r") {
+			continue
+		}
+		info, err := staticInfo(root, path.Join(dir, name))
+		if err != nil {
+			continue
+		}
+		href := "./" + url.PathEscape(name)
+		if info.IsDir() {
+			href += "/"
+			name += "/"
+		}
+		fmt.Fprintf(&b, `<li><a href="%s">%s</a></li>`, html.EscapeString(href), html.EscapeString(name))
+	}
+	b.WriteString("</ul></html>")
+	h := w.Header()
+	h.Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Content-Type", "text/html; charset=utf-8")
+	h.Set("Cache-Control", "private, no-store")
+	h.Set("Content-Length", fmt.Sprint(b.Len()))
+	w.WriteHeader(200)
+	if req.Method != "HEAD" {
+		_, _ = io.WriteString(w, b.String())
 	}
 }

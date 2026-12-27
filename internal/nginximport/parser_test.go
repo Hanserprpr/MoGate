@@ -28,18 +28,26 @@ func TestParseHTTP(t *testing.T) {
  }
  upstream pool {server one:80 weight=4;server two:90 weight=bad;server gone down;server unix:/tmp/x;server spare backup;}
  }`, ParseOptions{IncludeCerts: true, NodeID: "edge"})
-	if err != nil || len(plan.Candidates) != 1 || len(plan.Warnings) != 1 || len(plan.ScannedFiles) != 0 {
+	if err != nil || len(plan.Candidates) != 3 || len(plan.Warnings) != 1 || len(plan.ScannedFiles) != 0 {
 		t.Fatal(plan, err)
 	}
-	c := plan.Candidates[0]
+	// The plain servers redirect one name only. The HTTPS block also
+	// covers a wildcard and has its own 301. Keep all three meanings.
+	first, second := plan.Candidates[0], plan.Candidates[1]
+	if len(first.Site.Routes) != 1 || first.Site.Routes[0].Redirect == nil || first.Site.Routes[0].Redirect.Code != 308 ||
+		second.Site.Web == nil || len(second.Site.Web.Rewrites) != 1 || second.Site.Web.Rewrites[0].Replacement != "https://app.test" {
+		t.Fatal("discarded a distinct redirect")
+	}
+	c := plan.Candidates[2]
 	s := c.Site
-	if !c.RedirectMerged || !c.Recommended || c.CertImported || !s.ForceHTTPS || !s.TLSEnabled || !s.HTTP3Enabled || !s.AutoTLS || s.ListenPort != 443 || s.Enabled || s.Mode != "observe" || s.NodeID != "edge" || len(s.Domains) != 2 || s.Name != "app.test" {
+	// sub_filter needs review, but the candidate and its backup origin are retained.
+	if !c.RedirectMerged || c.Recommended || !c.Supported || s.Web == nil || s.Web.RedirectPort != 80 || s.Web.RedirectCode != 301 || c.CertImported || !s.ForceHTTPS || !s.TLSEnabled || !s.HTTP3Enabled || !s.AutoTLS || s.ListenPort != 443 || s.Enabled || s.Mode != "observe" || s.NodeID != "edge" || len(s.Domains) != 2 || s.Name != "app.test" {
 		t.Fatal(c)
 	}
 	if len(s.Upstreams) != 0 || len(s.Routes) != 2 || s.Routes[0].Path != "/api" || s.Routes[1].Path != "/" || !s.Routes[1].Exact || s.Routes[1].StripPrefix {
 		t.Fatal(s.Routes)
 	}
-	if nodes := s.Routes[1].Upstreams; len(nodes) != 2 || nodes[0].URL != "https://one:80/base" || nodes[0].Weight != 4 || nodes[1].Weight != 1 {
+	if nodes := s.Routes[1].Upstreams; len(nodes) != 3 || !nodes[2].Backup || nodes[2].URL != "https://spare/base" || nodes[0].URL != "https://one:80/base" || nodes[0].Weight != 4 || nodes[1].Weight != 1 {
 		t.Fatal(nodes)
 	}
 	for _, text := range []string{"backup", "unix:", "ACME", "sub_filter", "正则"} {
@@ -55,7 +63,7 @@ func TestUnsupportedAndSyntax(t *testing.T) {
 		"server_name a;location / { fastcgi_pass x; }":         "FastCGI",
 		"server_name a;root /;":                                "根目录",
 		"server_name a;proxy_pass http://${host}$request_uri;": "动态",
-		"server_name a;return 301 https://abc;":                "纯跳转",
+		"server_name a;return 200 ok;":                         "return",
 	} {
 		p, err := ParseConfig("server {"+body+"}", ParseOptions{})
 		if err != nil || len(p.Candidates) != 1 || p.Candidates[0].Recommended || p.Candidates[0].Supported || !strings.Contains(strings.Join(p.Candidates[0].Warnings, " "), warning) {

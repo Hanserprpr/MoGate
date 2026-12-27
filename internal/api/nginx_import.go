@@ -41,37 +41,35 @@ func (s *Server) registerNginxPreview() {
 	}
 }
 
-func (s *Server) annotateNginxPlan(r *http.Request, plan *nginximport.ImportPlan, nodeID string) (*nginximport.ImportPlan, error) {
+func (s *Server) annotateNginxPlan(r *http.Request, plan *nginximport.ImportPlan) (*nginximport.ImportPlan, error) {
 	sites, err := s.Store.Sites()
 	if err != nil {
 		return nil, err
 	}
-	type binding struct {
-		domain string
-		port   int
-	}
-	existing := map[binding]string{}
-	local := isLocalSite(model.Site{NodeID: nodeID})
+	var bindings model.ListenerSet
 	for _, site := range sites {
-		if site.NodeID != "*" && nodeID != "*" && site.NodeID != nodeID && !(isLocalSite(site) && local) {
-			continue
-		}
-		for _, domain := range site.Domains {
-			existing[binding{strings.ToLower(strings.TrimSpace(domain)), site.ListenPort}] = site.Name
-		}
+		bindings.Add(site)
 	}
 	for i := range plan.Candidates {
 		c := &plan.Candidates[i]
-		for _, domain := range c.Site.Domains {
-			if name, ok := existing[binding{strings.ToLower(domain), c.Site.ListenPort}]; ok {
-				c.Conflicts = append(c.Conflicts, fmt.Sprintf("域名 %s 与已有站点「%s」的监听端口 %d 冲突", domain, name, c.Site.ListenPort))
+		if c.Supported {
+			if err := proxy.ValidateSite(c.Site); err != nil {
+				c.Supported, c.Recommended = false, false
+				c.Warnings = append(c.Warnings, err.Error())
+				c.Report = append(c.Report, nginximport.DirectiveReport{Scope: "server", File: c.SourceFile, Directive: "server", Status: "unsupported", Detail: err.Error()})
 			}
+		}
+		if conflict := bindings.Conflict(c.Site); conflict != "" {
+			c.Conflicts = append(c.Conflicts, conflict)
 		}
 		if currentUser(r).Role == "operator" {
 			if err := validateOperatorRoutes(nil, c.Site); err != nil {
 				c.Supported, c.Recommended = false, false
 				c.Warnings = append(c.Warnings, err.Error())
 			}
+		}
+		if c.Recommended && len(c.Conflicts) == 0 {
+			bindings.Add(c.Site)
 		}
 	}
 	return plan, nil
@@ -98,7 +96,7 @@ func (s *Server) previewNginxImport(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, bad(err.Error())
 	}
-	return s.annotateNginxPlan(r, plan, input.NodeID)
+	return s.annotateNginxPlan(r, plan)
 }
 
 // scanLocalNginx scans only fixed standard Nginx config locations on this host.
@@ -135,7 +133,7 @@ func (s *Server) scanLocalNginx(r *http.Request) (any, error) {
 	if len(plan.ScannedFiles) == 0 && len(plan.Candidates) == 0 {
 		plan.Warnings = append(plan.Warnings, "未在本机标准目录（/etc/nginx、宝塔、1Panel）找到可读的 Nginx 配置文件，请手动上传 .conf 文件或运行 sudo mogate-ctl import-nginx --path <路径>")
 	}
-	return s.annotateNginxPlan(r, plan, input.NodeID)
+	return s.annotateNginxPlan(r, plan)
 }
 
 func (s *Server) applyNginxImport(r *http.Request) (any, error) {

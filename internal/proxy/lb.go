@@ -1,12 +1,15 @@
 package proxy
 
 import (
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"hash/fnv"
 	"math"
 	"net"
+	"net/http"
 	"net/url"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -21,21 +24,27 @@ type origin struct {
 	echo   bool
 	probe  string
 	weight uint64
+	backup bool
+	active *atomic.Int64
+	token  string
 }
 
 type candidates struct {
-	nodes []origin
-	total uint64
+	nodes   []origin
+	total   uint64
+	standby []origin
 }
 
 // Requests read a single immutable pool snapshot, including when the last
 // healthy node has failed. Probes only rebuild it on health transitions.
 type upstreamPool struct {
-	strategy string
-	check    model.HealthCheckConfig
-	all      candidates
-	active   atomic.Pointer[candidates]
-	next     atomic.Uint64
+	strategy       string
+	cookieName     string
+	probeTransport http.RoundTripper
+	check          model.HealthCheckConfig
+	all            candidates
+	active         atomic.Pointer[candidates]
+	next           atomic.Uint64
 
 	mu    sync.Mutex
 	stats []model.Upstream
@@ -45,7 +54,7 @@ func newUpstreamPool(site model.Site) (*upstreamPool, error) {
 	if len(site.Upstreams) == 0 {
 		return nil, errors.New("upstream required")
 	}
-	if site.LBStrategy != "round_robin" && site.LBStrategy != "ip_hash" {
+	if !slices.Contains([]string{"round_robin", "ip_hash", "least_conn", "sticky"}, site.LBStrategy) {
 		return nil, errors.New("invalid lb_strategy")
 	}
 	h := site.HealthCheck
@@ -56,6 +65,9 @@ func newUpstreamPool(site model.Site) (*upstreamPool, error) {
 		return nil, errors.New("invalid health_check path, interval_sec or timeout_sec")
 	}
 	p := &upstreamPool{strategy: site.LBStrategy, check: h, stats: slices.Clone(site.Upstreams)}
+	if p.strategy == "sticky" {
+		p.cookieName = "__mogate_affinity_" + rand.Text()[:12]
+	}
 	for i, u := range site.Upstreams {
 		target, err := url.Parse(u.URL)
 		if err != nil || target.Hostname() == "" || (target.Scheme != "http" && target.Scheme != "https") || target.User != nil || target.Fragment != "" {
@@ -76,10 +88,14 @@ func newUpstreamPool(site model.Site) (*upstreamPool, error) {
 		probe.Path = strings.TrimSuffix(target.Path, "/") + path.Path
 		probe.RawPath = strings.TrimSuffix(target.EscapedPath(), "/") + path.EscapedPath()
 		probe.RawQuery, probe.ForceQuery = path.RawQuery, path.ForceQuery
-		p.all.nodes = append(p.all.nodes, origin{target: target, echo: echo, probe: probe.String(), weight: uint64(u.Weight)})
+		node := origin{target: target, echo: echo, probe: probe.String(), weight: uint64(u.Weight), backup: u.Backup, active: new(atomic.Int64)}
+		if p.strategy == "sticky" {
+			node.token = rand.Text()
+		}
+		p.all.nodes = append(p.all.nodes, node)
 		p.all.total += uint64(u.Weight)
 	}
-	p.active.Store(&p.all)
+	p.refresh()
 	return p, nil
 }
 
@@ -87,6 +103,16 @@ func (p *upstreamPool) pick(ip string) origin {
 	active := p.active.Load()
 	if len(active.nodes) == 1 {
 		return active.nodes[0]
+	}
+	if p.strategy == "least_conn" {
+		best := active.nodes[(p.next.Add(1)-1)%uint64(len(active.nodes))]
+		load := float64(best.active.Load()) / float64(best.weight)
+		for _, node := range active.nodes {
+			if ratio := float64(node.active.Load()) / float64(node.weight); ratio < load {
+				best, load = node, ratio
+			}
+		}
+		return best
 	}
 	var index uint64
 	if p.strategy == "ip_hash" {
@@ -115,18 +141,7 @@ func (p *upstreamPool) update(i int, latency float64, failure string) {
 		return
 	}
 	u.Healthy = failure == ""
-	active := &candidates{}
-	for i, status := range p.stats {
-		if status.Healthy {
-			node := p.all.nodes[i]
-			active.nodes = append(active.nodes, node)
-			active.total += node.weight
-		}
-	}
-	if len(active.nodes) == 0 || len(active.nodes) == len(p.all.nodes) {
-		active = &p.all
-	}
-	p.active.Store(active)
+	p.refresh()
 }
 
 // Reuse a pool on unrelated configuration changes. This preserves live
@@ -138,7 +153,7 @@ func (t routingTable) priorRoute(s model.Site) *route {
 	}
 	r := v.byName[hostName(strings.TrimSpace(s.Domains[0]))]
 	if r == nil || r.site.ID != s.ID || r.site.HealthCheck != s.HealthCheck ||
-		r.site.LBStrategy != s.LBStrategy {
+		r.site.LBStrategy != s.LBStrategy || originTLS(r.site) != originTLS(s) {
 		return nil
 	}
 	return r
@@ -147,7 +162,7 @@ func (t routingTable) priorRoute(s model.Site) *route {
 func (t routingTable) pathPoolFor(s model.Site, rule model.PathRoute) *upstreamPool {
 	if r := t.priorRoute(s); r != nil {
 		for _, other := range r.paths {
-			if rule.Path == other.Path && rule.Exact == other.Exact && slices.Equal(rule.Upstreams, other.Upstreams) {
+			if rule.Path == other.Path && rule.Exact == other.Exact && rule.Regex == other.Regex && rule.IgnoreCase == other.IgnoreCase && reflect.DeepEqual(rule.When, other.When) && slices.Equal(rule.Upstreams, other.Upstreams) {
 				return other.pool
 			}
 		}
@@ -189,4 +204,75 @@ func (m *Manager) RouteStats(s model.Site) []model.PathRoute {
 		}
 	}
 	return s.Routes
+}
+
+// Prefer healthy primary nodes. Only expose standbys on failover or retry.
+// If all probes failed, retain the existing fail-open pool behavior.
+func (p *upstreamPool) refresh() {
+	group := &candidates{}
+	for i, node := range p.all.nodes {
+		if !p.stats[i].Healthy {
+			continue
+		}
+		if node.backup {
+			group.standby = append(group.standby, node)
+			continue
+		}
+		group.nodes = append(group.nodes, node)
+		group.total += node.weight
+	}
+	if len(group.nodes) == 0 {
+		if len(group.standby) == 0 {
+			group = &p.all
+		} else {
+			group.nodes, group.standby = group.standby, nil
+			for _, node := range group.nodes {
+				group.total += node.weight
+			}
+		}
+	}
+	p.active.Store(group)
+}
+
+func (p *upstreamPool) selectNode(req *http.Request, ip string) origin {
+	if p.strategy == "sticky" {
+		if c, err := req.Cookie(p.cookieName); err == nil {
+			for _, node := range p.active.Load().nodes {
+				if c.Value == node.token {
+					return node
+				}
+			}
+		}
+	}
+	return p.pick(ip)
+}
+
+func (p *upstreamPool) alternate(tried map[*url.URL]bool) (origin, bool) {
+	g := p.active.Load()
+	for _, nodes := range [][]origin{g.nodes, g.standby} {
+		for _, n := range nodes {
+			if !tried[n.target] {
+				return n, true
+			}
+		}
+	}
+	return origin{}, false
+}
+
+func (s *requestState) useNode(pool *upstreamPool, node origin) {
+	s.releaseNode()
+	s.pool, s.node = pool, node
+	if pool.strategy == "least_conn" {
+		node.active.Add(1)
+	}
+	if pool.strategy == "sticky" {
+		s.sticky = &http.Cookie{Name: pool.cookieName, Value: node.token, Path: "/", HttpOnly: true, Secure: s.request.TLS != nil, SameSite: http.SameSiteLaxMode}
+	}
+}
+
+func (s *requestState) releaseNode() {
+	if s.pool != nil && s.pool.strategy == "least_conn" {
+		s.node.active.Add(-1)
+	}
+	s.pool = nil
 }

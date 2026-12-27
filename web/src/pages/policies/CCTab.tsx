@@ -132,7 +132,7 @@ export function CCTab() {
 
 function PowSection() {
   const settings = useQuery<Settings>(useAccess().admin ? '/system/settings' : null)
-  const q = useQuery<{ items: Site[] | null }>('/sites')
+  const q = useSites()
   const [selected, setSelected] = useState('')
   const [editing, setEditing] = useState<Site | null>(null)
   const [done, setDone] = useState(false)

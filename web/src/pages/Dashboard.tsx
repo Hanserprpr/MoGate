@@ -1,3 +1,4 @@
+import { useSites } from '../components/SiteSelect'
 import { ScrollText } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
@@ -13,7 +14,7 @@ import type { EngineMap } from '../lib/engines'
 import { useQuery } from '../lib/hooks'
 import { useLive } from '../lib/live'
 import { RANGES } from '../lib/timeline'
-import type { EventPage, Overview, Range, Site } from '../lib/types'
+import type { EventPage, Overview, Range } from '../lib/types'
 import { AttackTypes, Contribution } from './dashboard/Breakdown'
 import { GeoPanel } from './dashboard/GeoPanel'
 import { Kpis } from './dashboard/Kpis'
@@ -66,7 +67,7 @@ function OverviewView({ nodeId }: { nodeId: string }) {
   const q = useQuery<Overview>(`/dashboard/overview${qs({ range, node_id: nodeId })}`, { interval: 15_000 })
   const engines = useQuery<EngineMap>('/engines', { interval: 60_000 })
   const recent = useQuery<EventPage>(`/events${qs({ page: 1, page_size: 30, node_id: nodeId })}`, { interval: nodeId ? 15_000 : undefined })
-  const { data: siteData, reload: reloadSites } = useQuery<{ items: Site[] | null }>('/sites', { interval: 30_000 })
+  const { data: siteData, reload: reloadSites } = useSites(30_000)
   const sites = siteData?.items ?? undefined
   const scopedSites = nodeId ? sites?.filter((s) => s.node_id === '*' || (s.node_id || 'local') === nodeId) : sites
   const { readOnly } = useAccess()

@@ -1,3 +1,4 @@
+import { useSites } from '../../components/SiteSelect'
 import { ArrowRight, FileLock2, Fingerprint, RefreshCw } from 'lucide-react'
 import { useState } from 'react'
 import { SaveBar } from '../../components/SaveBar'
@@ -7,13 +8,13 @@ import { WriteFields, WriteOnly } from '../../lib/access'
 import { api } from '../../lib/api'
 import { collect } from '../../lib/form'
 import { dec1, int } from '../../lib/format'
-import { useAction, useForm, useQuery } from '../../lib/hooks'
+import { useAction, useForm } from '../../lib/hooks'
 import { dynamicEncrypt, pathsError, splitPaths } from '../../lib/site'
 import type { DynamicEncryptConfig, EncryptPreview, Site } from '../../lib/types'
 import { NoSites } from './WaitingRoomTab'
 
 export function DynamicEncryptTab() {
-  const q = useQuery<{ items: Site[] | null }>('/sites')
+  const q = useSites()
   const update = (next: Site) => q.setData((d) => ({ items: (d.items ?? []).map((s) => (s.id === next.id ? { ...s, ...next } : s)) }))
   return (
     <Async q={q} skeleton={<Skeleton className="h-96" />}>

@@ -75,11 +75,24 @@ func TestOperatorPathRoutes(t *testing.T) {
 		strings.Replace(private, "/api/", "/", 1),
 		strings.Replace(private, "9000", "9001", 1),
 		strings.Replace(private, `"path"`, `"strip_prefix":true,"path"`, 1),
+		strings.Replace(private, `"path"`, `"auto_slash":true,"path"`, 1),
 		static,
 	} {
 		f.call("PUT", endpoint, `{"routes":[`+change+`]}`, 403)
 	}
 	f.call("PUT", endpoint, `{"routes":[`+public+`]}`, 200)
+	// A local slash redirect is a regular path option. Keep public proxy
+	// imports available to operators while locking all existing private binds.
+	plan := f.call("POST", nginxPreviewPath, `{"config":"server { server_name proxy.test; location /api/ { proxy_pass https://origin.example.org; } }"}`, 200)
+	candidate := plan["candidates"].([]any)[0].(map[string]any)
+	if candidate["recommended"] != true || candidate["supported"] != true {
+		t.Fatal(candidate["warnings"])
+	}
+	route := candidate["site"].(map[string]any)["routes"].([]any)[0].(map[string]any)
+	if route["auto_slash"] != true {
+		t.Fatal(route)
+	}
+	f.call("PUT", endpoint, `{"routes":[`+strings.Replace(public, `"path"`, `"auto_slash":true,"path"`, 1)+`]}`, 200)
 	for _, rule := range []string{private, static} {
 		payload := `{"name":"test","domains":["test.example.org"],"listen_port":8080,"enabled":false,"routes":[` + rule + `]}`
 		f.call("POST", "/sites", payload, 403)

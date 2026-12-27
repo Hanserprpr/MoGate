@@ -309,7 +309,7 @@ func TestFleetCLIAndDaemon(t *testing.T) {
 	}
 	registered, err := db.FleetNode(node.NodeID)
 	if err != nil || registered.Group != "east" || registered.OSArch != runtime.GOOS+"/"+runtime.GOARCH ||
-		registered.EngineVersion != semantic.Version() || registered.Version != moGateVersion {
+		registered.EngineVersion != semantic.Version() || registered.Version != model.Version {
 		t.Fatal("unexpected registration metadata", err)
 	}
 	local := prepare(nodeCfg.DataDir)
@@ -336,6 +336,22 @@ func TestFleetCLIAndDaemon(t *testing.T) {
 	}
 	if node, err := fleet.LoadAgentConfig(nodeCfg.DataDir); err != nil || node != nil {
 		t.Fatal("credentials not removed", err)
+	}
+}
+
+func TestNginxStreamSummary(t *testing.T) {
+	stream := model.Site{Stream: &model.StreamConfig{Protocol: "tcp"}}
+	var out strings.Builder
+	printImportSummary(&out, []model.Site{stream}, true, "protect")
+	if strings.Contains(out.String(), "防护模式") || !strings.Contains(out.String(), "四层透传") {
+		t.Fatal(out.String())
+	}
+	out.Reset()
+	printImportSummary(&out, []model.Site{stream, {}}, false, "protect")
+	for _, want := range []string{"默认禁用", "1 个 HTTP 站点使用防护模式", "1 个 TCP/UDP 站点使用四层透传"} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatal(out.String())
+		}
 	}
 }
 

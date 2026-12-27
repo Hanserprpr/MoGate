@@ -4,6 +4,7 @@ package proxy
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"log"
@@ -35,6 +36,7 @@ type Sink interface {
 type Manager struct {
 	bindHost     string
 	connections  connLimiter
+	access       accessLog
 	pipeline     *engine.Pipeline
 	rooms        *waitingroom.Manager
 	dlpStats     dlpCounters
@@ -53,6 +55,7 @@ type Manager struct {
 	probes       sync.WaitGroup
 	mu           sync.Mutex
 	listeners    map[int]*listener
+	streams      map[streamKey]*streamSocket
 	http3        map[int]*h3Listener
 	draining     map[*http.Server]struct{}
 	closed       bool
@@ -73,6 +76,15 @@ type vhosts struct {
 }
 
 type route struct {
+	clientCAs        *x509.CertPool
+	originTLS        *tls.Config
+	customTransports []*http.Transport
+	authTransport    http.RoundTripper
+	policy           *compiledPolicy
+	maps             []compiledMap
+	modules          []HTTPModule
+	named            map[string]*pathTarget
+	advanced         bool
 	paths            []*pathTarget
 	dataDir          string
 	dlpStats         *dlpCounters
@@ -124,13 +136,18 @@ func (m *Manager) WaitingRoomStats(site model.Site) model.WaitingRoomStats {
 func (m *Manager) ClearWaitingRoom(id string) { m.rooms.Clear(id) }
 
 func (m *Manager) Ports() []int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	t := *m.routes.Load()
 	ports := make([]int, 0, len(t))
 	for p := range t {
 		ports = append(ports, p)
 	}
+	for k := range m.streams {
+		ports = append(ports, k.port)
+	}
 	slices.Sort(ports)
-	return ports
+	return slices.Compact(ports)
 }
 
 func hostName(host string) string {
@@ -163,6 +180,10 @@ func (v *vhosts) match(host string) *route {
 }
 
 func ValidateSite(site model.Site) error {
+	if site.Stream != nil {
+		_, err := validateStreamSite(site)
+		return err
+	}
 	_, err := compile(site, nil)
 	return err
 }
@@ -198,7 +219,21 @@ func compile(site model.Site, tr http.RoundTripper) (*route, error) {
 		}
 		site.Domains[i] = name
 	}
-	r := &route{site: site}
+	r := &route{site: site, authTransport: tr}
+	if site.Web != nil {
+		if code := site.Web.RedirectCode; code != 0 && !model.ValidRedirect(code) {
+			return nil, errors.New("HTTPS 跳转状态码必须使用 301、302、307 或 308")
+		}
+		if port := site.Web.RedirectPort; port != 0 && (!site.TLSEnabled || !site.ForceHTTPS || port < 1 || port > 65535 || port == site.ListenPort) {
+			return nil, errors.New("HTTP 跳转端口需要启用 HTTPS 和强制跳转，并与 HTTPS 端口不同")
+		}
+		if err := site.Web.AccessLog.Validate(); err != nil {
+			return nil, err
+		}
+	}
+	if err := r.prepareTLS(); err != nil {
+		return nil, err
+	}
 	if err := r.compilePaths(); err != nil {
 		return nil, err
 	}
@@ -233,6 +268,11 @@ func compile(site model.Site, tr http.RoundTripper) (*route, error) {
 					limitDLPEncoding(p.Out.Header)
 				}
 			}
+			// ReverseProxy has already cleaned the query. Keep this URL before
+			// SetURL adds the selected node's own path and query parameters.
+			if s, ok := p.In.Context().Value(requestKey{}).(*requestState); ok && s.policy.Proxy.RetryCount() > 0 && canRetry(p.Out) {
+				s.retryURL = new(*p.Out.URL)
+			}
 			ip := clientIP(p.In)
 			node := r.rewriteTarget(p, ip)
 			p.SetXForwarded()
@@ -247,8 +287,13 @@ func compile(site model.Site, tr http.RoundTripper) (*route, error) {
 			}
 		},
 		ModifyResponse: func(resp *http.Response) error {
+			if resp.StatusCode == http.StatusSwitchingProtocols {
+				if state, ok := resp.Request.Context().Value(requestKey{}).(*requestState); ok {
+					state.upgraded = true
+				}
+			}
 			// An upstream 403 is not a WAF verdict, even during a self-test.
-			for _, key := range []string{"X-MoGate-Engine", "X-MoGate-Rule-ID", "X-MoGate-Event-ID", "X-MoGate-DLP", "X-MoGate-Dynamic-Protect", "X-MoGate-Mode"} {
+			for _, key := range []string{"X-MoGate-Engine", "X-MoGate-Rule-ID", "X-MoGate-Event-ID", "X-MoGate-DLP", "X-MoGate-Dynamic-Protect", "X-MoGate-Mode", "X-MoGate-Cache"} {
 				resp.Header.Del(key)
 			}
 			applySecurityHeaders(resp, site)
@@ -295,7 +340,7 @@ func stripDisallowedUpgrade(h http.Header) {
 func stripPassCookie(h http.Header) {
 	lines := h.Values("Cookie")
 	if !slices.ContainsFunc(lines, func(line string) bool {
-		return strings.Contains(line, challenge.CookieName) || strings.Contains(line, "__mogate_site_auth_")
+		return strings.Contains(line, challenge.CookieName) || strings.Contains(line, "__mogate_site_auth_") || strings.Contains(line, "__mogate_affinity_")
 	}) {
 		return
 	}
@@ -304,7 +349,7 @@ func stripPassCookie(h http.Header) {
 		parts := strings.Split(line, ";")
 		parts = slices.DeleteFunc(parts, func(part string) bool {
 			name, _, _ := strings.Cut(part, "=")
-			return strings.TrimSpace(name) == challenge.CookieName || strings.HasPrefix(strings.TrimSpace(name), "__mogate_site_auth_")
+			return strings.TrimSpace(name) == challenge.CookieName || strings.HasPrefix(strings.TrimSpace(name), "__mogate_site_auth_") || strings.HasPrefix(strings.TrimSpace(name), "__mogate_affinity_")
 		})
 		if len(parts) > 0 {
 			h.Add("Cookie", strings.TrimSpace(strings.Join(parts, ";")))
@@ -313,19 +358,31 @@ func stripPassCookie(h http.Header) {
 }
 
 func (t routingTable) add(r *route) error {
-	port := r.site.ListenPort
+	if err := t.addHost(r, r.site.ListenPort, r.site.TLSEnabled); err != nil {
+		return err
+	}
+	if r.site.Web != nil && r.site.Web.RedirectPort != 0 {
+		return t.addHost(r, r.site.Web.RedirectPort, false)
+	}
+	return nil
+}
+
+func (t routingTable) addHost(r *route, port int, tlsEnabled bool) error {
 	v := t[port]
 	if v == nil {
-		v = &vhosts{byName: make(map[string]*route), only: r, tlsEnabled: r.site.TLSEnabled}
+		v = &vhosts{byName: make(map[string]*route), only: r, tlsEnabled: tlsEnabled}
 		t[port] = v
 	} else {
-		if v.tlsEnabled != r.site.TLSEnabled {
+		if v.tlsEnabled != tlsEnabled {
 			return fmt.Errorf("port %d cannot mix HTTP and HTTPS", port)
 		}
 		v.only = nil
 	}
-	v.h3Enabled = v.h3Enabled || r.site.TLSEnabled && r.site.HTTP3Enabled
-	v.inspectRPC = v.inspectRPC || r.site.WSGRPCInspect
+	if port != r.site.ListenPort {
+		v.only = nil
+	}
+	v.h3Enabled = v.h3Enabled || tlsEnabled && r.site.HTTP3Enabled
+	v.inspectRPC = v.inspectRPC || r.site.HTTP2Enabled()
 	for _, name := range r.site.Domains {
 		if prev := v.byName[name]; prev != nil && prev != r {
 			return fmt.Errorf("duplicate domain %q on port %d", name, port)
@@ -374,9 +431,22 @@ func (m *Manager) reloadLocked(sites []model.Site, settings model.Settings, data
 	}
 	probes := make(map[*upstreamPool]bool)
 	next := make(routingTable)
+	streams := make(map[streamKey]*streamRule)
 	var rpcTransport *http.Transport
 	for _, site := range sites {
 		if !site.Enabled {
+			continue
+		}
+		if site.Stream != nil {
+			r, err := validateStreamSite(site)
+			if err != nil {
+				return fmt.Errorf("site %s: %w", site.ID, err)
+			}
+			key := streamKey{r.cfg.Protocol, site.ListenPort}
+			if streams[key] != nil {
+				return fmt.Errorf("重复的四层监听 %s %d", key.protocol, key.port)
+			}
+			streams[key] = r
 			continue
 		}
 		r, err := compile(site, m.transport)
@@ -385,7 +455,7 @@ func (m *Manager) reloadLocked(sites []model.Site, settings model.Settings, data
 		}
 		r.dlpStats = &m.dlpStats
 		r.hideEngine = settings.HideEngineHeaders
-		if r.site.WSGRPCInspect {
+		if r.site.HTTP2Enabled() {
 			if rpcTransport == nil {
 				rpcTransport = m.rpcTransport
 				if rpcTransport == nil {
@@ -403,6 +473,7 @@ func (m *Manager) reloadLocked(sites []model.Site, settings model.Settings, data
 				return
 			}
 			if m.echo != nil && m.echo.bind(*pool) {
+				(*pool).refresh()
 				hasEcho = true
 			}
 			if old != nil {
@@ -422,6 +493,16 @@ func (m *Manager) reloadLocked(sites []model.Site, settings model.Settings, data
 		if hasEcho {
 			r.proxy.Transport = echoTransport{m.echo, r.proxy.Transport}
 		}
+		r.configureTransports(m, rpcTransport, hasEcho)
+		r.retainCaches(previous.priorRoute(r.site))
+		if r.pool != nil && r.pool.probeTransport == nil {
+			r.pool.probeTransport = r.policy.transport
+		}
+		for _, t := range r.paths {
+			if t.pool != nil && t.pool.probeTransport == nil {
+				t.pool.probeTransport = t.policy.transport
+			}
+		}
 		if err := next.add(r); err != nil {
 			return err
 		}
@@ -430,6 +511,15 @@ func (m *Manager) reloadLocked(sites []model.Site, settings model.Settings, data
 	if err != nil {
 		return err
 	}
+	pendingStreams, err := m.bindStreams(next, streams)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		for _, s := range pendingStreams {
+			s.close()
+		}
+	}()
 	newH3, err := m.bindH3(next)
 	if err != nil {
 		return err
@@ -466,7 +556,7 @@ func (m *Manager) reloadLocked(sites []model.Site, settings model.Settings, data
 			server: &http.Server{
 				Protocols:         protocols,
 				Handler:           http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { m.serve(port, w, r) }),
-				ConnContext:       fingerprintContext,
+				ConnContext:       func(ctx context.Context, c net.Conn) context.Context { return pacedContext(fingerprintContext(ctx, c)) },
 				ConnState:         framingState,
 				ReadHeaderTimeout: timeout, ReadTimeout: 60 * time.Second,
 				IdleTimeout: 60 * time.Second, MaxHeaderBytes: maxProxyHeaderBytes,
@@ -495,7 +585,10 @@ func (m *Manager) reloadLocked(sites []model.Site, settings model.Settings, data
 		m.rpcTransport.CloseIdleConnections()
 	}
 	m.rpcTransport = rpcTransport
-	m.routes.Store(&next)
+	m.access.retain(dataDir, m.sites)
+	m.routes.Swap(&next).closeIdle()
+	m.commitStreams(streams, pendingStreams)
+	pendingStreams = nil
 	m.commitH3(next, newH3)
 	newH3 = nil
 	m.syncProbes(probes)
@@ -582,13 +675,7 @@ func (l *listener) acceptLoop() {
 			if v.inspectRPC {
 				protos = []string{"h2", "http/1.1", acme.ALPNProto}
 			}
-			tc := tls.Server(&helloConn{Conn: c}, &tls.Config{
-				MinVersion: tls.VersionTLS12,
-				NextProtos: protos,
-				GetCertificate: func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
-					return l.manager.certificate(v, hello, false)
-				},
-			})
+			tc := tls.Server(&helloConn{Conn: c}, l.manager.tlsConfig(func() *vhosts { return v }, false, protos))
 			go l.negotiate(ctx, tc)
 		} else {
 			l.deliver(newFramingConn(c), nil)
@@ -662,8 +749,9 @@ func (m *Manager) Shutdown(ctx context.Context) error {
 		servers = append(servers, s)
 	}
 	m.listeners = nil
-	m.routes.Store(&routingTable{})
+	m.routes.Swap(&routingTable{}).closeIdle()
 	m.commitH3(nil, nil)
+	m.commitStreams(nil, nil)
 	if m.rpcTransport != nil {
 		defer m.rpcTransport.CloseIdleConnections()
 	}
@@ -680,5 +768,6 @@ func (m *Manager) Shutdown(ctx context.Context) error {
 			result = errors.Join(result, err)
 		}
 	}
+	m.access.shutdown(ctx)
 	return result
 }

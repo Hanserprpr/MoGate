@@ -46,7 +46,11 @@ func validateGateway(site model.Site) error {
 	return nil
 }
 
-func redirectHTTPS(w http.ResponseWriter, r *http.Request, port int) {
+func redirectHTTPS(w http.ResponseWriter, r *http.Request, port int, web *model.WebConfig) {
+	code := http.StatusMovedPermanently
+	if web != nil && web.RedirectCode != 0 {
+		code = web.RedirectCode
+	}
 	host := hostName(r.Host)
 	if host == "" || strings.ContainsAny(host, "/@?#\\") || (strings.Contains(host, ":") && net.ParseIP(host) == nil) {
 		http.Error(w, "Invalid host", http.StatusBadRequest)
@@ -57,7 +61,7 @@ func redirectHTTPS(w http.ResponseWriter, r *http.Request, port int) {
 	} else if strings.Contains(host, ":") {
 		host = "[" + host + "]"
 	}
-	http.Redirect(w, r, "https://"+host+r.URL.RequestURI(), http.StatusMovedPermanently)
+	http.Redirect(w, r, "https://"+host+r.URL.RequestURI(), code)
 }
 
 func extensionMatches(filename string, extensions []string) bool {

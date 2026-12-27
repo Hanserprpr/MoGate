@@ -51,6 +51,9 @@ func (s *Server) selfTest(r *http.Request) (any, error) {
 		return nil, storage.ErrNotFound
 	}
 	site := sites[i]
+	if site.Stream != nil {
+		return nil, bad("四层透传不执行 HTTP 自检")
+	}
 	if !site.Enabled || len(site.Domains) == 0 || !slices.Contains(s.proxy.Ports(), site.ListenPort) {
 		return nil, bad("site is not listening")
 	}

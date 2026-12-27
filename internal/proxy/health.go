@@ -38,7 +38,7 @@ func (m *Manager) monitor(ctx context.Context, p *upstreamPool, i int) {
 		case m.probeSlots <- struct{}{}:
 		}
 		start := time.Now()
-		err := m.probe(ctx, p.all.nodes[i].probe, time.Duration(p.check.TimeoutSec)*time.Second)
+		err := m.probe(ctx, p.probeTransport, p.all.nodes[i].probe, time.Duration(p.check.TimeoutSec)*time.Second)
 		latency := float64(time.Since(start)) / float64(time.Millisecond)
 		<-m.probeSlots
 		if ctx.Err() != nil {
@@ -57,7 +57,7 @@ func (m *Manager) monitor(ctx context.Context, p *upstreamPool, i int) {
 	}
 }
 
-func (m *Manager) probe(parent context.Context, rawURL string, timeout time.Duration) error {
+func (m *Manager) probe(parent context.Context, tr http.RoundTripper, rawURL string, timeout time.Duration) error {
 	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
@@ -67,9 +67,8 @@ func (m *Manager) probe(parent context.Context, rawURL string, timeout time.Dura
 	req.Header.Set("Via", via)
 	// A redirect is a response from the configured origin; never follow it
 	// to another host. Bound reads while retaining keep-alive for small bodies.
-	var tr http.RoundTripper = m.transport
-	if m.echo != nil {
-		tr = echoTransport{m.echo, tr}
+	if tr == nil {
+		tr = m.transport
 	}
 	res, err := tr.RoundTrip(req)
 	if err != nil {

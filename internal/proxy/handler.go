@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -20,12 +21,28 @@ import (
 
 type requestKey struct{}
 type requestState struct {
-	location *pathTarget
-	ip       string
-	request  *http.Request
-	start    time.Time
-	sink     Sink
-	blocked  bool
+	location     *pathTarget
+	policy       *compiledPolicy
+	vars         variables
+	effective    *url.URL
+	retryURL     *url.URL
+	redirect     string
+	code         int
+	authHeaders  http.Header
+	preflight    bool
+	node         origin
+	pool         *upstreamPool
+	sticky       *http.Cookie
+	cache        string
+	upstream     string
+	upstreamTime time.Duration
+	attempts     int
+	ip           string
+	request      *http.Request
+	start        time.Time
+	sink         Sink
+	blocked      bool
+	upgraded     bool
 }
 
 func (m *Manager) ClientIP(r *http.Request) string {
@@ -95,12 +112,36 @@ func (m *Manager) serve(port int, w http.ResponseWriter, r *http.Request) {
 	status := http.StatusOK
 	writer := &statusWriter{ResponseWriter: w, status: &status}
 	w = writer
+	if site.Web != nil && site.Web.AccessLog != nil {
+		received := &countedBody{ReadCloser: r.Body}
+		if r.Body != nil && r.Body != http.NoBody {
+			r.Body = received
+		}
+		defer func() {
+			sent := writer.sent
+			if r.Method == http.MethodHead {
+				sent = 0
+			}
+			m.access.record(target, state, status, sent, received.n.Load())
+		}()
+	}
 	defer func() {
+		if state.upgraded {
+			status = 101
+		}
 		m.sink.Record(site.ID, state.blocked, time.Since(start))
 		m.pipeline.RecordEndpoint(site, r.Method, r.URL.Path, status, state.blocked)
 	}()
+	if site.ListenPort != port && r.TLS == nil {
+		redirectHTTPS(w, r, site.ListenPort, site.Web)
+		return
+	}
+	if !target.acceptsClient(r) {
+		http.Error(w, "Client certificate required", 403)
+		return
+	}
 	if site.ForceHTTPS && r.TLS == nil && !strings.HasPrefix(r.URL.Path, "/.well-known/acme-challenge/") {
-		redirectHTTPS(w, r, site.HTTPSPort)
+		redirectHTTPS(w, r, site.HTTPSPort, site.Web)
 		return
 	}
 	if site.Mode == "maintenance" {
@@ -124,6 +165,26 @@ func (m *Manager) serve(port int, w http.ResponseWriter, r *http.Request) {
 	}
 	if r.URL.Path == waitingroom.StatusPath && m.rooms.Handle(w, r, site, ip, m.settings.Load().PageTheme) {
 		return
+	}
+	if err := target.plan(state); err != nil {
+		http.Error(w, "Invalid request path or variables", 400)
+		return
+	}
+	if state.effective.Path != r.URL.Path {
+		if strings.HasPrefix(state.effective.Path, "/__mogate_") {
+			http.NotFound(w, r)
+			return
+		}
+		if site.AuthGate.Enabled {
+			view := r.WithContext(r.Context())
+			view.URL = state.effective
+			if authgate.Handle(w, view, site, ip, m.settings.Load().PageTheme) {
+				return
+			}
+		}
+	}
+	if opts := state.policy.Proxy; opts.ClientTimeoutSec > 0 {
+		_ = http.NewResponseController(w).SetReadDeadline(start.Add(time.Duration(opts.ClientTimeoutSec) * time.Second))
 	}
 	var verdict model.Verdict
 	if site.Mode != "bypass" {
@@ -172,6 +233,21 @@ func (m *Manager) serve(port int, w http.ResponseWriter, r *http.Request) {
 			}
 			// Response-side DLP adds its own engine and rule headers.
 			writer.hideEngine = m.settings.Load().HideEngineHeaders
+			if cleanup, code := prepareBody(r, state); cleanup != nil || code != 0 {
+				if cleanup != nil {
+					defer cleanup()
+				}
+				if code != 0 {
+					http.Error(w, http.StatusText(code), code)
+					return
+				}
+			}
+			if target.advanced || site.LBStrategy == "sticky" {
+				out := &contentWriter{ResponseWriter: w, route: target, state: state}
+				defer out.close()
+				w = out
+			}
+			defer state.releaseNode()
 			target.forward(w, r.WithContext(context.WithValue(r.Context(), requestKey{}, state)), state)
 		}
 	}
@@ -245,6 +321,13 @@ type statusWriter struct {
 	http.ResponseWriter
 	status     *int
 	hideEngine bool
+	sent       int64
+}
+
+func (s *statusWriter) Write(p []byte) (int, error) {
+	n, err := s.ResponseWriter.Write(p)
+	s.sent += int64(n)
+	return n, err
 }
 
 func (s *statusWriter) Unwrap() http.ResponseWriter { return s.ResponseWriter }

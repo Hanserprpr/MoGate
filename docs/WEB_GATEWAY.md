@@ -1,0 +1,264 @@
+# 墨关网关配置与 Nginx 迁移
+
+本文适用于墨关 v1.2.0。旧节点可能忽略新增字段。启用新配置前，请确认主控、控制台和所有受管节点均已升级至 v1.2.0 或更高版本。
+
+## 选择入口
+
+| 需求 | 管理端入口 | 关键设置 |
+| --- | --- | --- |
+| 前端构建目录、API、按路径分流 | 站点管理 → 网站 → 添加站点或编辑 → 基础与路由 | 路径分流、默认上游、负载均衡与健康检查 |
+| 全站标头、重写、跨域、外部认证、代理超时、压缩与缓存 | 网站编辑器 → 网关策略 | 各条路径也能单独覆盖 |
+| 访客证书验证、回源双向 TLS 和 HTTP 跳转 | 网站编辑器 → 证书与模式 | 证书、CA、端口和跳转状态码 |
+| TCP、UDP 或按 SNI 分流 | 站点管理 → 四层转发 | 目标地址、允许来源、连接和速率限制 |
+| 检查请求、清理缓存、查看会话 | 站点卡片 → 运行详情 | 仅当前节点 |
+| 迁移已有配置 | 站点管理 → 从 Nginx 导入 | 粘贴、上传或扫描本机配置，逐项核对转换结果 |
+
+下文的 JSON 示例可由管理员直接提交到 `POST /api/v1/sites`。示例默认禁用，不占用端口。启用前请替换示例域名、端口、上游地址和绝对目录，确认网关账号有读取目录、连接上游的权限。修改网站时 `PUT /api/v1/sites/:id` 中的 `web` 和 `routes` 分别整体替换，省略即保留。使用 `clear_web: true` 清除全站网关策略，使用 `routes: []` 清除路径规则。普通网站不需要设置 `web`。
+
+## 静态首页、API 与公开内容缓存
+
+本例中，`/legacy/orders?q=1` 内部重写为 `/api/orders?q=1`，上游最终收到 `/v1/orders?q=1`。`/public/` 仅供公开内容使用。`/orders/42` 返回前端首页，缺失的 `.js` 文件返回 404。
+
+```json
+{
+  "name": "前端与 API",
+  "domains": ["app.example.com"],
+  "listen_port": 18080,
+  "mode": "observe",
+  "enabled": false,
+  "lb_strategy": "least_conn",
+  "health_check": {"enabled": true, "path": "/health", "interval_sec": 15, "timeout_sec": 3},
+  "web": {
+    "modules": ["request_id", "deny_trace"],
+    "maps": [{
+      "name": "tier",
+      "source": "$http_x_plan",
+      "cases": [{"match": "preview", "value": "preview"}],
+      "default": "standard"
+    }],
+    "request_headers": [{"name": "X-Plan", "value": "$tier"}],
+    "response_headers": [{"name": "X-Internal", "op": "remove"}],
+    "rewrites": [{"pattern": "^/legacy/(.*)$", "replacement": "/api/$1"}],
+    "proxy": {"connect_timeout_sec": 5, "read_timeout_sec": 30, "send_timeout_sec": 30, "retries": 1},
+    "compression": {"gzip": true, "brotli": true, "level": 4, "min_bytes": 1024},
+    "error_pages": [{"code": 503, "html": "<h1>{{status}} 暂时不可用</h1><p>请求编号 {{request_id}}</p>"}],
+    "access_log": {"format": "$time_iso8601 $request_id $host $request $status $upstream_addr", "rotate_mb": 32, "keep_days": 7, "keep_files": 14}
+  },
+  "routes": [
+    {"path": "/", "root": "/srv/app/dist", "index": "index.html", "spa": true},
+    {"path": "/api", "exact": true, "redirect": {"code": 308, "location": "/api/"}},
+    {"path": "/api/", "priority": true, "strip_prefix": true,
+      "upstreams": [
+        {"url": "http://127.0.0.1:9000/v1/", "weight": 2},
+        {"url": "http://127.0.0.1:9001/v1/", "backup": true}
+      ],
+      "policy": {"request_headers": [{"name": "X-Origin-Verify", "op": "remove"}],
+        "proxy": {"max_body_bytes": 8388608},
+        "cors": {"origins": ["https://admin.example.com"], "headers": ["Authorization", "Content-Type"], "max_age": 600}}
+    },
+    {"path": "/public/", "upstreams": [{"url": "http://127.0.0.1:9100"}],
+      "policy": {"cache": {"ttl": 120, "stale": 30, "max_mb": 32, "object_kb": 512, "key": "$tier"}}},
+    {"path": "^/archive/(.*)$", "regex": true, "ignore_case": true,
+      "redirect": {"code": 308, "location": "https://archive.example.com/$1"}},
+    {"path": "/retired", "exact": true, "status": 410}
+  ]
+}
+```
+
+### 匹配顺序与继承
+
+1. 按声明顺序计算站点 `maps`，执行第一条命中的全站 `rewrites`。WAF 检查对外请求，转发时使用改写后的路径。
+2. 按解码后的路径匹配。精确规则优先，其次取最长字面前缀。该前缀设置 `priority: true` 时直接选中，否则按配置顺序尝试正则，未命中再用该前缀。`/api` 也会匹配 `/apix`，只需匹配子路径时使用 `/api/`。无匹配项时使用默认上游或返回 404。
+3. 同一路径可以按 `when` 设置条件，数组内各项必须同时满足。相同字面路径先试带条件的规则。每项使用 `source`、`op` 和 `value`，比较操作支持 `eq`、`ne`、`prefix`、`regex`、`iregex`。例如 `{"source":"$request_method","op":"eq","value":"POST"}`。命名路径只允许内部跳转，不能设条件。
+4. 每条路径只选一种目标。`root` 托管目录，`upstreams` 转发 HTTP，`app` 转发应用协议，`redirect` 返回跳转，`status` 返回指定的 400–599 状态码。`strip_prefix` 用上游路径替换字面匹配部分，`alias` 先去掉字面匹配部分再拼接文件路径。正则路径不支持这两项。区分大小写且以 `/` 结尾的非根代理或应用前缀可开 `auto_slash: true`。手动配置默认关闭，导入对应的 Nginx 前缀时自动开启。`auto_slash_code` 默认为 301，可选 308。精确路径优先，条件不匹配时不会跳转。
+5. `routes[].policy` 覆盖全站 `web` 中的同类策略。标头先全站再路径，错误页优先路径，路径重写在选中后执行。`proxy` 逐字段继承，省略或留空时沿用上层。数值 0 也沿用上层，唯独 `retries: 0` 表示关闭重试。`cache`、`compression`、`cors` 和 `auth` 按整个对象替换。对单条路径关闭继承的缓存可用 `{"cache":{"ttl":0}}`，关闭动态压缩可用 `{"compression":{}}`。
+
+### 变量与 URL
+
+| 字段 | 含义 |
+| --- | --- |
+| `$host`、`$http_host`、`$scheme`、`$server_port` | 规范化主机名、原始 Host、访问协议和监听端口 |
+| `$request_uri`、`$uri`、`$args`、`$query_string`、`$is_args` | 原始请求目标、当前解码路径、当前查询串、同义查询串、有参数时为 `?` |
+| `$request_method`、`$remote_addr`、`$request_id`、`$proxy_host` | 请求方法、已解析客户端 IP、请求 ID、选中上游的主机及端口。最后一项在选择上游后可用 |
+| `$http_x_tenant`、`$arg_page` | 请求头 `X-Tenant` 和查询参数 `page`。传入值不会再次展开 |
+| `$1`、`$2`、`$$` | 对应正则中的捕获组和字面美元符号 |
+
+映射表可引用之前定义的变量。每个 `cases` 项可选择 `regex` 和 `ignore_case`，按顺序取第一项，未命中取 `default`。变量名使用小写字母开头，最长 48 个字符。每站最多 32 张表，每表最多 128 项。正则采用 Go RE2 语法，不支持 PCRE 回溯引用和环视断言。
+
+重写 `code` 为 0 或省略时执行内部改写，目标必须是站内绝对路径。路径规则中的 `rematch: true` 重新匹配，内部查找最多循环 10 轮。301、302、307、308 表示浏览器跳转。重写目标未带查询串时沿用原参数，`drop_query: true` 可丢弃。路径目标 `redirect.location` 直接使用指定模板，需要保留完整路径和查询串时可写 `https://new.example$request_uri`。不要把访客提供的参数用作上游地址。
+
+## 请求、回源与响应
+
+### 精确跳转与自动补斜杠
+
+- 示例中的精确路径对应 `location = /api { return 308 /api/; }`。墨关直接返回 `Location: /api/`，不访问上游，也不自动附加原查询串。若已有同名精确路径，请替换原规则。308 要求客户端跟随时保留请求方法和正文。
+- 若需保留查询串，可省略精确规则，在 `/api/` 的代理路径上设置 `"auto_slash": true, "auto_slash_code": 308`。此时 `/api?q=1` 跳到 `/api/?q=1`。
+
+### 标头、跨域与外部认证
+
+- Nginx 的 `proxy_set_header X-Origin-Verify "";` 导入为上例的 `remove`。也可在站点或路径的「请求与回源」中添加回源请求头，选择「移除」，只填名称。防护规则先检查入站请求，回源时才清除同名请求头及尾部字段。操作顺序为站点规则、路径规则、认证服务的 `copy_headers`。若需始终清除，请勿在后续步骤重新添加同名字段。固定的 `X-Origin-Verify` 凭据不能写入标头规则。
+- `request_headers` 和 `response_headers` 每项由 `name`、`op` 和 `value` 组成。`op` 默认为 `set`，也可用 `add` 或 `remove`。Host 仅支持在请求侧覆盖。网关负责连接、协议升级、正文长度、真实 IP 与转发链。常见凭据标头只接受删除或单个 `$http_` 引用。模板、应用参数、URL 和规则均会出现在站点详情或备份中，请勿填写固定密钥。`$http_cookie` 会移除网关认证、排队和粘性会话的内部 Cookie。
+- `cors.origins` 接受带协议的完整来源。`credentials: true` 时逐项列举来源，不能使用 `*`。`methods` 默认 GET、HEAD、POST、OPTIONS。`headers` 允许预检请求的标头，`expose` 指定可读取的响应头，`max_age` 按秒设置，最长 86400。开启后墨关接管上游 CORS 响应头，在内容处理阶段应答符合条件的预检。
+- `auth.url` 使用固定 HTTP(S) 地址。墨关以无请求体的 GET 发起子请求，传递应用 Cookie、Authorization、User-Agent、X-Original-URI、X-Original-Method 和访客信息。请只使用可信认证服务。不会跟随跳转，也不会使用回源客户端私钥。默认超时 5 秒，最长 60 秒。2xx 放行，401 和 403 原样返回状态，其他响应或连接错误返回 502。`copy_headers` 会先清空访客提交的同名标头，再复制认证响应值。
+
+```json
+{
+  "name": "内部工作台",
+  "domains": ["work.example.com"],
+  "listen_port": 18081,
+  "enabled": false,
+  "mode": "observe",
+  "upstream": "http://127.0.0.1:9300",
+  "web": {
+    "auth": {"url": "http://127.0.0.1:9400/check", "timeout_sec": 3, "copy_headers": ["X-User", "X-Team"]},
+    "proxy": {"max_body_bytes": 10485760, "request_buffering": "on"},
+    "access_log": {}
+  },
+  "routes": [
+    {"path": "/events/", "upstreams": [{"url": "http://127.0.0.1:9301"}],
+      "policy": {"proxy": {"buffering": "off", "read_timeout_sec": 90}}}
+  ]
+}
+```
+
+### 连接与传输
+
+| 配置 | 行为 |
+| --- | --- |
+| `lb_strategy` | 全站共用算法，每条路径有自己的上游池。`round_robin` 为加权轮询，`ip_hash` 按 IP 选取，`least_conn` 按在途请求数与权重的比值选择，`sticky` 使用网关会话 Cookie |
+| `upstreams[].backup` | 优先使用健康主节点，无可用主节点或重试耗尽主节点后选择备用节点。所有主动探测均失败时保留原有的全池尝试逻辑。启用 `health_check` 才会主动摘除故障节点 |
+| `proxy.retries` | 额外尝试 0–5 个不同的上游节点。仅重试无请求体、无协议升级的 GET、HEAD、OPTIONS。触发条件为传输错误或 502、503、504 |
+| `connect_timeout_sec`、`send_timeout_sec`、`read_timeout_sec` | 均在 `proxy` 中，单位为秒。分别控制建连、请求发送及等待上游响应。读取超时约束响应头及每次阻塞读取，响应已经开始时无法重新发送错误页 |
+| `proxy.client_timeout_sec` | 从开始处理请求起计算的客户端读取期限。各项超时最多 86400 秒，未设置时沿用网关默认值 |
+| `proxy.max_body_bytes` | 请求体字节上限，最高 1 TiB，超过时返回 413。站点的上传防护和 WAF 检查仍生效 |
+| `proxy.request_buffering` | `on` 先收完再转发，超过 256 KiB 写临时文件，处理后清理。未设体积上限时缓冲最多 1 GiB。`off` 允许流式上传，未知长度且需检查上限或应用协议需要长度时仍会缓冲 |
+| `proxy.buffering` | `on` 预读 `buffer_kb` 指定的 KiB 数，默认 64，最大 16384。SSE、gRPC、101 升级和声明 `X-Accel-Buffering: no` 的响应跳过预读。`off` 立即刷新并绕过代理缓存 |
+| `proxy.limit_rate_kb`、`proxy.limit_after_kb` | 下载速度以 KiB/s 计，每个响应可先发送指定 KiB 的不限速数据。同一 HTTP/2 或 HTTP/3 连接上的流共享发送节奏 |
+
+### HTTPS 和双向认证
+
+网站证书沿用 `tls_enabled`、`cert_pem`、`key_pem` 和 `auto_tls`。同一网站开启 HTTPS 与 `force_https` 后，可用 `web.redirect_port` 增加一个明文跳转监听。目标为网站主监听端口。`web.redirect_code` 可选 301、302、307、308，默认 301。需要保留原请求方法时优先考虑 307 或 308。
+
+- `web.http2` 可独立开启 HTTP/2 支持，包括原生 gRPC 明文回源。`ws_grpc_inspect` 另行控制消息检查。
+- `web.client_ca_pem` 填写签发访客证书的 CA。启用后访客必须提供有效客户端证书。使用 HTTP/2、HTTP/3 和复用连接时也按当前站点的 CA 校验。
+- `web.origin_tls` 用于 HTTPS 上游。`ca_pem` 指定上游信任根，留空使用系统信任。`server_name` 指定 SNI 和验证名。`cert_pem` 与 `key_pem` 配置客户端证书和私钥，应用于此站点的 HTTPS 目标。将使用不同信任关系的上游分到不同网站。
+- 回源私钥保存后不再回显。脱敏备份仅在原站点仍有相应私钥、证书及信任设置未变、部署节点未变、没有新增 HTTPS 上游地址时才能自动恢复。迁移至新机器时应另行准备证书、私钥和认证密码。
+
+### 错误页、压缩和缓存
+
+`error_pages` 的每项用 `code` 匹配一个 400–599 状态码，配置内联 `html` 或同时提供绝对目录 `root` 和以 `/` 开头的 `file`。仅支持不超过 128 KiB 的 HTML 文件。可用占位符 `{{status}}`、`{{message}}`、`{{uri}}` 和 `{{request_id}}`。保留原错误状态，WAF 拦截、验证和维护页仍由相应防护功能生成。
+
+`compression` 可同时打开 `gzip` 与 `brotli`。`level` 为 1–9，默认 4。`min_bytes` 按已知的 Content-Length 判断，`types` 为 MIME 类型数组，可使用 `text/*`。跳过已编码、分段、禁止转换的响应及 SSE、gRPC。静态服务还会优先协商与源文件同样新或更新的 `.gz` 和 `.br` 资源。
+
+仅对确认可公开共享的内容启用 `cache`。各节点独立使用内存 LRU 缓存。`ttl` 为最长有效秒数，`stale` 为上游传输错误或 502、503、504 时允许额外使用旧内容的秒数。默认容量 `max_mb` 为 32 MiB，最大 512 MiB。默认单对象 `object_kb` 为 1024 KiB，最大 16384 KiB。独立设置缓存的路径有单独预算，配置时需合计内存。
+
+- 仅缓存符合条件的 HTTP 代理 GET 200。携带 Cookie、授权凭据、条件请求、Range、外部认证、站点登录、访客双向 TLS、粘性会话、DLP 或动态加密等场景绕过。响应带有 Set-Cookie、private、no-store、no-cache 或未支持的 Vary 维度时不存储。
+- `key` 在域名、请求目标、路由、内容协商和自定义请求头等字段之外附加隔离维度。若源站根据其他标头或客户端属性返回不同内容，应配置相应的键或禁用缓存。
+- 响应头 `X-MoGate-Cache` 可显示 `MISS`、`HIT`、`BYPASS` 或 `STALE`。运行详情可清理当前站点的所有本机缓存及计数，清理前已开始回源的请求无法回填刚清空的数据。更改站点配置或重启进程后需重新预热。
+
+## 静态目录与应用网关
+
+公开文件放在服务账号可读的独立绝对目录。静态目录不能与墨关数据目录重叠。不要将项目仓库、备份、上传脚本或凭据放入公开目录。静态服务限制隐藏文件、目录内符号链接、特殊文件和 PHP 源文件。`autoindex` 默认关闭，启用后最多列出 2000 项。`cache_seconds` 控制浏览器对静态资源的缓存，与 HTTP 回源缓存分开。
+
+`index` 是首选首页，`indexes` 按顺序补充最多 15 个候选。`try_files` 最多 16 项，依次检查 `$uri`、`$uri/`、带后缀的路径或静态绝对路径。最后一项可为内部 URL 路径、`@名称`、`=403` 或 `=404`。`spa` 仅对无扩展名路径回退首页，与 `try_files` 互斥。
+
+### PHP-FPM 示例
+
+```json
+{
+  "name": "PHP 应用",
+  "domains": ["php.example.com"],
+  "listen_port": 18082,
+  "mode": "observe",
+  "enabled": false,
+  "routes": [
+    {"path": "/", "root": "/srv/blog/public", "index": "index.php", "indexes": ["index.html"],
+      "try_files": ["$uri", "$uri/", "/index.php?$query_string"]},
+    {"path": "\\.php$", "regex": true,
+      "app": {"protocol": "fastcgi", "address": "unix:/run/php/php-fpm.sock", "root": "/srv/blog/public"}}
+  ]
+}
+```
+
+墨关通过 `app.address` 连接已有应用进程，可填写固定主机和端口或 `unix:/绝对路径`。PHP-FPM 与墨关需能用相同绝对路径访问脚本。文件不存在时返回 404。指定 `app.script` 可限定目录内的相对 PHP 入口，如 `index.php`。只允许执行可信站点脚本，上传目录应单独隔离。
+
+`app.protocol` 也支持 `uwsgi` 和 `scgi`。例如用 `{"protocol":"uwsgi","address":"127.0.0.1:3031"}` 替代 `app` 对象，并将外层路径改为匹配应用请求的前缀。额外参数放在 `params` 数组，使用 `name` 与 `value`。标准请求信息由网关生成，禁止覆盖脚本文件、正文长度等受保护字段。每个请求单独连接应用服务。应用需要 HTTP 协议时应选择普通代理上游。
+
+## TCP、UDP 和 TLS 透传
+
+```json
+{
+  "name": "内网 TLS 透传",
+  "listen_port": 18443,
+  "enabled": false,
+  "stream": {
+    "protocol": "tcp",
+    "sni": [
+      {"name": "api.example.com", "target": "127.0.0.1:19443"},
+      {"name": "*.example.com", "target": "127.0.0.1:20443"}
+    ],
+    "allowed_cidrs": ["127.0.0.1", "192.0.2.0/24"],
+    "connect_timeout_sec": 5,
+    "idle_timeout_sec": 300,
+    "max_sessions": 1024
+  }
+}
+```
+
+```json
+{
+  "name": "内网 UDP 服务",
+  "listen_port": 15353,
+  "enabled": false,
+  "stream": {
+    "protocol": "udp",
+    "target": "127.0.0.1:15354",
+    "allowed_cidrs": ["127.0.0.1"],
+    "idle_timeout_sec": 30,
+    "limit_rate_kb": 512
+  }
+}
+```
+
+四层转发不解密流量，不提供 HTTP WAF、页面认证、HTTP 访问日志或内容缓存。其访问控制按直接连接的来源地址执行。`allowed_cidrs` 为空会允许所有来源。默认连接超时 5 秒，TCP 空闲超时 300 秒，UDP 空闲超时 30 秒。`max_sessions` 默认 1024，每条规则最多 65536 个会话。`limit_rate_kb` 按单个会话各方向分别限速，单位 KiB/s。
+
+普通 TCP 和 UDP 必须配置 `target`。TCP 添加 `sni` 后只接受能解析 TLS ClientHello 的连接，按完整域名、最长通配后缀、默认目标依次选择，未配置默认目标时拒绝不匹配的连接。原握手字节透传给上游，目标服务提供证书。UDP 以客户端 IP 和端口区分会话。
+
+TCP 与网站主端口或明文跳转监听互斥，UDP 与同端口 HTTP/3 互斥。不同传输协议可独立使用同一个端口号。更新四层规则会终止该规则原有会话，未修改的规则保留会话。启用前检查对应节点端口和网络防火墙。
+
+## 访问日志与模块
+
+`web.access_log: {}` 开启访问日志，移除此对象关闭。日志涵盖匹配到该 HTTP 站点的正常请求、错误响应和拦截请求。握手失败、无匹配站点和早于站点匹配结束的请求不会产生站点访问记录。
+
+- 按站点写入数据目录下的 `access/<站点 ID 摘要>/*.jsonl`。按 UTC 日期或大小轮转，默认 `rotate_mb: 32`、`keep_days: 7`、`keep_files: 14`。配置范围分别为 1–1024 MiB、1–365 天和 1–100 个文件。控制台读取最近 8 MiB，支持关键词、状态码筛选和导出当前结果。
+- `stdout: true` 同时写标准输出，便于交给外部日志采集器。`format` 留空时使用 JSON，自定义时文件内仍保留 JSON 并增加 `line` 字段，标准输出使用自定义文本。支持 `$time_iso8601`、`$request_id`、`$remote_addr`、`$host`、`$request`、`$request_method`、`$request_uri`、`$status`、`$request_length`、`$body_bytes_sent`、`$request_time`、`$upstream_addr`、`$upstream_response_time`、`$upstream_cache_status` 和 `$http_user_agent`。长度统计不含头部，耗时按秒输出。
+- URI 中常见令牌、密码等查询字段会脱敏。请勿在路径、自定义参数或 User-Agent 中放入机密信息。队列容量 4096，写入跟不上时丢弃日志并增加计数，避免阻塞业务。访问记录和缓存均保存在本机，未纳入配置备份。
+- `web.modules` 按顺序启用已注册模块。内置 `request_id` 为请求和响应设置 X-Request-ID，`deny_trace` 拒绝 TRACE。开发者可在进程初始化时调用 `proxy.RegisterHTTPModule(name, fn)` 注册可信的 Go 函数，签名为 `func(http.ResponseWriter, *http.Request) bool`。返回 false 表示模块已完成响应。自定义模块须编译进服务，控制台不加载外部脚本或 Nginx 二进制模块。
+
+## 导入与切换
+
+1. 保存原配置和独立回退方案。通过「从 Nginx 导入」粘贴配置或上传文件。也可用 `sudo mogate-ctl import-nginx --dry-run` 预览本机配置。粘贴模式不会访问服务器上的 `include` 文件。扫描模式按原位置展开引用，遇到缺失、循环或过大的引用会告警。
+2. 查看站点、上游、路径和每条指令的转换结果。`converted` 表示已转换，`changed` 表示行为有差异，`skipped` 需手动复核，`unsupported` 表示该配置无法安全转换。核对域名、证书、部署节点、ACL、目标路径和尾斜杠。保留未迁移配置的原服务，直到对应行为完成验证。
+3. 迁移支持常用 `location`、`root`、目录 `alias`、`index`、`try_files`、`rewrite`、`return`、`map`、`upstream`、代理、日志、应用协议和有限的 `stream` 配置。固定认证 URL 可从专用的精确内部路径转换。严格同域名集的 HTTP 跳转可并入 443 站点。绑定特定网卡、嵌套路径、动态回源地址、复杂条件和任意第三方模块需要单独处理。配置转换不会搬运应用文件或自动启动应用进程。四层导入可保留一组允许来源后接 `deny all` 的规则，以及 `hostnames` 映射中的域名和前置通配符。混用多层来源限制或上下行不同限速时请手动核对。参考 [Nginx 四层访问控制](https://nginx.org/en/docs/stream/ngx_stream_access_module.html)和[四层域名映射](https://nginx.org/en/docs/stream/ngx_stream_map_module.html)。
+4. 默认导入禁用的站点。在空闲端口逐个验证首页、静态资源、API 查询与上传、长连接、认证拒绝、错误页、跳转、缓存和证书。检查上游收到的 URI、Host 和相关标头。四层服务额外检查允许与拒绝来源、SNI 目标和超时。确认后再调整流量入口，保留原配置供回退。
+
+详细接口见 [API 契约](API_SPEC.md#3-防护站点管理-apiv1sites)。迁移语义可参考 [Nginx 核心模块](https://nginx.org/en/docs/http/ngx_http_core_module.html)、[变量映射](https://nginx.org/en/docs/http/ngx_http_map_module.html)和[认证子请求](https://nginx.org/en/docs/http/ngx_http_auth_request_module.html)。应用协议实现参考 [FastCGI](https://fastcgi-archives.github.io/FastCGI_Specification.html)、[uWSGI](https://uwsgi-docs.readthedocs.io/en/latest/Protocol.html) 和 [SCGI](https://python.ca/scgi/protocol.txt)。
+
+## 本地验证
+
+```sh
+go test ./... -count=1
+go test -race ./... -count=1
+go vet ./...
+npm --prefix web run typecheck
+```
+
+可选的集成测试需要 Docker 和可访问测试镜像的网络环境。脚本为生成的样例分配本机回环端口并在结束后停止容器。uWSGI 测试仅在临时容器内安装 Debian 软件包。
+
+```sh
+bash scripts/test-nginx.sh
+bash scripts/test-php-fpm.sh
+bash scripts/test-uwsgi.sh
+```
+
+Nginx 对照测试比较相同请求的状态、内容响应正文以及重定向的 Location。站内跳转按同一站点下的路径和查询串比较，忽略测试容器的端口。各产品自行生成的重定向提示页 HTML 不要求一致。这些样例只覆盖列出的场景，迁移时仍需验证实际业务配置。

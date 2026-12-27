@@ -102,6 +102,7 @@ func (s *Server) exportBackup(r *http.Request) (any, error) {
 		site.Requests24h, site.Blocked24h = 0, 0
 		if redact {
 			site.KeyPEM = ""
+			redactOriginKey(site)
 		}
 	}
 	for i := range p.Groups {
@@ -159,6 +160,9 @@ func (b backupBundle) resolve(p model.Policy, cfg model.Settings, merge bool) (m
 		}
 		for i := range b.Sites {
 			v := &b.Sites[i]
+			if prev, ok := byID[v.ID]; ok && b.Redacted {
+				restoreOriginKey(v, prev)
+			}
 			v.AuthGate.PasswordHash = ""
 			if prev, ok := byID[v.ID]; ok && v.AuthGate.Username == prev.AuthGate.Username {
 				v.AuthGate.PasswordHash = prev.AuthGate.PasswordHash

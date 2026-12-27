@@ -15,33 +15,59 @@ import (
 	"mogate/internal/proxy"
 )
 
+func managedRoutes(site model.Site) bool {
+	if site.Web != nil || site.Stream != nil {
+		return true
+	}
+	return slices.ContainsFunc(site.Routes, func(r model.PathRoute) bool {
+		return r.Status != 0 || r.App != nil || r.Redirect != nil || r.Regex || r.IgnoreCase || r.Priority || len(r.When) > 0 || r.Policy != nil
+	})
+}
+
 func hasStaticRoute(site model.Site) bool {
 	return slices.ContainsFunc(site.Routes, func(r model.PathRoute) bool { return r.Root != "" })
 }
+
+var advancedForbidden = &clientError{http.StatusForbidden, "高级路由、应用网关和四层转发仅管理员可配置"}
 
 var staticSiteForbidden = &clientError{http.StatusForbidden, "运维员不可创建、删除或修改静态托管站点的路由、绑定和启用状态，请联系管理员配置"}
 
 // A more specific proxy route can hide part of a static tree. Removing that
 // route also changes which files are exposed, even if no root string changes.
 func validateOperatorRoutes(oldSite *model.Site, next model.Site) error {
-	if hasStaticRoute(next) || oldSite != nil && hasStaticRoute(*oldSite) {
+	advanced := managedRoutes(next) || oldSite != nil && managedRoutes(*oldSite)
+	if advanced {
+		if oldSite == nil || !reflect.DeepEqual(next.Web, oldSite.Web) || !reflect.DeepEqual(next.Stream, oldSite.Stream) ||
+			oldSite.TLSEnabled != next.TLSEnabled || oldSite.AutoTLS != next.AutoTLS || oldSite.HTTP3Enabled != next.HTTP3Enabled ||
+			oldSite.ForceHTTPS != next.ForceHTTPS || oldSite.HTTPSPort != next.HTTPSPort || oldSite.LBStrategy != next.LBStrategy ||
+			oldSite.HealthCheck != next.HealthCheck ||
+			oldSite.CertPEM != next.CertPEM || oldSite.KeyPEM != next.KeyPEM {
+			return advancedForbidden
+		}
+	}
+	if advanced || hasStaticRoute(next) || oldSite != nil && hasStaticRoute(*oldSite) {
+		forbidden := staticSiteForbidden
+		if advanced {
+			forbidden = advancedForbidden
+		}
 		if oldSite == nil || oldSite.NodeID != next.NodeID || oldSite.ListenPort != next.ListenPort ||
 			!slices.Equal(oldSite.Domains, next.Domains) || oldSite.Enabled != next.Enabled {
-			return staticSiteForbidden
+			return forbidden
 		}
 		normalized := next
 		model.NormalizeSite(&normalized)
 		if !reflect.DeepEqual(oldSite.Routes, normalized.Routes) || !slices.Equal(oldSite.Upstreams, normalized.Upstreams) {
-			return staticSiteForbidden
+			return forbidden
 		}
 	}
 
 	// An existing private origin can be reordered only in the same pool on
 	// the same node. In particular, never promote a path to a default origin.
 	type binding struct {
-		path         string
-		exact, strip bool
-		url          string
+		path                    string
+		exact, strip, autoSlash bool
+		autoSlashCode           int
+		url                     string
 	}
 	existing := make(map[binding]bool)
 	if oldSite != nil && oldSite.NodeID == next.NodeID {
@@ -51,7 +77,7 @@ func validateOperatorRoutes(oldSite *model.Site, next model.Site) error {
 		}
 		for _, route := range oldSite.Routes {
 			for _, u := range route.Upstreams {
-				existing[binding{route.Path, route.Exact, route.StripPrefix, u.URL}] = true
+				existing[binding{route.Path, route.Exact, route.StripPrefix, route.AutoSlash, route.AutoSlashCode, u.URL}] = true
 			}
 		}
 	}
@@ -78,7 +104,7 @@ func validateOperatorRoutes(oldSite *model.Site, next model.Site) error {
 	}
 	for _, route := range next.Routes {
 		for _, u := range route.Upstreams {
-			if err := check(binding{route.Path, route.Exact, route.StripPrefix, u.URL}); err != nil {
+			if err := check(binding{route.Path, route.Exact, route.StripPrefix, route.AutoSlash, route.AutoSlashCode, u.URL}); err != nil {
 				return err
 			}
 		}
@@ -169,6 +195,16 @@ func localSites(sites []model.Site) []model.Site {
 // All callers hold write. Distinguish a rejected listener configuration
 // from a storage failure without publishing an uncommitted route.
 func (s *Server) applySites(sites []model.Site, settings model.Settings, save func() error) error {
+	var bindings model.ListenerSet
+	for _, site := range sites {
+		if !site.Enabled {
+			continue
+		}
+		if conflict := bindings.Conflict(site); conflict != "" {
+			return bad(conflict)
+		}
+		bindings.Add(site)
+	}
 	var saveErr error
 	err := s.proxy.ReloadConfig(localSites(sites), settings, s.Store.DataDir(), func() error {
 		saveErr = save()
@@ -191,10 +227,10 @@ func (s *Server) listSites(r *http.Request) (any, error) {
 	}
 	for i := range sites {
 		s.proxy.CertStatus(r.Context(), sites[i]).Apply(&sites[i])
-		redactSite(&sites[i])
 		sites[i].Upstreams = s.proxy.UpstreamStats(sites[i])
 		sites[i].Routes = s.proxy.RouteStats(sites[i])
 		sites[i].WaitingRoomStats = s.proxy.WaitingRoomStats(sites[i])
+		redactSite(&sites[i])
 	}
 	return items(sites, nil)
 }
@@ -272,4 +308,106 @@ func redactSite(site *model.Site) {
 	site.AuthGate.Redact()
 	site.KeyPEMSet = site.KeyPEM != ""
 	site.KeyPEM = ""
+	redactOriginKey(site)
+}
+
+func redactOriginKey(site *model.Site) {
+	if site.Web != nil {
+		site.Web = new(*site.Web)
+		site.Web.OriginTLS.KeyPEMSet = site.Web.OriginTLS.KeyPEM != ""
+		site.Web.OriginTLS.KeyPEM = ""
+	}
+}
+
+// An omitted private key can only be reused for previously authorized
+// HTTPS destinations. A path change on the same authority is harmless.
+func originKeyScope(site model.Site) map[string]bool {
+	hosts := make(map[string]bool)
+	add := func(raw string) {
+		u, err := url.Parse(raw)
+		if err == nil && u.Scheme == "https" {
+			hosts[strings.ToLower(u.Host)] = true
+		}
+	}
+	if len(site.Upstreams) == 0 {
+		add(site.Upstream)
+	}
+	for _, node := range site.Upstreams {
+		add(node.URL)
+	}
+	for _, route := range site.Routes {
+		for _, node := range route.Upstreams {
+			add(node.URL)
+		}
+	}
+	return hosts
+}
+
+func restoreOriginKey(site *model.Site, old model.Site) {
+	if site.Web == nil {
+		return
+	}
+	cfg := &site.Web.OriginTLS
+	cfg.KeyPEMSet = false
+	if old.Web == nil || cfg.KeyPEM != "" || cfg.CertPEM == "" {
+		return
+	}
+	prev := old.Web.OriginTLS
+	if cfg.CertPEM != prev.CertPEM || cfg.CAPEM != prev.CAPEM || cfg.ServerName != prev.ServerName ||
+		(site.NodeID != old.NodeID && (site.NodeID != "" && site.NodeID != "local" || old.NodeID != "" && old.NodeID != "local")) {
+		return
+	}
+	allowed := originKeyScope(old)
+	for host := range originKeyScope(*site) {
+		if !allowed[host] {
+			return
+		}
+	}
+	cfg.KeyPEM = prev.KeyPEM
+}
+
+// Caches and access logs belong to the serving node. A hub must not return
+// a successful remote purge when it only has a configuration snapshot.
+func (s *Server) siteRuntime(r *http.Request) (any, error) {
+	site, err := s.Store.Site(r.PathValue("id"))
+	if err != nil {
+		return nil, err
+	}
+	local := isLocalSite(site)
+	clearAll := r.Method == http.MethodPost
+	if clearAll && (!local || site.Stream != nil) {
+		return nil, bad("请在提供 HTTP 服务的节点上清除缓存")
+	}
+	return map[string]any{
+		"local": local, "cache": s.proxy.SiteCache(site.ID, clearAll),
+		"stream": s.proxy.StreamStatus(site.ID),
+	}, nil
+}
+
+func (s *Server) accessLogs(r *http.Request) (any, error) {
+	site, err := s.Store.Site(r.PathValue("id"))
+	if err != nil {
+		return nil, err
+	}
+	if !isLocalSite(site) || site.Stream != nil {
+		return nil, bad("请在提供 HTTP 服务的节点上查看访问日志")
+	}
+	q := r.URL.Query()
+	limit, status := 100, 0
+	if v := q.Get("limit"); v != "" {
+		limit, err = strconv.Atoi(v)
+		if err != nil || limit < 1 || limit > 500 {
+			return nil, bad("limit 必须在 1 到 500 之间")
+		}
+	}
+	if v := q.Get("status"); v != "" {
+		status, err = strconv.Atoi(v)
+		if err != nil || status < 100 || status > 599 {
+			return nil, bad("status 必须是有效的 HTTP 状态码")
+		}
+	}
+	if len(q.Get("q")) > 512 {
+		return nil, bad("查询关键词过长")
+	}
+	return s.proxy.AccessLogs(r.Context(), s.Store.DataDir(), site.ID, q.Get("q"), status, limit)
 }

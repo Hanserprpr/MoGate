@@ -134,19 +134,39 @@ Site 对象：
 }
 ```
 
-- 每站最多 256 条规则。按解码后的路径匹配，忽略查询串。`exact: true` 优先，然后取最长字面前缀，顺序无关。`/api` 也能匹配 `/apix`，仅需子路径时用 `/api/`。同一匹配方式下路径不可重复。
-- 每条规则必须在 `root` 和非空 `upstreams` 中选择一项。未匹配时使用站点级默认上游，缺省返回 404。默认上游与前缀 `/` 互斥。站点至少要有一个目标。PUT 省略 `routes` 保留原值，传 `[]` 清空。将原代理改为纯静态时同时传 `"upstream": "", "upstreams": []`。
-- `root` 为节点上的绝对目录。默认拼接完整路径，上例 `/assets/main.js` 读取 `/srv/app/dist/assets/main.js`。`alias: true` 先移除匹配部分，`/files/a.pdf` 读取 `/srv/public/a.pdf`。仅接受 GET 和 HEAD，不列目录，不提供隐藏文件、目录内符号链接或特殊文件。
-- `index` 默认 `index.html`，只接受单个文件名。`spa: true` 仅在无扩展名的路径缺失时回退到该规则根目录的首页。静态命中后不会再转发给其他上游。
+- 每站最多 256 条规则。先匹配解码后的精确路径，再找最长前缀。该前缀有 `priority: true` 时直接使用，否则依次检查 `regex: true` 的 RE2 正则，均未命中则使用原前缀。查询参数通过 `when` 条件单独判断。相同字面路径上的条件规则优先于无条件规则。可选 `ignore_case` 忽略大小写。
+- 每条路径在 `root`、非空 `upstreams`、`app`、`redirect` 和 `status` 中选择一个目标。支持 `redirect: {"code":308,"location":"https://new.example$request_uri"}` 和固定的 400–599 状态码。未匹配时使用站点级默认上游，缺省返回 404。默认上游与无条件前缀 `/` 互斥。PUT 省略 `routes` 保留原值，传 `[]` 清空。将原代理改为纯静态时同时传 `"upstream": "", "upstreams": []`。
+- `root` 为节点绝对目录。默认拼接完整路径，上例 `/assets/main.js` 读取 `/srv/app/dist/assets/main.js`。设置 `alias: true` 后，`/files/a.pdf` 读取 `/srv/public/a.pdf`。静态服务仅接受 GET 和 HEAD，默认关闭目录列表，可通过 `autoindex: true` 开启。隐藏文件、目录内符号链接、PHP 源文件和特殊文件均受限制。
+- 首选首页 `index` 默认 `index.html`，其余文件按 `indexes` 顺序尝试。`spa: true` 仅在无扩展名路径缺失时回退首页。也可改用 `try_files` 数组，最后一项为内部路径、命名路径、`=403` 或 `=404`。两种回退方式互斥。
 - `cache_seconds` 取 0 到 31536000，默认 0。首页和 0 秒使用 `no-cache`。常规资源支持 ETag、Last-Modified 和 Range，可按 Accept-Encoding 选择不早于原文件的预压缩 `.gz` 或 `.br` 文件。需要响应检查的文本使用原文件、禁用分段和缓存，按站点策略执行脱敏和动态加密。
-- 代理默认保留请求路径。开启 `strip_prefix` 后，上游 URL 的路径（缺省为 `/`）直接替换匹配部分，保留查询串。上例 `/api/list?p=2` 转为 `/v1/list?p=2`，`/api/health` 则由精确规则保留原路径。各池独立维护健康状态，共用站点负载均衡策略和探测参数。GET 列表返回每条代理规则的节点状态。
-- 只有管理员可以创建、导入、删除含静态目录的站点，或修改其域名、监听端口、部署节点、启用状态及路由。运维员可调整防护设置，新增代理目标沿用现有上游访问限制。
+- 在站点 `web` 或路径 `policy` 中使用 `"request_headers":[{"name":"X-Origin-Verify","op":"remove"}]` 可在防护校验后、转发前清除同名请求头。`remove` 不接受非空 `value`。`Host` 和网关维护的转发链不可移除。精确跳转和回源配置见 [Web 网关示例](WEB_GATEWAY.md)。
+- 代理默认保留请求路径。开启 `strip_prefix` 后，上游 URL 的路径（缺省为 `/`）直接替换匹配部分，保留查询串。上例 `/api/list?p=2` 转为 `/v1/list?p=2`，`/api/health` 则由精确规则保留原路径。`auto_slash: true` 仅适用于区分大小写、以 `/` 结尾的非根代理或应用前缀，缺少末尾斜杠时保留查询串并跳转，精确路径优先。启用后可设 `auto_slash_code` 为 301（默认）或 308（保留方法和正文）。各池独立维护健康状态，共用站点负载均衡策略和探测参数。GET 列表返回每条代理规则的节点状态。
+- 静态托管、高级路由、网关策略和四层转发由管理员配置。运维员可在授权范围内调整网站防护设置，不能更改上述站点的路由、上下游绑定、启用状态或部署范围。
 
 ### 3.2 Nginx 导入
 
 向 `POST /api/v1/sites/import/nginx/preview` 提交 `{"config":"server { server_name app.example.com; root /srv/app/dist; }"}`，或由管理员向 `POST /api/v1/sites/import/nginx/scan-local` 提交 `{}`。默认生成禁用、观察模式的候选项。检查 `candidates[].supported`、`recommended`、`warnings`、`conflicts` 与 `site.routes` 后，将选定的完整 `site` 对象组成 `{"sites":[...]}` 提交到 `POST /api/v1/sites/import/nginx/apply`，每批 1 至 100 项。
 
-支持前缀、`^~` 和精确 `=` location。普通 `proxy_pass` 不含 URI 时保留原路径，含 URI 时替换匹配部分。静态规则可继承目录、首页和缓存设置，多个首页只取首项。`try_files` 支持 `$uri`、可选的 `$uri/`，最后跟首页路径或 `=404`。导入不会复制静态文件，也不会执行 Nginx 配置。
+计划及候选项的 `report[]` 提供 `file`、`line`、`scope`、`directive`、`status`、`detail`。状态为 `converted`、`changed`、`skipped` 或 `unsupported`。未转换的指令需要人工核对。建议仅预选 `supported && recommended && !conflicts?.length` 的项目。普通 `proxy_pass` 不含 URI 时保留原路径，含 URI 时替换匹配部分。导入不会复制静态文件或执行 Nginx 配置。
+
+### 3.3 网关策略与四层转发
+
+网站通过 `web` 设置全站策略，通过 `routes[].policy` 设置路径级覆盖。PUT 省略 `web` 保留原值，提供对象时整体替换，`clear_web: true` 清空。访客 CA 写入 `web.client_ca_pem`，回源 TLS 写入 `web.origin_tls`。普通站点响应和脱敏备份只返回回源私钥的存在标记 `key_pem_set`。更换证书、信任设置、部署节点或增加 HTTPS 回源地址时，需重新提供 `key_pem`。
+
+同一站点接口支持独立的 `stream` 对象，`protocol` 为 `tcp` 或 `udp`。四层站点以 `bypass` 透传，不接受 HTTP 防护模式切换。完整字段、默认值、继承规则及可提交的请求体见[网关配置与迁移指南](WEB_GATEWAY.md)。
+
+### 3.4 运行详情
+
+| 接口 | 返回的 data |
+| --- | --- |
+| `GET /api/v1/sites/modules` | `items` 为已注册的 HTTP 模块名数组 |
+| `GET /api/v1/sites/:id/runtime` | `local` 表示是否在当前节点服务，`cache` 包含 `entries/bytes/hits/misses/stale`，`stream` 包含 `active/accepted/denied/upload/download` |
+| `POST /api/v1/sites/:id/cache/clear` | 管理员或运维员清空本机站点缓存与命中统计，返回与 runtime 相同的结构，不修改策略版本 |
+| `GET /api/v1/sites/:id/access-logs` | `items` 为按时间倒序读取的访问记录，`limited` 表示达到读取上限，`dropped` 和 `write_errors` 为进程级丢弃和写入失败计数 |
+
+日志查询参数 `limit` 默认 100，范围 1–500。`status` 精确匹配 100–599。`q` 最长 512 字节，忽略大小写查询 IP、域名、URI、方法、上游或请求 ID。每次最多读取最近 8 MiB。访问日志和缓存清理均只适用于本机 HTTP 站点。
+
+每条记录包含 `time`、`id`、`ip`、`host`、`method`、`uri`、`protocol`、`status`、`received`、`sent` 和 `duration_ms`。可选字段包括 `origin`、`origin_ms`、`attempts`、`cache`、`blocked`、`user_agent` 与自定义文本 `line`。收发计数按正文的字节数统计。
 
 ## 4. 攻击日志与溯源 (`/api/v1/events`)
 AttackEvent 列表项：
@@ -383,6 +403,7 @@ AttackEvent 详情（额外字段）：
   }
   ```
   - 向后兼容：若 `upstreams` 为空则自动使用 `upstream` 单节点；更新 `upstreams` 时同步第一节点到 `upstream`。
+  - `lb_strategy` 支持 `round_robin`、`ip_hash`、`least_conn` 和 `sticky`。节点可设置 `backup: true`，优先服务健康主节点。
 - `IPRule` 新增可选 `site_id` 字段（`""` 表示全局生效，指定站点 ID 表示仅该站点生效，适合站点级独立白名单/黑名单）。
 
 ### 9.6 配置一键导出 / 导入备份 (`/api/v1/system/backup`)

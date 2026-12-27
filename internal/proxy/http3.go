@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"context"
 	"crypto/tls"
 	"errors"
 	"fmt"
@@ -61,13 +62,9 @@ func (m *Manager) bindH3(next routingTable) (map[int]*h3Listener, error) {
 		pending[port] = &h3Listener{conn: conn, server: &http3.Server{
 			Handler:        http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { m.serve(port, w, r) }),
 			MaxHeaderBytes: 64 << 10, IdleTimeout: time.Minute,
-			QUICConfig: &quic.Config{Allow0RTT: false},
-			TLSConfig: &tls.Config{
-				MinVersion: tls.VersionTLS13,
-				GetCertificate: func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
-					return m.certificate((*m.routes.Load())[port], hello, true)
-				},
-			},
+			ConnContext: func(ctx context.Context, _ *quic.Conn) context.Context { return pacedContext(ctx) },
+			QUICConfig:  &quic.Config{Allow0RTT: false},
+			TLSConfig:   m.tlsConfig(func() *vhosts { return (*m.routes.Load())[port] }, true, nil),
 		}}
 	}
 	return pending, nil

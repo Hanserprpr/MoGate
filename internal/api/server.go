@@ -334,6 +334,10 @@ func (s *Server) routes() {
 	s.registerNginxPreview()
 	route("POST /sites/import/nginx/apply", s.applyNginxImport)
 	route("GET /sites/{id}/cert/status", s.certStatus)
+	route("GET /sites/modules", func(*http.Request) (any, error) { return items(proxy.HTTPModules(), nil) })
+	route("GET /sites/{id}/runtime", s.siteRuntime)
+	route("POST /sites/{id}/cache/clear", s.siteRuntime)
+	route("GET /sites/{id}/access-logs", s.accessLogs)
 	route("GET /sites/{id}/waiting-room/stats", s.roomStats)
 	route("POST /sites/{id}/waiting-room/clear", s.clearRoom)
 	route("POST /sites/{id}/encrypt-preview", s.encryptPreview)
@@ -484,6 +488,9 @@ func (s *Server) changeSite(r *http.Request) (any, error) {
 	edited.DynamicEncrypt.ExcludePaths = append([]string{}, old.DynamicEncrypt.ExcludePaths...)
 	var persist func() error
 	if r.Method == "DELETE" {
+		if currentUser(r).Role != "admin" && managedRoutes(old) {
+			return nil, advancedForbidden
+		}
 		if currentUser(r).Role != "admin" && hasStaticRoute(old) {
 			return nil, staticSiteForbidden
 		}
@@ -498,6 +505,9 @@ func (s *Server) changeSite(r *http.Request) (any, error) {
 		persist = func() error { return s.Store.DeleteSite(old.ID) }
 	} else {
 		if r.Method == "PATCH" {
+			if old.Stream != nil {
+				return nil, bad("四层透传不支持切换 HTTP 防护模式")
+			}
 			patch := model.ModeChange{Engines: &edited.Engines, Maintenance: &edited.Maintenance}
 			if err := decode(r, &patch); err != nil {
 				return nil, err
@@ -508,15 +518,27 @@ func (s *Server) changeSite(r *http.Request) (any, error) {
 			// auto-TLS site while issuance is suspended.
 			input := struct {
 				*model.Site
-				AuthGate    authGateInput      `json:"auth_gate"`
-				AutoTLS     *bool              `json:"auto_tls"`
-				Upstream    *string            `json:"upstream"`
-				Upstreams   *[]model.Upstream  `json:"upstreams"`
-				Routes      *[]model.PathRoute `json:"routes"`
-				ClearKeyPEM bool               `json:"clear_key_pem"`
+				AuthGate    authGateInput       `json:"auth_gate"`
+				AutoTLS     *bool               `json:"auto_tls"`
+				Upstream    *string             `json:"upstream"`
+				Upstreams   *[]model.Upstream   `json:"upstreams"`
+				Routes      *[]model.PathRoute  `json:"routes"`
+				Web         *model.WebConfig    `json:"web"`
+				Stream      *model.StreamConfig `json:"stream"`
+				ClearWeb    bool                `json:"clear_web"`
+				ClearKeyPEM bool                `json:"clear_key_pem"`
 			}{Site: &edited, AuthGate: authGateInput{AuthGateConfig: old.AuthGate}}
 			if err := decode(r, &input); err != nil {
 				return nil, err
+			}
+			if input.Web != nil {
+				edited.Web = input.Web
+			}
+			if input.ClearWeb {
+				edited.Web = nil
+			}
+			if input.Stream != nil {
+				edited.Stream = input.Stream
 			}
 			edited.KeyPEMSet = false // Response-only flag, never trust an echoed value.
 			switch {
@@ -551,6 +573,16 @@ func (s *Server) changeSite(r *http.Request) (any, error) {
 				// permission baseline, including nested path upstreams.
 				edited.Routes = *input.Routes
 			}
+			// Resolve a saved client key only after all origin pools and the
+			// deployment scope have been decoded, including legacy edits.
+			if input.Web == nil && edited.Web != nil && edited.Web.OriginTLS.KeyPEM != "" {
+				edited.Web = new(*edited.Web)
+				edited.Web.OriginTLS.KeyPEM = ""
+			}
+			restoreOriginKey(&edited, old)
+			if input.AutoTLS != nil {
+				edited.AutoTLS = *input.AutoTLS
+			}
 			if currentUser(r).Role != "admin" {
 				var previous *model.Site
 				if idx >= 0 {
@@ -560,11 +592,8 @@ func (s *Server) changeSite(r *http.Request) (any, error) {
 					return nil, err
 				}
 			}
-			if input.AutoTLS != nil {
-				if *input.AutoTLS && !settings.AutoTLSOpen {
-					return nil, bad("管理员尚未开放自动证书申请，请先在系统设置中开启")
-				}
-				edited.AutoTLS = *input.AutoTLS
+			if input.AutoTLS != nil && *input.AutoTLS && !settings.AutoTLSOpen {
+				return nil, bad("管理员尚未开放自动证书申请，请先在系统设置中开启")
 			}
 		}
 		edited.ID, edited.CreatedAt, edited.UpdatedAt = old.ID, old.CreatedAt, now

@@ -3,6 +3,7 @@ package nginximport
 
 import (
 	"crypto/tls"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -26,7 +27,21 @@ type ParseOptions struct {
 	NodeID         string
 }
 
+// DirectiveReport deliberately excludes argument values and private keys.
+type DirectiveReport struct {
+	Scope     string `json:"scope"`
+	Line      int    `json:"line"`
+	File      string `json:"file,omitempty"`
+	Directive string `json:"directive"`
+	Status    string `json:"status"` // converted / changed / skipped / unsupported
+	Detail    string `json:"detail,omitempty"`
+}
+
 type ImportCandidate struct {
+	Report        []DirectiveReport `json:"report,omitempty"`
+	manual        bool
+	reportedPools map[string]bool
+
 	ID             string     `json:"id"`
 	SourceFile     string     `json:"source_file"`
 	Supported      bool       `json:"supported"`
@@ -39,12 +54,15 @@ type ImportCandidate struct {
 }
 
 type ImportPlan struct {
+	Report       []DirectiveReport `json:"report,omitempty"`
 	ScannedFiles []string          `json:"scanned_files"`
 	Warnings     []string          `json:"warnings,omitempty"`
 	Candidates   []ImportCandidate `json:"candidates"`
 }
 
 type directive struct {
+	generated  bool
+	line       int
 	name, file string
 	args       []string
 	body       []directive // nil for a simple directive
@@ -105,6 +123,10 @@ func (l *lexer) next() (string, byte, error) {
 				c = '\r'
 			case 't':
 				c = '\t'
+			case '\\', '"', '\'':
+			default:
+				// Preserve PCRE escapes such as \\. and \\d for RE2.
+				word.WriteByte('\\')
 			}
 		case c == quote && quote != 0:
 			quote = 0
@@ -134,12 +156,13 @@ func (l *lexer) next() (string, byte, error) {
 	return "", 'E', nil
 }
 
-func (l *lexer) block(file string, depth int) ([]directive, error) {
+func (l *lexer) block(file string, depth int, inMap bool) ([]directive, error) {
 	if depth > 128 {
 		return nil, fmt.Errorf("配置块嵌套过深")
 	}
 	out := []directive{}
 	var words []string
+	var startLine int
 	for {
 		w, k, err := l.next()
 		if err != nil {
@@ -147,6 +170,9 @@ func (l *lexer) block(file string, depth int) ([]directive, error) {
 		}
 		switch k {
 		case 0:
+			if len(words) == 0 {
+				startLine = l.line
+			}
 			words = append(words, w)
 		case 'E', '}':
 			if len(words) > 0 {
@@ -157,13 +183,13 @@ func (l *lexer) block(file string, depth int) ([]directive, error) {
 			}
 			return out, nil
 		default:
-			if len(words) == 0 || words[0] == "" {
+			if len(words) == 0 || words[0] == "" && !inMap {
 				return nil, fmt.Errorf("缺少指令名称")
 			}
-			d := directive{name: words[0], file: file, args: words[1:]}
+			d := directive{line: startLine, name: words[0], file: file, args: words[1:]}
 			words = nil
 			if k == '{' {
-				d.body, err = l.block(file, depth+1)
+				d.body, err = l.block(file, depth+1, d.name == "map")
 				if err != nil {
 					return nil, err
 				}
@@ -174,13 +200,15 @@ func (l *lexer) block(file string, depth int) ([]directive, error) {
 }
 
 type parser struct {
-	opts           ParseOptions
-	plan           ImportPlan
-	visited        map[string]bool
-	active         map[string]bool
-	pools          map[string]pool
-	remaining      int
-	remainingBytes int
+	opts                     ParseOptions
+	plan                     ImportPlan
+	visited                  map[string]bool
+	sources                  map[string]string
+	sourceBytes, sourcesLeft int
+	active                   map[string]bool
+	pools                    map[string]pool
+	remaining                int
+	remainingBytes           int
 }
 
 func newParser(opts ParseOptions) *parser {
@@ -191,6 +219,7 @@ func newParser(opts ParseOptions) *parser {
 		opts: opts, plan: ImportPlan{ScannedFiles: []string{}, Candidates: []ImportCandidate{}},
 		visited: map[string]bool{}, active: map[string]bool{}, pools: map[string]pool{},
 		remaining: 100000, remainingBytes: 32 << 20,
+		sources: map[string]string{}, sourceBytes: 16 << 20, sourcesLeft: 4096,
 	}
 }
 
@@ -204,8 +233,13 @@ func ParseConfig(config string, opts ParseOptions) (*ImportPlan, error) {
 }
 
 func (p *parser) parse(config, file string, depth int) ([]directive, error) {
+	p.sourceBytes -= len(config)
+	p.sourcesLeft--
+	if p.sourceBytes < 0 || p.sourcesLeft < 0 {
+		return nil, fmt.Errorf("配置展开超过 16 MiB 或 4096 次引用限制")
+	}
 	l := lexer{text: strings.TrimPrefix(config, "\ufeff"), line: 1}
-	nodes, err := l.block(file, 0)
+	nodes, err := l.block(file, 0, false)
 	if err != nil {
 		return nil, fmt.Errorf("%s:%d: %w", file, l.line, err)
 	}
@@ -269,12 +303,6 @@ func (p *parser) expand(nodes []directive, depth int) []directive {
 				out = append(out, d)
 				continue
 			}
-			if sub == nil {
-				// Duplicate file skipped by read. Preserve this marker so
-				// dependent locations are not treated as complete.
-				out = append(out, d)
-				continue
-			}
 			out = append(out, sub...)
 		}
 	}
@@ -307,12 +335,20 @@ func (p *parser) read(path string, depth int) ([]directive, error) {
 	if p.active[key] {
 		return nil, fmt.Errorf("忽略循环 include: %s", path)
 	}
-	if p.visited[key] {
+	if depth == 0 && p.visited[key] {
 		return nil, nil
 	}
-	p.visited[key] = true
 	p.active[key] = true
 	defer delete(p.active, key)
+	// Reuse the bytes of a shared snippet but expand it at each reference.
+	// Deduplication applies only to top-level discovery paths.
+	if source, ok := p.sources[key]; ok {
+		return p.parse(source, path, depth)
+	}
+	if p.visited[key] {
+		return nil, fmt.Errorf("无法展开此前读取失败的 include: %s", path)
+	}
+	p.visited[key] = true
 	data, err := p.opts.ReadFile(path)
 	if err != nil {
 		if errors.Is(err, fs.ErrPermission) {
@@ -321,7 +357,11 @@ func (p *parser) read(path string, depth int) ([]directive, error) {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 	p.plan.ScannedFiles = append(p.plan.ScannedFiles, path)
-	return p.parse(string(data), path, depth)
+	if len(data) > p.sourceBytes {
+		return nil, fmt.Errorf("配置展开超过 16 MiB 限制")
+	}
+	p.sources[key] = string(data)
+	return p.parse(p.sources[key], path, depth)
 }
 
 func DefaultLocalNginxPaths() []string {
@@ -350,6 +390,9 @@ func ParseLocalNginx(paths []string, opts ParseOptions) (*ImportPlan, error) {
 			}
 			if !info.Mode().IsRegular() {
 				return nil, fmt.Errorf("忽略非常规文件")
+			}
+			if info.Size() > 16<<20 {
+				return nil, fmt.Errorf("配置文件超过 16 MiB 限制")
 			}
 			return os.ReadFile(path)
 		}
@@ -405,50 +448,93 @@ func ParseLocalNginx(paths []string, opts ParseOptions) (*ImportPlan, error) {
 }
 
 type pool struct {
+	strategy string
 	members  []model.Upstream
 	warnings []string
+	report   []DirectiveReport
+	manual   bool
 }
 
-func parsePool(nodes []directive) pool {
+func parsePool(block directive) pool {
 	var group pool
-	var unix, backup, invalid bool
-	for _, d := range nodes {
-		if d.name != "server" || len(d.args) == 0 || slices.Contains(d.args, "down") {
+	scope := "upstream " + block.arg(0)
+	if len(scope) > 256 {
+		scope = scope[:256] + "…"
+	}
+	record := func(d directive, status, detail string) {
+		group.report = append(group.report, report(d, scope, status, detail))
+		if status == "skipped" {
+			group.manual = true
+		}
+		if detail != "" && !slices.Contains(group.warnings, detail) {
+			group.warnings = append(group.warnings, detail)
+		}
+	}
+	for _, d := range block.body {
+		switch d.name {
+		case "ip_hash", "least_conn":
+			group.strategy = d.name
+			record(d, "converted", "")
+			continue
+		case "keepalive", "keepalive_requests", "keepalive_timeout", "zone":
+			record(d, "changed", "连接池和共享状态使用墨关默认策略")
+			continue
+		case "server":
+		default:
+			record(d, "skipped", "包含未转换的 upstream 指令，请核对原负载均衡策略")
 			continue
 		}
-		if strings.HasPrefix(d.args[0], "unix:") {
-			unix = true
+		if slices.Contains(d.args, "down") {
+			record(d, "changed", "未添加已标记 down 的后端")
 			continue
 		}
-		if slices.Contains(d.args, "backup") {
-			backup = true
+		if strings.HasPrefix(d.arg(0), "unix:") {
+			record(d, "skipped", "已忽略 unix: 套接字上游")
 			continue
 		}
-		addr, err := url.Parse("http://" + d.args[0])
-		if err != nil || addr.Hostname() == "" || addr.Host != d.args[0] || strings.Contains(addr.Host, "$") || addr.Port() != "" && listenPort(addr.Port()) == 0 {
-			invalid = true
+		addr, err := url.Parse("http://" + d.arg(0))
+		if err != nil || addr.Hostname() == "" || addr.Host != d.arg(0) || strings.Contains(addr.Host, "$") || addr.Port() != "" && listenPort(addr.Port()) == 0 {
+			record(d, "skipped", "已忽略无效或动态 upstream 地址")
 			continue
 		}
-		weight := 1
+		member := model.Upstream{URL: d.arg(0), Weight: 1}
+		status, detail := "converted", ""
 		for _, v := range d.args[1:] {
+			if v == "backup" {
+				member.Backup = true
+				if status == "converted" {
+					status, detail = "changed", "已保留 backup 备用上游，请核对健康检查与重试策略"
+				}
+				continue
+			}
 			if raw, ok := strings.CutPrefix(v, "weight="); ok {
 				if n, err := strconv.Atoi(raw); err == nil && n > 0 {
-					weight = n
+					member.Weight = n
+					continue
 				}
 			}
+			status, detail = "skipped", "保留有效地址与权重，节点的其他参数需人工确认"
 		}
-		group.members = append(group.members, model.Upstream{URL: d.args[0], Weight: weight})
-	}
-	if invalid {
-		group.warnings = append(group.warnings, "已忽略无效或动态 upstream 地址")
-	}
-	if unix {
-		group.warnings = append(group.warnings, "已忽略 unix: 套接字上游")
-	}
-	if backup {
-		group.warnings = append(group.warnings, "已忽略 backup 备用上游，请手动确认故障切换策略")
+		record(d, status, detail)
+		group.members = append(group.members, member)
 	}
 	return group
+}
+
+// Account for report text, copied HTTP defaults and stream maps in
+// addition to the expansion budget for shared groups of origins.
+func (p *parser) appendCandidate(c ImportCandidate) error {
+	size, err := json.Marshal(c)
+	if err != nil {
+		return err
+	}
+	p.remaining -= 1 + len(c.Report)
+	p.remainingBytes -= len(size)
+	if p.remaining < 0 || p.remainingBytes < 0 {
+		return fmt.Errorf("展开的路径或上游配置过大")
+	}
+	p.plan.Candidates = append(p.plan.Candidates, c)
+	return nil
 }
 
 func (p *parser) convert(nodes []directive) (*ImportPlan, error) {
@@ -457,6 +543,18 @@ func (p *parser) convert(nodes []directive) (*ImportPlan, error) {
 		defaults content
 	}
 	var servers []serverBlock
+	var streams []directive
+	httpDefaults := func(nodes []directive) content {
+		common := ImportCandidate{Supported: true}
+		inherited := common.readContent(nodes, content{}, httpScope, "http")
+		inherited.report = common.Report
+		inherited.manual = common.manual
+		for _, warning := range common.Warnings {
+			p.plan.Warnings = append(p.plan.Warnings, "http 块："+warning)
+		}
+		inherited.unsupported = !common.Supported
+		return inherited
+	}
 	var collect func([]directive, content)
 	collect = func(nodes []directive, defaults content) {
 		for _, d := range nodes {
@@ -465,62 +563,89 @@ func (p *parser) convert(nodes []directive) (*ImportPlan, error) {
 			}
 			switch d.name {
 			case "http":
-				common := ImportCandidate{Supported: true}
-				inherited := common.readContent(d.body, content{}, httpScope)
-				for _, warning := range common.Warnings {
-					p.plan.Warnings = append(p.plan.Warnings, "http 块："+warning)
-				}
-				inherited.unsupported = !common.Supported
-				collect(d.body, inherited)
+				collect(d.body, httpDefaults(d.body))
+			case "stream":
+				streams = append(streams, d)
 			case "server":
 				servers = append(servers, serverBlock{d, defaults})
 			case "upstream":
-				p.pools[strings.ToLower(d.arg(0))] = parsePool(d.body)
+				p.pools[strings.ToLower(d.arg(0))] = parsePool(d)
 			}
 		}
 	}
-	collect(nodes, content{})
-	redirects := make([]bool, len(servers))
+	// conf.d snippets are in the implicit http context of the including
+	// file. A sibling map/log_format must also apply when pasted by itself.
+	var root content
+	if slices.ContainsFunc(nodes, func(d directive) bool { return d.name == "server" && d.body != nil }) {
+		var shared []directive
+		for _, d := range nodes {
+			switch d.name {
+			case "http", "stream", "events", "mail", "user", "pid", "worker_processes", "daemon", "worker_rlimit_nofile", "load_module":
+				continue
+			}
+			shared = append(shared, d)
+		}
+		root = httpDefaults(shared)
+	}
+	collect(nodes, root)
+	// A merged listener must not widen the redirect to other Host names.
+	// Keep independent redirects when name sets, ports or policies differ.
 	https := map[string][]int{}
+	domainKey := func(names []string) string {
+		names = slices.Clone(names)
+		slices.Sort(names)
+		return strings.Join(names, "\x00")
+	}
+	var redirects []int
 	for i, d := range servers {
 		c, redirect := p.server(d.directive, d.defaults)
-		if p.remaining < 0 || p.remainingBytes < 0 {
-			return nil, fmt.Errorf("展开的路径或上游配置过大")
+		if err := p.appendCandidate(c); err != nil {
+			return nil, err
 		}
-		if c.Site.TLSEnabled {
-			for _, domain := range c.Site.Domains {
-				https[domain] = append(https[domain], i)
-			}
+		if c.Site.TLSEnabled && c.Site.ListenPort == 443 && c.Supported {
+			key := domainKey(c.Site.Domains)
+			https[key] = append(https[key], i)
 		}
-		redirects[i] = redirect
-		p.plan.Candidates = append(p.plan.Candidates, c)
+		if redirect && c.Supported && !c.manual {
+			redirects = append(redirects, i)
+		}
 	}
 	all := p.plan.Candidates
-	for i, c := range all {
-		if !redirects[i] {
+	merged := make(map[int]bool)
+	for _, i := range redirects {
+		c := all[i]
+		targets := https[domainKey(c.Site.Domains)]
+		if len(targets) != 1 || c.Site.Web != nil || c.Site.ListenPort == 443 {
+			all[i].Warnings = append(all[i].Warnings, "保留独立 HTTPS 跳转，请确认目标端口和域名已提供 HTTPS 服务")
 			continue
 		}
-		merged := false
-		for _, domain := range c.Site.Domains {
-			matches, found := https[domain]
-			merged = merged || found
-			for _, j := range matches {
-				all[j].RedirectMerged = true
-				all[j].Site.ForceHTTPS = true
-			}
-			if found {
-				https[domain] = nil
-			}
+		target := &all[targets[0]]
+		if target.Site.Web == nil {
+			target.Site.Web = new(model.WebConfig)
 		}
-		if !merged {
-			all[i].Warnings = append(all[i].Warnings, "纯跳转站点，未找到对应 HTTPS server 块")
-			redirects[i] = false
+		if target.Site.Web.RedirectPort != 0 {
+			all[i].manual = true
+			all[i].Recommended = false
+			all[i].Warnings = append(all[i].Warnings, "HTTPS 已有 HTTP 入口，保留独立跳转以供核对")
+			continue
 		}
+		target.RedirectMerged = true
+		target.Site.ForceHTTPS = true
+		target.Site.Web.RedirectPort = c.Site.ListenPort
+		target.Site.Web.RedirectCode = c.Site.Routes[0].Redirect.Code
+		target.Report = append(target.Report, c.Report...)
+		target.Report = append(target.Report, report(servers[i].directive, "server", "changed", fmt.Sprintf("合并 HTTP %d 到 HTTPS 443，保留 %d 跳转", c.Site.ListenPort, target.Site.Web.RedirectCode)))
+		merged[i] = true
 	}
 	p.plan.Candidates = all[:0]
 	for i, c := range all {
-		if !redirects[i] {
+		if !merged[i] {
 			p.plan.Candidates = append(p.plan.Candidates, c)
+		}
+	}
+	for _, block := range streams {
+		if err := p.convertStream(block); err != nil {
+			return nil, err
 		}
 	}
 	return &p.plan, nil
@@ -583,6 +708,7 @@ func (p *parser) server(block directive, defaults content) (ImportCandidate, boo
 		warn("缺少有效 server_name 域名")
 	}
 	ports := map[int]bool{}
+	var httpPort int
 	for _, d := range block.body {
 		if d.name != "listen" {
 			continue
@@ -593,7 +719,10 @@ func (p *parser) server(block directive, defaults content) (ImportCandidate, boo
 			warn("无法解析 listen 地址: " + d.arg(0))
 			continue
 		}
-		ssl := slices.Contains(d.args, "ssl") || port == 443 && cert != ""
+		ssl := slices.Contains(d.args, "ssl") || port == 443 && cert != "" || slices.Contains(d.args, "quic") || slices.Contains(d.args, "http3")
+		if !ssl {
+			httpPort = port
+		}
 		s.HTTP3Enabled = s.HTTP3Enabled || slices.Contains(d.args, "quic") || slices.Contains(d.args, "http3")
 		if len(ports) == 0 || ssl && (!s.TLSEnabled || port == 443) {
 			s.ListenPort = port
@@ -604,10 +733,14 @@ func (p *parser) server(block directive, defaults content) (ImportCandidate, boo
 	if hasListen && len(ports) == 0 {
 		c.Supported = false
 	}
-	if len(ports) > 1 {
-		warn(fmt.Sprintf("存在多个监听端口，仅导入端口 %d", s.ListenPort))
-	}
 	redirect, redirectOnly := p.convertRoutes(&c, block.body, defaults)
+	if len(ports) == 2 && redirect && s.TLSEnabled && httpPort != 0 && httpPort != s.ListenPort && s.Web != nil {
+		s.Web.RedirectPort = httpPort
+		c.RedirectMerged = true
+	} else if len(ports) > 1 {
+		c.manual = true
+		warn(fmt.Sprintf("存在多个监听端口，仅导入端口 %d，请手动核对", s.ListenPort))
+	}
 	if s.TLSEnabled {
 		s.HTTPSPort = s.ListenPort
 		s.ForceHTTPS = redirect
@@ -617,7 +750,7 @@ func (p *parser) server(block directive, defaults content) (ImportCandidate, boo
 	if err := model.ValidateRoutes(s.Routes); err != nil {
 		c.reject("路径分流配置无效：" + err.Error())
 	}
-	c.Recommended = c.Supported && len(s.Domains) > 0 && (s.Upstream != "" || len(s.Routes) > 0)
+	c.Recommended = c.Supported && !c.manual && len(s.Domains) > 0 && (s.Upstream != "" || len(s.Routes) > 0 || s.Web != nil && len(s.Web.Rewrites) > 0)
 	return c, !s.TLSEnabled && redirectOnly
 }
 
@@ -670,7 +803,23 @@ func (p *parser) resolveTarget(c *ImportCandidate, route *model.PathRoute, targe
 		route.Upstreams = []model.Upstream{{URL: target, Weight: 1}}
 		return
 	}
-	c.Warnings = append(c.Warnings, group.warnings...)
+	if group.strategy != "" {
+		if c.Site.LBStrategy != "" && c.Site.LBStrategy != group.strategy {
+			c.reject("多组 upstream 使用不同负载均衡策略，请分别配置")
+			return
+		}
+		c.Site.LBStrategy = group.strategy
+	}
+	name := strings.ToLower(u.Host)
+	if !c.reportedPools[name] {
+		if c.reportedPools == nil {
+			c.reportedPools = make(map[string]bool)
+		}
+		c.reportedPools[name] = true
+		c.Report = append(c.Report, group.report...)
+		c.Warnings = append(c.Warnings, group.warnings...)
+		c.manual = c.manual || group.manual
+	}
 	if len(group.members) == 0 {
 		c.reject("upstream 没有可用的后端")
 		return

@@ -1,0 +1,107 @@
+package proxy
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"mogate/internal/model"
+)
+
+func TestAccessLogRotationResumeAndRetention(t *testing.T) {
+	dir := t.TempDir()
+	cfg := model.AccessLogConfig{RotateMB: 1, KeepDays: 2, KeepFiles: 2, Format: "$request_method $request_uri $status $http_user_agent"}
+	now := time.Date(2026, 1, 20, 11, 42, 0, 0, time.UTC)
+	item := logItem{dir: dir, cfg: cfg, entry: AccessEntry{Time: now, URI: "/one", Method: "GET", Status: 200, UserAgent: "test\r\nline"}}
+	f := new(logFile)
+	t.Cleanup(func() {
+		if f.file != nil {
+			f.file.Close()
+		}
+	})
+	write := func() {
+		t.Helper()
+		now = now.Add(time.Second)
+		if err := f.append(item, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	files := func(count int) []string {
+		t.Helper()
+		list, err := segments(dir)
+		if err != nil || len(list) != count {
+			t.Fatalf("want %d log segments, got %v %v", count, list, err)
+		}
+		return list
+	}
+	write()
+	first := files(1)[0]
+	if err := f.file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	f = new(logFile)
+	write()
+	data, err := os.ReadFile(first)
+	if err != nil || strings.Count(string(data), "\n") != 2 {
+		t.Fatalf("didn't reuse complete file: %s %v", data, err)
+	}
+	var row AccessEntry
+	if json.Unmarshal([]byte(strings.Split(string(data), "\n")[0]), &row) != nil || row.Line != "GET /one 200 test\\r\\nline" {
+		t.Fatal(row)
+	}
+	f.file.Close()
+	f = new(logFile)
+	if err := os.WriteFile(first, []byte("{partial"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	write()
+	if files(2)[0] == first {
+		t.Fatal("appended to a truncated segment")
+	}
+	item.entry.UserAgent = strings.Repeat("x", 530<<10)
+	write()
+	write()
+	if _, err := os.Stat(first); !os.IsNotExist(err) {
+		t.Fatal("oldest file survived rotation")
+	}
+	files(2)
+	item.entry.UserAgent = "test"
+	now = now.Add(48 * time.Hour)
+	write()
+	files(1)
+}
+
+func TestWebAccessLogRestartAndErrorStatus(t *testing.T) {
+	m, _ := setup(t)
+	dir := t.TempDir()
+	site := siteFor(t, localOrigin(t, func(w http.ResponseWriter, r *http.Request) { http.Error(w, "problem", 503) }))
+	site.Web = &model.WebConfig{AccessLog: &model.AccessLogConfig{KeepDays: 2}, HTTPPolicy: model.HTTPPolicy{ErrorPages: []model.ErrorPage{{Code: 503, HTML: "custom"}}}}
+	root := accessDir(dir, site.ID)
+	if err := os.MkdirAll(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	stale := filepath.Join(root, "2000-01-01-1000000000000000000.jsonl")
+	if err := os.WriteFile(stale, []byte("{}\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.ReloadConfig([]model.Site{site}, *m.settings.Load(), dir, nil); err != nil {
+		t.Fatal(err)
+	}
+	page, err := m.AccessLogs(context.Background(), dir, site.ID, "", 0, 100)
+	if err != nil || len(page.Items) != 0 || page.WriteErrors != 0 {
+		t.Fatal(page, err)
+	}
+	if _, err := os.Stat(stale); !os.IsNotExist(err) {
+		t.Fatal("retention did not run at startup")
+	}
+	fetchPath(t, site, "GET", "/error?session=hidden&lang=zh", 503)
+	page, err = m.AccessLogs(context.Background(), dir, site.ID, "lang=zh", 503, 100)
+	if err != nil || len(page.Items) != 1 || page.Items[0].Sent != 6 || page.Items[0].Origin == "" || strings.Contains(page.Items[0].URI, "hidden") {
+		t.Fatal(page, err)
+	}
+}

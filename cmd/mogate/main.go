@@ -29,8 +29,6 @@ import (
 	"mogate/internal/storage"
 )
 
-const moGateVersion = "1.1.0" // Same release reported by hub.Health.
-
 func main() {
 	cfg, err := config.Parse(os.Args[1:])
 	if errors.Is(err, flag.ErrHelp) {
@@ -138,7 +136,7 @@ func run(ctx context.Context, cfg config.Config) (result error) {
 		// api.New starts proxy listeners. Install OnEvent before it can publish
 		// events, then start the workers once control is ready.
 		agent, err = fleet.NewAgent(fleet.AgentOptions{
-			Config: *agentCfg, Version: moGateVersion, EngineVersion: semantic.Version(),
+			Config: *agentCfg, Version: model.Version, EngineVersion: semantic.Version(),
 			Metrics: func() (float64, float64, float64, float64, int, model.DLPStats) {
 				tick, _ := h.Current()
 				sites, dlp := control.FleetSnapshotMetrics()

@@ -1,3 +1,4 @@
+import { useSites } from './SiteSelect'
 import { RotateCcw, ShieldAlert } from 'lucide-react'
 import { useState } from 'react'
 import { api } from '../lib/api'
@@ -56,7 +57,7 @@ export function EmergencyControl() {
 }
 
 function EmergencyModal({ status, onClose }: { status: ReturnType<typeof useQuery<Status>>; onClose: () => void }) {
-  const sites = useQuery<{ items: Site[] | null }>('/sites')
+  const sites = useSites()
   const [excluded, setExcluded] = useState<string[]>([])
   const [changes, setChanges] = useState<Partial<Options>>({})
   const { pending, run } = useAction()

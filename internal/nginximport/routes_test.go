@@ -43,7 +43,7 @@ func TestMixedLocations(t *testing.T) {
 	if !files.Alias || files.Root != "/srv/uploads" || files.Index != "list.html" {
 		t.Fatal(files)
 	}
-	if api.StripPrefix || api.Root != "" || len(api.Upstreams) != 2 || api.Upstreams[0].Weight != 3 || api.Upstreams[1].URL != "http://app2:8002" {
+	if !api.AutoSlash || version.AutoSlash || root.AutoSlash || api.StripPrefix || api.Root != "" || len(api.Upstreams) != 2 || api.Upstreams[0].Weight != 3 || api.Upstreams[1].URL != "http://app2:8002" {
 		t.Fatal(api)
 	}
 	if !version.Exact || version.Path != "/api/version" || !version.StripPrefix || version.Upstreams[0].URL != "https://version.test/version.json" {
@@ -94,7 +94,7 @@ func TestUnsupportedLocationNeverAutoImportsPartialSite(t *testing.T) {
 		"location /x { root relative; }":                "绝对目录",
 		"location /x { deny all; }":                     "deny",
 		"location /x { internal; }":                     "internal",
-		"location /x { return 403; }":                   "return",
+		"location /x { return 403 custom_body; }":       "return",
 		"location /x { } location /x { }":               "重复",
 		"location / { } location / { }":                 "重复",
 		"location / { } location /x { alias /; }":       "根目录",

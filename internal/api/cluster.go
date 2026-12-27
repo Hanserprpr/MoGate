@@ -37,7 +37,7 @@ func changesPolicy(method, path string) bool {
 		return false
 	}
 	switch path {
-	case "/engines/test", "/engines/openappsec/ingest", "/sites/{id}/waiting-room/clear":
+	case "/engines/test", "/engines/openappsec/ingest", "/sites/{id}/waiting-room/clear", "/sites/{id}/cache/clear":
 		return false
 	case "/system/settings", "/system/backup/import":
 		return true

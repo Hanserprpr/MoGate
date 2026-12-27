@@ -30,6 +30,7 @@ func (s *Server) audit(r *http.Request) (any, error) {
 // These keys are part of the audit filter API. Never derive actions from a
 // caller-supplied URL, query string, body, token or error message.
 var auditActions = map[string]string{
+	"POST /sites/{id}/cache/clear":            "site.cache.clear",
 	"POST /fleet/tokens":                      "fleet.token.create",
 	"DELETE /fleet/tokens/{id}":               "fleet.token.delete",
 	"PUT /fleet/nodes/{id}":                   "fleet.node.update",

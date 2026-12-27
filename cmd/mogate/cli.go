@@ -50,7 +50,7 @@ func runAdmin(cfg config.Config, in io.Reader, out io.Writer) (result error) {
 		return importNginx(cfg, out)
 	case "fleet-join":
 		node, err := fleet.Join(context.Background(), cfg.DataDir, cmd.HubURL, cmd.Secret, cmd.CertPin,
-			cmd.NodeName, cmd.NodeGroup, moGateVersion, semantic.Version())
+			cmd.NodeName, cmd.NodeGroup, model.Version, semantic.Version())
 		if err != nil {
 			return err
 		}
@@ -223,14 +223,7 @@ func importNginx(cfg config.Config, out io.Writer) (result error) {
 			return fmt.Errorf("已导入 %d 个站点，保存 %s 失败：%w", i, site.Name, err)
 		}
 	}
-	state, mode := "禁用", "观察"
-	if cmd.NginxEnable {
-		state = "启用"
-	}
-	if cmd.NginxMode == "protect" {
-		mode = "防护"
-	}
-	fmt.Fprintf(out, "已成功导入 %d 个站点（默认状态：%s/%s模式）。", len(ready), state, mode)
+	printImportSummary(out, ready, cmd.NginxEnable, cmd.NginxMode)
 	if !cmd.NginxEnable {
 		fmt.Fprint(out, "停掉或调整本机 Nginx 后，可在控制台启用站点；")
 	}
@@ -238,45 +231,58 @@ func importNginx(cfg config.Config, out io.Writer) (result error) {
 	return nil
 }
 
+func printImportSummary(out io.Writer, ready []model.Site, enabled bool, httpMode string) {
+	streams := 0
+	for _, s := range ready {
+		if s.Stream != nil {
+			streams++
+		}
+	}
+	state, mode := "禁用", "观察"
+	if enabled {
+		state = "启用"
+	}
+	if httpMode == "protect" {
+		mode = "防护"
+	}
+	if streams == 0 {
+		fmt.Fprintf(out, "已成功导入 %d 个站点（默认状态：%s/%s模式）。", len(ready), state, mode)
+		return
+	}
+	fmt.Fprintf(out, "已成功导入 %d 个站点（默认%s）。", len(ready), state)
+	if n := len(ready) - streams; n > 0 {
+		fmt.Fprintf(out, "%d 个 HTTP 站点使用%s模式。", n, mode)
+	}
+	fmt.Fprintf(out, "%d 个 TCP/UDP 站点使用四层透传，不执行 HTTP 防护。", streams)
+}
+
 func printNginxPlan(out io.Writer, plan *nginximport.ImportPlan, existing []model.Site, node string) []model.Site {
 	fmt.Fprintf(out, "已扫描 %d 个配置文件：\n", len(plan.ScannedFiles))
 	for _, path := range plan.ScannedFiles {
 		fmt.Fprintln(out, "  ", path)
 	}
+	for _, row := range plan.Report {
+		fmt.Fprintf(out, "  %s:%d %s %s %s\n", row.File, row.Line, row.Scope, row.Directive, row.Detail)
+	}
 	for _, warning := range plan.Warnings {
 		fmt.Fprintln(out, "警告：", warning)
 	}
-	type binding struct {
-		domain string
-		port   int
-	}
-	bound := make(map[binding]string)
-	reserve := func(s model.Site) {
-		for _, d := range s.Domains {
-			bound[binding{strings.ToLower(strings.TrimSpace(d)), s.ListenPort}] = s.Name
-		}
-	}
-	scope := func(id string) string {
-		if id == "" {
-			return "local"
-		}
-		return id
-	}
+	var bindings model.ListenerSet
 	for _, s := range existing {
-		if node == "*" || s.NodeID == "*" || scope(node) == scope(s.NodeID) {
-			reserve(s)
-		}
+		bindings.Add(s)
 	}
 	var ready []model.Site
 	now := time.Now().UTC()
 	for _, c := range plan.Candidates {
 		s := c.Site
 		status := "跳过-不支持"
+		if c.Supported && !c.Recommended {
+			status = "跳过-需核对"
+		}
 		if c.Recommended {
-			for _, d := range s.Domains {
-				if name, ok := bound[binding{strings.ToLower(strings.TrimSpace(d)), s.ListenPort}]; ok {
-					c.Conflicts = append(c.Conflicts, fmt.Sprintf("%s:%d 与站点「%s」冲突", d, s.ListenPort, name))
-				}
+			s.NodeID = node
+			if conflict := bindings.Conflict(s); conflict != "" {
+				c.Conflicts = append(c.Conflicts, conflict)
 			}
 			s.ID = model.NewID("site")
 			s.CreatedAt, s.UpdatedAt = now, now
@@ -288,10 +294,13 @@ func printNginxPlan(out io.Writer, plan *nginximport.ImportPlan, existing []mode
 			} else {
 				status = "可导入"
 				ready = append(ready, s)
-				reserve(s)
+				bindings.Add(s)
 			}
 		}
 		badge := "HTTP"
+		if s.Stream != nil {
+			badge = strings.ToUpper(s.Stream.Protocol)
+		}
 		if s.TLSEnabled {
 			badge = "TLS/自动证书"
 			if c.CertImported {
@@ -302,18 +311,32 @@ func printNginxPlan(out io.Writer, plan *nginximport.ImportPlan, existing []mode
 			badge += "/HTTPS 重定向"
 		}
 		dest := "未识别到目标"
-		if len(s.Upstreams) > 0 {
+		if s.Stream != nil {
+			dest = fmt.Sprintf("%s（%d 条 SNI 分流）", s.Stream.Target, len(s.Stream.SNI))
+		} else if len(s.Upstreams) > 0 {
 			dest = upstreamSummary(s.Upstreams)
 		} else if len(s.Routes) > 0 {
 			dest = "按路径分流，未匹配返回 404"
+		} else if s.Web != nil && len(s.Web.Rewrites) > 0 {
+			dest = "按重写规则处理，未匹配返回 404"
 		}
 		fmt.Fprintf(out, "[%s] %s 端口 %d [%s] → %s\n", status, strings.Join(s.Domains, ", "), s.ListenPort, badge, dest)
 		for _, r := range s.Routes {
 			match := "前缀"
-			if r.Exact {
+			if !r.Regex && strings.HasPrefix(r.Path, "@") {
+				match = "命名"
+			} else if r.Regex {
+				match = "正则"
+			} else if r.Priority {
+				match = "优先前缀"
+			} else if r.Exact {
 				match = "精确"
 			}
 			fmt.Fprintf(out, "  %s %s → %s\n", match, r.Path, routeSummary(r))
+		}
+		for _, row := range c.Report {
+			state := map[string]string{"converted": "已转换", "changed": "行为有差异", "skipped": "未转换", "unsupported": "不支持"}[row.Status]
+			fmt.Fprintf(out, "  [%s] %s:%d %s · %s %s\n", state, row.File, row.Line, row.Scope, row.Directive, row.Detail)
 		}
 		for _, warning := range append(c.Warnings, c.Conflicts...) {
 			fmt.Fprintln(out, "  警告：", warning)
@@ -326,6 +349,9 @@ func upstreamSummary(nodes []model.Upstream) string {
 	targets := make([]string, 0, len(nodes))
 	for _, u := range nodes {
 		target := u.URL
+		if u.Backup {
+			target += "（备用）"
+		}
 		if u.Weight > 1 {
 			target += fmt.Sprintf("（权重 %d）", u.Weight)
 		}
@@ -335,6 +361,15 @@ func upstreamSummary(nodes []model.Upstream) string {
 }
 
 func routeSummary(r model.PathRoute) string {
+	if r.Redirect != nil {
+		return fmt.Sprintf("%d 跳转 %s", r.Redirect.Code, r.Redirect.Location)
+	}
+	if r.Status > 0 {
+		return fmt.Sprintf("返回 %d", r.Status)
+	}
+	if r.App != nil {
+		return r.App.Protocol + " " + r.App.Address
+	}
 	if r.Root == "" {
 		if r.StripPrefix {
 			return "替换前缀 " + upstreamSummary(r.Upstreams)

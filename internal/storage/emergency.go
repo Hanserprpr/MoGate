@@ -52,7 +52,7 @@ func (s *Store) ChangeEmergency(next model.EmergencyStatus, policy model.Policy,
 			return next, ErrEmergencyActive
 		}
 		if len(next.SiteIDs) == 0 {
-			next.SiteIDs, err = queryRowsFrom(tx, "SELECT id FROM sites WHERE json_extract(data,'$.enabled')=1 ORDER BY rowid", func(rows *sql.Rows, id *string) error { return rows.Scan(id) })
+			next.SiteIDs, err = queryRowsFrom(tx, "SELECT id FROM sites WHERE json_extract(data,'$.enabled')=1 AND json_extract(data,'$.stream') IS NULL ORDER BY rowid", func(rows *sql.Rows, id *string) error { return rows.Scan(id) })
 			if err != nil {
 				return next, err
 			}
@@ -118,7 +118,7 @@ func enableEmergency(tx *sql.Tx, status model.EmergencyStatus) error {
 			return ErrEmergencySites
 		}
 		var data []byte
-		if err := tx.QueryRow("SELECT data FROM sites WHERE id=?", id).Scan(&data); err != nil {
+		if err := tx.QueryRow("SELECT data FROM sites WHERE id=? AND json_extract(data,'$.stream') IS NULL", id).Scan(&data); err != nil {
 			if errors.Is(err, ErrNotFound) {
 				return ErrEmergencySites
 			}

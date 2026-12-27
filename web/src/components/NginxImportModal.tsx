@@ -2,12 +2,18 @@ import { Info, Lock, ScanSearch, Upload } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { useAccess } from '../lib/access'
 import { api, ApiError, errorText } from '../lib/api'
-import { hasStatic, routeLabel } from '../lib/routes'
+import type { DirectiveReport, HeaderRule } from '../lib/web'
+import { hasStatic, routeKind, routeLabel } from '../lib/routes'
 import { upstreams } from '../lib/site'
 import { toast } from '../lib/toast'
 import type { FleetNode, NginxImportCandidate, NginxImportPlan, Site } from '../lib/types'
 import { Dialog } from './Dialog'
 import { Badge, Button, Field, Switch } from './ui'
+
+function RemovedHeaders({ rules }: { rules?: HeaderRule[] }) {
+  const names = rules?.filter((h) => h.op === 'remove').map((h) => h.name)
+  return names?.length ? <p className="text-xs text-ink-2">回源时移除 <code>{names.join('、')}</code></p> : null
+}
 
 interface Props {
   nodes: FleetNode[]
@@ -28,7 +34,7 @@ const example = `server {
 }`
 
 function selectable(c: NginxImportCandidate) {
-  return c.supported && !!c.site.domains?.length && (!!c.site.routes?.length || !!upstreams(c.site).length)
+  return c.supported && (!!c.site.stream || !!c.site.domains?.length && (!!c.site.routes?.length || !!upstreams(c.site).length || !!c.site.web?.rewrites?.length))
 }
 
 function recommendedIds(candidates: NginxImportCandidate[]) {
@@ -44,13 +50,44 @@ function Warnings({ items }: { items?: string[] }) {
   )
 }
 
+const reportLabels = { converted: '已转换', changed: '行为有差异', skipped: '已跳过', unsupported: '不支持' }
+
+function Report({ rows, label }: { rows?: DirectiveReport[]; label: string }) {
+  const [open, setOpen] = useState(false)
+  const [review, setReview] = useState(false)
+  if (!rows?.length) return null
+  const concerns = rows.filter((r) => r.status !== 'converted')
+  return (
+    <details className="border-t border-line pt-2 text-[13px]" onToggle={(e) => setOpen(e.currentTarget.open)}>
+      <summary className="cursor-pointer font-medium text-ink">{label}（{rows.length} 项{concerns.length ? '，' + concerns.length + ' 项需核对' : ''}）</summary>
+      {open && (
+        <>
+          {!!concerns.length && <div className="mt-2"><Switch showLabel label="只看需核对的指令" checked={review} onChange={setReview} /></div>}
+          <ul tabIndex={0} aria-label={label} className="mt-2 max-h-72 divide-y divide-line overflow-auto rounded-control bg-subtle px-3 [overflow-wrap:anywhere]">
+            {(review ? concerns : rows).map((r, i) => (
+              <li key={i} className="space-y-1 py-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Badge tone={r.status === 'unsupported' ? 'danger' : r.status === 'converted' ? 'accent' : 'warn'}>{reportLabels[r.status]}</Badge>
+                  <code>{r.directive}</code><span className="text-xs text-ink-2">{r.scope}</span>
+                </div>
+                {(r.file || !!r.line) && <p className="text-xs text-ink-2">{r.file} {r.line ? '第 ' + r.line + ' 行' : ''}</p>}
+                {r.detail && <p>{r.detail}</p>}
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+    </details>
+  )
+}
+
 function CandidateRow({ candidate: c, checked, onChange }: {
   candidate: NginxImportCandidate
   checked: boolean
   onChange: (checked: boolean) => void
 }) {
   const { site } = c
-  const domains = site.domains?.join(', ') || site.name || '未指定域名'
+  const domains = site.stream ? site.name || '四层转发' : site.domains?.join(', ') || site.name || '未指定域名'
   const targets = upstreams(site)
   return (
     <li className="space-y-2 rounded-card border border-line bg-surface p-3">
@@ -61,22 +98,32 @@ function CandidateRow({ candidate: c, checked, onChange }: {
           <span className="font-medium [overflow-wrap:anywhere]">{domains}</span>
           <Badge mono>:{site.listen_port}</Badge>
           {site.tls_enabled && <Badge tone="accent" icon={Lock}>HTTPS</Badge>}
-          {c.redirect_merged && <Badge tone="accent">已合并 80→443 跳转</Badge>}
+          {site.stream && <Badge tone="cyber">{site.stream.protocol.toUpperCase()} 透传</Badge>}
+          {c.redirect_merged && <Badge tone="accent">已合并 {site.web?.redirect_port}→{site.listen_port} 跳转（{site.web?.redirect_code || 301}）</Badge>}
           {c.cert_imported && <Badge>已读取证书</Badge>}
           {!c.supported ? <Badge tone="warn">不支持自动迁移</Badge> : c.recommended && !c.conflicts?.length && <Badge tone="accent">推荐</Badge>}
         </span>
       </label>
       <div className="space-y-2 pl-6.5 text-[13px] text-ink-2 [overflow-wrap:anywhere]">
+        {site.stream && (
+          <div>
+            <p>默认目标 <code>{site.stream.target || '无'}</code></p>
+            {site.stream.sni?.map((v) => <div key={v.name}>{v.name} → <code>{v.target}</code></div>)}
+            <p className="text-xs text-warn-text">四层转发不适用 HTTP 防护模式。</p>
+          </div>
+        )}
+        <RemovedHeaders rules={site.web?.request_headers} />
         {!!site.routes?.length && (
           <ul className="space-y-1.5">
             {site.routes.map((r, i) => (
               <li key={i}>
-                <Badge tone={r.root ? 'accent' : 'cyber'}>{r.root ? r.alias ? 'alias' : 'root' : '代理'}</Badge>{' '}
+                <Badge tone={r.root ? 'accent' : 'cyber'}>{routeKind(r)}</Badge>{' '}
                 <code>{routeLabel(r)}</code>{' '}
                 <span className="text-xs text-ink-2">
                   {r.root ? `首页 ${r.index || 'index.html'}${r.spa ? ' · SPA 回退' : ''}${r.cache_seconds ? ` · 缓存 ${r.cache_seconds} 秒` : ''}`
-                    : `${r.strip_prefix ? '替换匹配路径' : '保留原路径'}${(r.upstreams?.length ?? 0) > 1 ? ` · 权重 ${r.upstreams?.map((n) => n.weight ?? 1).join(' / ')}` : ''}`}
+                    : r.upstreams?.length ? `${r.strip_prefix ? '替换匹配路径' : '保留原路径'}${(r.upstreams?.length ?? 0) > 1 ? ` · 权重 ${r.upstreams?.map((n) => (n.backup ? '备 ' : '') + (n.weight ?? 1)).join(' / ')}` : ''}` : ''}
                 </span>
+                <RemovedHeaders rules={r.policy?.request_headers} />
               </li>
             ))}
           </ul>
@@ -84,8 +131,8 @@ function CandidateRow({ candidate: c, checked, onChange }: {
         {!!targets.length && <div className="flex flex-wrap gap-x-3">
           <span>默认上游{targets.length > 1 && `（${targets.length} 个）`}</span>
           <div>
-            {targets.map(({ url, weight }, i) => (
-              <div key={i}><code>{url}</code>{(targets.length > 1 || (weight ?? 1) > 1) && `（权重 ${weight ?? 1}）`}</div>
+            {targets.map(({ url, weight, backup }, i) => (
+              <div key={i}><code>{url}</code>{backup && <Badge>备用</Badge>}{(targets.length > 1 || (weight ?? 1) > 1) && `（权重 ${weight ?? 1}）`}</div>
             ))}
           </div>
         </div>}
@@ -93,6 +140,7 @@ function CandidateRow({ candidate: c, checked, onChange }: {
           <div key={i} className="flex items-start gap-2 text-danger-text"><Badge tone="danger">冲突</Badge>{message}</div>
         ))}
         <Warnings items={c.warnings} />
+        <Report rows={c.report} label="指令转换详情" />
       </div>
     </li>
   )
@@ -127,7 +175,7 @@ export function NginxImportModal({ nodes, onClose, onImported }: Props) {
       await task()
     } catch (e) {
       setError(e instanceof ApiError && e.status === 403
-        ? `权限不足（403）。静态目录、本机或内网上游请联系超级管理员导入。服务端提示：${e.message}`
+        ? `权限不足（403）。静态目录、高级策略、四层转发和内网上游请联系超级管理员导入。服务端提示：${e.message}`
         : errorText(e))
     } finally {
       setPending(null)
@@ -164,7 +212,7 @@ export function NginxImportModal({ nodes, onClose, onImported }: Props) {
   })
 
   const apply = () => run('apply', async () => {
-    const sites = candidates.filter((c) => selected.has(c.id)).map((c) => ({ ...c.site, mode, enabled, node_id: nodeId }))
+    const sites = candidates.filter((c) => selected.has(c.id)).map((c) => ({ ...c.site, mode: c.site.stream ? 'bypass' : mode, enabled, node_id: nodeId }))
     const result = await api.post<{ imported: number; items: Site[] }>('/sites/import/nginx/apply', { sites })
     toast.ok(`已成功导入 ${result.imported} 个站点`)
     onImported(result.items ?? [])
@@ -201,6 +249,7 @@ export function NginxImportModal({ nodes, onClose, onImported }: Props) {
             <Button small disabled={!candidates.length} onClick={() => setSelected(recommendedIds(candidates))}>全选推荐项</Button>
           </div>
           <Warnings items={plan.warnings} />
+          <Report rows={plan.report} label="全局指令转换详情" />
           {candidates.some((c) => hasStatic(c.site.routes)) && (
             <p className="rounded-control bg-subtle p-3 text-[13px] text-ink-2">
               仅导入目录配置。请确认每个目标节点已有前端文件，且墨关服务可读取目录。路径前的 = 表示精确匹配。
@@ -260,7 +309,7 @@ export function NginxImportModal({ nodes, onClose, onImported }: Props) {
           </div>
           <div className="flex gap-2 rounded-control bg-subtle p-3 text-[13px] text-ink-2">
             <Info size={15} aria-hidden className="mt-0.5 shrink-0" />
-            <p>「扫描本机 Nginx」自动读取本机 <code>/etc/nginx</code>、宝塔与 1Panel 配置；HTTPS 站点默认切换为自动证书（ACME）。如需连本地 SSL 私钥文件一起导入，请在服务器执行 <code>sudo mogate-ctl import-nginx --certs</code>。</p>
+            <p>「扫描本机 Nginx」自动读取本机 <code>/etc/nginx</code>、宝塔与 1Panel 配置。HTTPS 站点默认切换为自动证书（ACME）。如需连本地 SSL 私钥文件一起导入，请在服务器执行 <code>sudo mogate-ctl import-nginx --certs</code>。</p>
           </div>
         </fieldset>
       )}

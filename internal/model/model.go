@@ -7,6 +7,9 @@ import (
 	"github.com/google/uuid"
 )
 
+// Version is reported by both the management console and fleet agents.
+const Version = "1.2.0"
+
 func NewID(prefix string) string { return prefix + "-" + uuid.NewString() }
 
 type User struct {
@@ -102,6 +105,8 @@ func DefaultDynamicEncrypt() DynamicEncryptConfig {
 }
 
 type Site struct {
+	Web              *WebConfig            `json:"web,omitempty"`
+	Stream           *StreamConfig         `json:"stream,omitempty"`
 	Routes           []PathRoute           `json:"routes,omitempty"`
 	NodeID           string                `json:"node_id,omitempty"` // Empty for local only, "*" for all nodes, or a managed node ID.
 	ForceHTTPS       bool                  `json:"force_https"`

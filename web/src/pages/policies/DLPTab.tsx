@@ -1,3 +1,4 @@
+import { useSites } from '../../components/SiteSelect'
 import { FlaskConical, ScanEye } from 'lucide-react'
 import { useState } from 'react'
 import { DLP_FLAGS, DlpFields } from '../../components/ProtectionFields'
@@ -50,7 +51,7 @@ export function DLPTab() {
 }
 
 function DLPSites() {
-  const q = useQuery<{ items: Site[] | null }>('/sites')
+  const q = useSites()
   const update = (next: Site) => q.setData((d) => ({ items: (d.items ?? []).map((s) => (s.id === next.id ? { ...s, ...next } : s)) }))
   return (
     <Async q={q} skeleton={<Skeleton className="h-96" />}>

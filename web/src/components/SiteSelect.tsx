@@ -1,7 +1,11 @@
 import { useQuery } from '../lib/hooks'
 import type { Site } from '../lib/types'
 
-export const useSites = () => useQuery<{ items: Site[] | null }>('/sites')
+/** 四层转发不接入 HTTP 防护、演练与策略选择器。 */
+export function useSites(interval?: number) {
+  const q = useQuery<{ items: Site[] | null }>('/sites', { interval })
+  return { ...q, data: q.data && { items: q.data.items?.filter((s) => !s.stream) ?? null } }
+}
 
 export function siteName(sites: Site[] | null | undefined, id: string): string {
   if (!id || id === '*') return '全部站点'

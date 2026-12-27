@@ -1,11 +1,11 @@
+import { useSites } from './SiteSelect'
 import { CircleCheck, CircleX, Hourglass, Play, TriangleAlert } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { api, errorText } from '../lib/api'
 import { dec1 } from '../lib/format'
-import { useQuery } from '../lib/hooks'
 import { createStore } from '../lib/store'
-import type { DrillResult, Site, SiteMode } from '../lib/types'
+import type { DrillResult, SiteMode } from '../lib/types'
 import { EngineTag } from './badges'
 import { Dialog } from './Dialog'
 import { Badge, Button, cx, ErrorState, Field, SkeletonRows } from './ui'
@@ -34,7 +34,7 @@ export function DrillHost() {
 }
 
 function DrillModal({ onClose }: { onClose: () => void }) {
-  const sites = useQuery<{ items: Site[] | null }>('/sites')
+  const sites = useSites()
   const items = (sites.data?.items ?? []).filter((s) => s.enabled)
   const [siteId, setSiteId] = useState('')
   const [picked, setPicked] = useState(VECTORS.map((v) => v.id))

@@ -1,3 +1,4 @@
+import type { AppGateway, Condition, DirectiveReport, HTTPPolicy, StreamConfig, WebConfig } from './web'
 export type SiteMode = 'protect' | 'observe' | 'maintenance' | 'bypass'
 export type EngineKey = 'coraza' | 'semantic' | 'crowdsec' | 'openappsec' | 'cc'
 export type EngineFlags = Record<Exclude<EngineKey, 'semantic'>, boolean> & { semantic?: boolean }
@@ -174,6 +175,7 @@ export interface EncryptPreview {
 }
 
 export interface Upstream {
+  backup?: boolean
   url: string
   weight?: number
   healthy?: boolean
@@ -182,6 +184,17 @@ export interface Upstream {
 }
 
 export interface PathRoute {
+  regex?: boolean
+  ignore_case?: boolean
+  priority?: boolean
+  when?: Condition[]
+  indexes?: string[]
+  autoindex?: boolean
+  try_files?: string[]
+  app?: AppGateway
+  status?: number
+  redirect?: { code: number; location: string }
+  policy?: HTTPPolicy
   path: string
   exact?: boolean
   root?: string
@@ -191,9 +204,11 @@ export interface PathRoute {
   cache_seconds?: number
   upstreams?: Upstream[]
   strip_prefix?: boolean
+  auto_slash?: boolean
+  auto_slash_code?: 301 | 308
 }
 
-export type LBStrategy = 'round_robin' | 'ip_hash'
+export type LBStrategy = 'round_robin' | 'ip_hash' | 'least_conn' | 'sticky'
 
 export interface HealthCheckConfig {
   enabled: boolean
@@ -297,6 +312,7 @@ type Nullable<T, K extends keyof T> = Partial<Omit<T, K>> & { [P in K]?: T[P] | 
 
 /** 可选字段由旧版本服务端缺省，统一经 lib/site.ts 补齐默认值后使用 */
 export interface NginxImportCandidate {
+  report?: DirectiveReport[]
   id: string
   source_file: string
   supported: boolean
@@ -309,12 +325,15 @@ export interface NginxImportCandidate {
 }
 
 export interface NginxImportPlan {
+  report?: DirectiveReport[]
   scanned_files: string[]
   warnings?: string[]
   candidates: NginxImportCandidate[]
 }
 
 export interface Site {
+  web?: WebConfig
+  stream?: StreamConfig
   id: string
   node_id?: string
   name: string
@@ -364,6 +383,8 @@ export type SiteInput = GatewayConfig & Pick<
   Site,
   'name' | 'node_id' | 'domains' | 'listen_port' | 'upstream' | 'tls_enabled' | 'cert_pem' | 'key_pem' | 'mode' | 'engines' | 'enabled' | 'auto_tls'
 > & {
+  web?: WebConfig
+  clear_web?: boolean
   waiting_room: WaitingRoomConfig
   dynamic_encrypt: DynamicEncryptConfig
   upstreams: Upstream[]

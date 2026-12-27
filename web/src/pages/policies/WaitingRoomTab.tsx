@@ -1,3 +1,4 @@
+import { useSites } from '../../components/SiteSelect'
 import { DoorOpen, Hourglass, MonitorPlay, SlidersHorizontal, Users } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
@@ -15,7 +16,7 @@ import type { Settings, Site, WaitingRoomConfig, WaitingRoomStats } from '../../
 import { renderWaitingPage } from '../../lib/waitingpage'
 
 export function WaitingRoomTab() {
-  const q = useQuery<{ items: Site[] | null }>('/sites', { interval: 30_000 })
+  const q = useSites(30_000)
   const [selected, setSelected] = useState<string | null>(null)
   const [draft, setDraft] = useState<WaitingRoomConfig | null>(null)
 
