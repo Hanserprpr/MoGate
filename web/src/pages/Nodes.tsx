@@ -184,7 +184,7 @@ function JoinDialog({ onClose, onCreated }: { onClose: () => void; onCreated: ()
   const [result, setResult] = useState<Pick<FleetJoinCommand, 'command' | 'expires_at' | 'hub_cert_pin'>>()
   const close = () => { if (!pending) onClose() }
   return (
-    <Dialog title="接入新节点" width="36rem" onClose={close}
+    <Dialog title="接入新节点" width={result ? '44rem' : '36rem'} onClose={close}
       footer={result ? <Button variant="primary" onClick={close}>完成</Button> : <>
         <Button onClick={close} disabled={!!pending}>取消</Button>
         <Button variant="primary" type="submit" form="fleet-join" loading={!!pending}>生成接入命令</Button>
@@ -192,8 +192,9 @@ function JoinDialog({ onClose, onCreated }: { onClose: () => void; onCreated: ()
       {result ? (
         <div className="space-y-4 text-[13px]">
           <p role="status" className="rounded-control bg-warn-soft px-3 py-2 text-warn-text">令牌仅显示一次，关闭后无法再次查看。请妥善保管接入命令。</p>
+          <p className="leading-5 text-ink-2">首次接入会从 GitHub 下载并安装与主控同版本的墨关。已安装的主机跳过下载。接入成功后会重启墨关服务。</p>
           <div className="flex flex-wrap items-center justify-between gap-2">
-            在目标业务主机执行
+            在目标 Linux 主机上以 root 或有 sudo 权限的用户执行
             <CopyButton text={result.command} what="接入命令" label="复制接入命令" />
           </div>
           <pre tabIndex={0} className="num rounded-control bg-code p-3 text-xs leading-5 break-all whitespace-pre-wrap">{result.command}</pre>
@@ -216,6 +217,7 @@ function JoinDialog({ onClose, onCreated }: { onClose: () => void; onCreated: ()
           if (created) onCreated()
         }}>
           <fieldset className="space-y-4" disabled={!!pending}>
+            <p className="text-[13px] leading-5 text-ink-2">目标主机需能通过 HTTPS 访问主控。全新主机将自动安装墨关，请确保可访问 GitHub，已安装 Bash、curl、tar，且 9443 和 8080 端口空闲。</p>
             <Field label="节点名称提示"><input className="input" name="name_hint" placeholder="选填" /></Field>
             <Field label="分组"><input className="input" name="group" placeholder="选填，例如 hk、us、prod" /></Field>
             <Field label="有效期（分钟）" hint="每条命令仅可接入一台主机，默认 15 分钟内有效。">

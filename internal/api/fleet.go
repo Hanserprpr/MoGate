@@ -132,6 +132,30 @@ func shellArg(v string) string {
 	return "'" + strings.ReplaceAll(v, "'", "'\\''") + "'"
 }
 
+func fleetJoinCommand(host, secret, pin, name, group string) string {
+	const repo = "Hanserprpr/MoGate"
+	const tag = "v" + model.Version
+	// Fetch the entire tagged installer before running it. Feeding bash via stdin
+	// prevents the installer from using offline assets in the caller's directory.
+	// mogate-ctl handles its own sudo escalation on existing and fresh installs.
+	command := `(ctl=/usr/local/bin/mogate-ctl; if [ ! -x "$ctl" ]; then ` +
+		`installer=$(curl -q -fsSL --proto '=https' --proto-redir '=https' https://raw.githubusercontent.com/` + repo + `/` + tag + `/deploy/install.sh) || exit 1; ` +
+		`[ -n "$installer" ] || { echo '安装脚本为空' >&2; exit 1; }; ` +
+		`set --; if [ "$(id -u)" != 0 ]; then set -- sudo --; fi; ` +
+		`printf '%s\n' "$installer" | "$@" bash -s -- --non-interactive --repo ` + repo + ` --version ` + tag +
+		`; fi && "$ctl" fleet join --hub ` + shellArg("https://"+host) + " --token " + shellArg(secret)
+	if pin != "" {
+		command += " --pin " + shellArg(pin)
+	}
+	if name != "" {
+		command += " --name=" + shellArg(name)
+	}
+	if group != "" {
+		command += " --group=" + shellArg(group)
+	}
+	return command + ")"
+}
+
 func (s *Server) createFleetToken(r *http.Request) (any, error) {
 	var in struct {
 		NameHint string `json:"name_hint"`
@@ -157,16 +181,7 @@ func (s *Server) createFleetToken(r *http.Request) (any, error) {
 		return nil, err
 	}
 	pin := s.certPin()
-	command := "sudo mogate-ctl fleet join --hub " + shellArg("https://"+r.Host) + " --token " + secret
-	if pin != "" {
-		command += " --pin " + shellArg(pin)
-	}
-	if tok.NameHint != "" {
-		command += " --name=" + shellArg(tok.NameHint)
-	}
-	if tok.Group != "" {
-		command += " --group=" + shellArg(tok.Group)
-	}
+	command := fleetJoinCommand(r.Host, secret, pin, tok.NameHint, tok.Group)
 	return fleetTokenResponse{ID: tok.ID, Token: secret, ExpiresAt: tok.ExpiresAt, HubCertPin: pin, Command: command}, nil
 }
 

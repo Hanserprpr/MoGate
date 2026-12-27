@@ -30,7 +30,7 @@
   - **Vibe Guard（AI 编程项目一键加固）**：一键封禁遗忘的调试/文档端点（`/swagger`、`/openapi.json`、`/debug/pprof`、`/metrics`）、封禁 SourceMap 与开发残留（`*.js.map`、`/.cursor/`、`docker-compose.yml`）、拦截 GraphQL Introspection、治理 AI 训练爬虫（GPTBot / ClaudeBot / Bytespider，保留 SEO）、以及反 AI Agent 高频试探自动熔断与生产隐匿规则响应头。
   - **响应防敏感信息泄漏（DLP）**：支持手机号、身份证、Luhn 银行卡、邮箱、OpenAI / Anthropic / Gemini / Supabase / Stripe / GitHub / AWS 密钥与报错堆栈自动脱敏或阻断；支持**仅检测 4xx/5xx 异常响应**与**路径排除**，完美兼容 `new-api` 等正常下发令牌的站点。
 - **反向代理与运维**：
-  - **多节点管理（Fleet）**。在主控生成一次性接入令牌，在远端主机执行 `sudo mogate-ctl fleet join`，按提示输入主控 HTTPS 地址和令牌。主控统一下发站点策略，节点间共享全局动态黑名单。
+  - **多节点管理（Fleet）**。在主控点击「接入新节点」，复制一次性命令到目标主机执行，即可自动安装并接入。主控统一下发站点策略，节点间共享全局动态黑名单。
   - **多上游负载均衡与主动健康检查**。支持权重、IP Hash、最少连接、会话保持、备用节点和有限重试。
   - **网站与网关策略**。按精确路径、前缀、正则和条件分流，配置静态目录、反向代理、URL 重写、CORS、外部认证、错误页、访问日志、压缩、缓存和双向 TLS。
   - **应用与四层转发**。对接 PHP-FPM、uWSGI、SCGI，单独建立 TCP、UDP 或按 TLS SNI 分流的转发规则。四层流量不经过 HTTP 防护。
@@ -79,6 +79,14 @@ sha256sum -c --ignore-missing SHA256SUMS && tar -xzf mogate-linux-amd64.tar.gz &
 ```
 
 也可以把独立的 `install.sh`、发布包和校验清单放在同一目录，执行 `sudo bash install.sh`。已安装 Cosign 时，还需放入同一版本的 `SHA256SUMS.sigstore.json` 并用 `--repo OWNER/REPO` 指定发布仓库。解压后的安装包可完全离线使用。安装完成后运行 `sudo mogate-ctl` 打开中文管理菜单。
+
+### 接入新节点
+
+从 v1.3.1 起，主控生成的接入命令支持自动安装。升级主控后，请重新生成命令，旧命令仍需预装墨关。
+
+通过目标主机可访问的 HTTPS 地址打开主控，在「接入新节点」中生成命令，以 root 或有 sudo 权限的用户在目标 Linux 主机执行。每条命令仅可接入一台主机，默认 15 分钟内有效。命令包含一次性令牌，请勿分享或粘贴到公开日志。
+
+若缺少 `/usr/local/bin/mogate-ctl`，命令会从 GitHub 下载主控版本对应的安装脚本和发布包，按上述在线安装要求完成无人值守安装。安装失败会停止接入。已有该工具的主机会跳过安装和升级，可离线安装后再执行接入命令。接入成功后墨关服务会重启，可用 `sudo mogate-ctl fleet status` 查看本机接入信息，并在主控确认节点在线和策略同步状态。
 
 ### 管理与升级
 

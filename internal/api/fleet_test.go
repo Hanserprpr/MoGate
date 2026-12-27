@@ -9,6 +9,9 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
@@ -76,7 +79,7 @@ func TestFleetRegistrationAuthAndAudit(t *testing.T) {
 	secret := tok["token"].(string)
 	exp, err := time.Parse(time.RFC3339Nano, tok["expires_at"].(string))
 	if err != nil || time.Until(exp) < 14*time.Minute || time.Until(exp) > 15*time.Minute ||
-		tok["hub_cert_pin"] != pin || !strings.Contains(tok["command"].(string), "sudo mogate-ctl fleet join --hub ") ||
+		tok["hub_cert_pin"] != pin || !strings.Contains(tok["command"].(string), "fleet join --hub ") ||
 		!strings.Contains(tok["command"].(string), secret) || !strings.Contains(tok["command"].(string), pin) {
 		t.Fatal("unexpected token expiry, pin or command")
 	}
@@ -302,6 +305,101 @@ func TestFleetSnapshotOwnershipAndApply(t *testing.T) {
 	for _, op := range []string{"POST /sites", "PATCH /sites/x/mode", "POST /rules/ip", "PUT /system/settings", "POST /system/backup/import", "POST /fleet/tokens", "DELETE /fleet/tokens/x", "PUT /fleet/nodes/x", "DELETE /fleet/nodes/x", "POST /events/x/ban-ip", "PUT /engines/semantic", "POST /emergency/enable"} {
 		method, path, _ := strings.Cut(op, " ")
 		agent.call(method, path, "{}", 403)
+	}
+}
+
+func TestFleetJoinCommand(t *testing.T) {
+	f := setup(t)
+	pin := strings.Repeat("ab", 32)
+	f.s.SetHubCertPin(pin)
+	tok := f.call("POST", "/fleet/tokens", `{"name_hint":"edge 'one' $(echo bad)","group":"--east; $HOME"}`, 200)
+	command := tok["command"].(string)
+	if !strings.Contains(command, "/usr/local/bin/mogate-ctl") || strings.Contains(command, "\n") {
+		t.Fatal("expected a single command using the installed CLI path")
+	}
+	for _, tc := range []struct {
+		mode, uid, actions string
+		ok                 bool
+	}{
+		{"fresh", "1000", "download sudo install join restart", true},
+		{"root", "0", "download install join restart", true},
+		{"installed", "0", "join restart", true},
+		{"partial", "0", "download", false},
+		{"empty", "0", "download", false},
+		{"failed", "0", "download install", false},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			dir := t.TempDir()
+			write := func(name, body string) {
+				t.Helper()
+				if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			write("id", "#!/bin/sh\necho "+tc.uid+"\n")
+			write("sudo", `#!/bin/sh
+echo sudo >> actions
+if [ "$1" = -- ]; then shift; fi
+exec "$@"
+`)
+			write("curl", `#!/bin/sh
+echo download >> actions
+case "$*" in *"https://raw.githubusercontent.com/Hanserprpr/MoGate/v$VERSION/deploy/install.sh") ;; *) exit 2 ;; esac
+if [ "$MODE" = empty ]; then exit 0; fi
+cat installer
+if [ "$MODE" = partial ]; then exit 22; fi
+`)
+			write("installer", `echo install >> actions
+[[ " $* " == *" --non-interactive "* && " $* " == *" --version v$VERSION "* ]] || exit 2
+cp cli mogate-ctl
+if [[ $MODE == failed ]]; then exit 1; fi
+`)
+			// Exercise the real argument parser without touching the system service.
+			write("cli", `#!/usr/bin/env bash
+source "$CTL_SOURCE"
+configure() {
+    echo join >> actions
+    printf '%s\n' "$@" > args
+    cat > token
+}
+service_action() { echo "$1" >> actions; }
+[[ $1 == fleet ]] || exit 2
+shift
+fleet_cmd "$@"
+`)
+			if tc.mode == "installed" {
+				if err := os.Rename(filepath.Join(dir, "cli"), filepath.Join(dir, "mogate-ctl")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			source, err := filepath.Abs("../../deploy/mogate-ctl")
+			if err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command("sh", "-c", strings.ReplaceAll(command, "/usr/local/bin/mogate-ctl", "./mogate-ctl"))
+			cmd.Dir = dir
+			cmd.Env = []string{"PATH=" + dir + ":/usr/bin:/bin", "MODE=" + tc.mode, "CTL_SOURCE=" + source, "VERSION=" + model.Version}
+			out, err := cmd.CombinedOutput()
+			if (err == nil) != tc.ok || strings.Contains(string(out), tok["token"].(string)) {
+				t.Fatalf("unexpected command status or leaked token: %v", err)
+			}
+			read := func(name string) string {
+				t.Helper()
+				data, err := os.ReadFile(filepath.Join(dir, name))
+				if err != nil {
+					t.Fatal(err)
+				}
+				return strings.TrimSpace(string(data))
+			}
+			if got := strings.ReplaceAll(read("actions"), "\n", " "); got != tc.actions {
+				t.Fatalf("actions = %q, want %q", got, tc.actions)
+			}
+			want := []string{"-fleet-join", "-fleet-hub", "https://example.com", "-fleet-token-stdin",
+				"-fleet-pin", pin, "-fleet-name", "edge 'one' $(echo bad)", "-fleet-group", "--east; $HOME"}
+			if tc.ok && (read("args") != strings.Join(want, "\n") || read("token") != tok["token"]) {
+				t.Fatal("CLI received incorrect arguments or token")
+			}
+		})
 	}
 }
 
