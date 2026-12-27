@@ -1,0 +1,59 @@
+/* 以列表实际可用宽度决定排版，侧栏折叠和展开都能自适应。 */
+.events-next { container-type: inline-size }
+.events-filters { grid-template-columns: 1.6fr 1fr 1fr auto }
+.events-next .input { min-width: 0; max-width: 100%; text-overflow: ellipsis }
+.events-table.tbl th { background: var(--bg-subtle); color: var(--text-secondary) }
+.events-table.tbl td { padding-block: 11px; overflow-wrap: anywhere }
+.events-table tr:focus-within { background: var(--bg-row-hover) }
+.events-table .events-time > span { display: block; white-space: nowrap }
+.events-table .events-ip > span { display: grid; gap: 2px; white-space: normal }
+.events-table .events-engine > span:first-child, .events-table .attack-tag { white-space: normal }
+.events-table .events-kind .attack-tag { max-width: 100% }
+.events-table .events-engine svg { flex-shrink: 0 }
+.events-table .events-target button { min-height: 20px }
+
+@container (max-width: 54rem) {
+  .events-table.tbl, .events-table tbody { display: block }
+  .events-table thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden }
+  .events-table tbody tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr) auto;
+    grid-template-areas:
+      "ip kind action"
+      "time engine action"
+      "target target target";
+    align-items: center;
+    gap: 6px 12px;
+    padding: 14px 18px;
+    border-top: 1px solid var(--border-subtle);
+  }
+  .events-table.tbl tbody tr:first-child { border: 0 }
+  .events-table.tbl tbody tr td { display: block; min-width: 0; padding: 0; border: 0 }
+  .events-table .events-time { grid-area: time; color: var(--text-secondary) }
+  .events-table .events-time > span { display: inline-block; margin-right: 6px }
+  .events-table .events-ip { grid-area: ip }
+  .events-table .events-ip > span { display: flex; flex-wrap: wrap; column-gap: 8px }
+  .events-table .events-kind { grid-area: kind }
+  .events-table .events-engine { grid-area: engine }
+  .events-table.tbl tbody tr .events-engine { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center }
+  .events-table .events-action { grid-area: action; align-self: start }
+  .events-table .events-target { grid-area: target; margin-top: 3px }
+}
+@container (max-width: 42rem) {
+  .events-filters { grid-template-columns: repeat(2, minmax(0, 1fr)) }
+}
+@container (max-width: 32rem) {
+  .events-table tbody tr {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      "ip action"
+      "time action"
+      "kind kind"
+      "target target"
+      "engine engine";
+    padding: 14px;
+  }
+  .events-table .events-target { margin-top: 0 }
+  .events-table .events-target button { margin-top: 0 }
+  .events-table .events-engine { color: var(--text-secondary) }
+}

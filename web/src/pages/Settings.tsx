@@ -1,4 +1,4 @@
-import { BellRing, Cpu, FileCode2, KeyRound, ScrollText, Send, ShieldCheck } from 'lucide-react'
+import { BellRing, Cpu, DatabaseBackup, FileCode2, Globe, KeyRound, ScrollText, Send, ShieldCheck, SlidersHorizontal } from 'lucide-react'
 import { Activity, useEffect, useRef, useState, type ReactNode } from 'react'
 import { useLocation, useSearchParams } from 'react-router-dom'
 import { PasswordForm } from '../components/PasswordForm'
@@ -22,11 +22,11 @@ import { RealIP } from './settings/RealIP'
 import { AdminAllowIPs, HeaderPrivacy, TransportHardening, TwoFactor } from './settings/Security'
 
 const SECTIONS = [
-  { value: 'general', label: '常规设置' },
-  { value: 'network', label: '网络与证书', adminOnly: true },
-  { value: 'security', label: '账号与安全' },
-  { value: 'integrations', label: '告警与监控', adminOnly: true },
-  { value: 'maintenance', label: '集群与备份', adminOnly: true },
+  { value: 'general', label: '常规设置', icon: SlidersHorizontal },
+  { value: 'network', label: '网络与证书', icon: Globe, adminOnly: true },
+  { value: 'security', label: '账号与安全', icon: ShieldCheck },
+  { value: 'integrations', label: '告警与监控', icon: BellRing, adminOnly: true },
+  { value: 'maintenance', label: '集群与备份', icon: DatabaseBackup, adminOnly: true },
 ]
 
 export default function SettingsPage() {
@@ -43,7 +43,8 @@ export default function SettingsPage() {
   const [params, setParams] = useSearchParams()
   const options = SECTIONS.filter((item) => admin || !item.adminOnly)
   const requested = hash === '#acme' ? 'network' : hash === '#password' ? 'security' : params.get('section')
-  const section = options.find((item) => item.value === requested)?.value ?? 'general'
+  const { value: section, icon: SectionIcon } = options.find((item) => item.value === requested) ?? SECTIONS[0]
+  const switchSection = (section: string) => setParams({ section }, { replace: true })
   const onSaved = (next: Settings) => q.setData(() => next)
   const password = useRef<HTMLDivElement>(null)
 
@@ -61,13 +62,28 @@ export default function SettingsPage() {
 
   return (
     <div className="module-stack">
-      <Segmented
-        className="max-sm:flex-wrap max-sm:[&>button]:flex-[1_0_30%] sm:self-start"
-        label="设置分区"
-        value={section}
-        options={options}
-        onChange={(section) => setParams({ section }, { replace: true })}
-      />
+      <div>
+        <label className="flex items-center gap-3 sm:hidden">
+          <span className="shrink-0 font-medium text-ink-2">设置分区</span>
+          <span className="relative min-w-0 flex-1">
+            <SectionIcon size={17} aria-hidden className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-accent-text" />
+            <select className="input min-h-11! pl-10! font-medium" value={section} onChange={(e) => switchSection(e.target.value)}>
+              {options.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}
+            </select>
+          </span>
+        </label>
+        <Segmented
+          className="max-sm:hidden sm:max-w-full sm:flex-wrap sm:gap-1 sm:p-1 sm:[&>button]:min-h-9 sm:max-lg:[&>button]:min-h-11"
+          label="设置分区"
+          value={section}
+          options={options.map(({ value, label, icon: Icon }) => ({
+            value,
+            label: <span className="flex items-center gap-2"><Icon className="max-lg:hidden" size={15} aria-hidden />{label}</span>,
+          }))}
+          tone={() => 'bg-(--bg-selected) text-accent-text shadow-xs'}
+          onChange={switchSection}
+        />
+      </div>
       {section === 'general' && <Resources />}
       {section === 'security' && !readOnly && (
         <div className="grid items-start gap-4 lg:grid-cols-2">
@@ -139,14 +155,22 @@ const level = (percent: number): Level =>
       ? { label: '偏高', color: '--status-warning', text: 'text-warn-text' }
       : { label: '正常', color: '--accent-primary', text: 'text-accent-text' }
 
-/** 240° 弧形仪表 */
+/** 桌面保留弧形表盘，窄屏用同一份读数显示横向用量条。 */
 function Gauge({ label, percent, value, detail }: { label: string; percent: number; value: string; detail: ReactNode }) {
   const p = Math.min(100, Math.max(0, percent))
   const l = level(p)
+  const meter = {
+    role: 'meter',
+    'aria-label': label,
+    'aria-valuemin': 0,
+    'aria-valuemax': 100,
+    'aria-valuenow': Math.round(p),
+    'aria-valuetext': `${value}，${l.label}`,
+  }
   const arc = 'M 13.6 72 A 42 42 0 1 1 86.4 72'
   return (
-    <div className="flex items-center gap-4">
-      <svg viewBox="4 6 92 72" className="w-28 shrink-0" role="meter" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(p)} aria-valuetext={`${value}，${l.label}`}>
+    <div className="min-w-0 sm:flex sm:items-center sm:gap-4">
+      <svg viewBox="4 6 92 72" className="hidden w-28 shrink-0 sm:block" {...meter}>
         <path d={arc} fill="none" stroke="var(--bg-subtle)" strokeWidth="5" strokeLinecap="round" />
         {p > 0 && (
           <path
@@ -160,14 +184,20 @@ function Gauge({ label, percent, value, detail }: { label: string; percent: numb
             className="transition-[stroke-dasharray] duration-200"
           />
         )}
-        <text x="50" y="57" textAnchor="middle" className="num fill-ink font-semibold" fontSize="17">
+        <text x="50" y="57" textAnchor="middle" className="num fill-ink font-semibold" fontSize={Math.min(17, 116 / value.length)}>
           {value}
         </text>
       </svg>
       <div className="min-w-0">
-        <h3 className="text-[13px] font-medium">{label}</h3>
-        <p className={`text-[13px] ${l.text}`}>{l.label}</p>
-        <p className="num text-xs text-ink-2">{detail}</p>
+        <div className="flex flex-wrap items-center gap-x-2 text-[13px]">
+          <h3 className="font-medium">{label}</h3>
+          <span className={l.text}>{l.label}</span>
+          <span className="num ml-auto font-semibold sm:hidden">{value}</span>
+        </div>
+        <div className="my-2 h-1.5 overflow-hidden rounded-full bg-subtle sm:hidden" {...meter}>
+          <div className="h-full rounded-full" style={{ width: `${p}%`, background: `var(${l.color})` }} />
+        </div>
+        <p className="num mt-1 text-xs text-ink-2 [overflow-wrap:anywhere]">{detail}</p>
       </div>
     </div>
   )
@@ -175,7 +205,7 @@ function Gauge({ label, percent, value, detail }: { label: string; percent: numb
 
 function Resources() {
   const q = useQuery<Health>('/system/health', { interval: 5000 })
-  const metrics = useLive((s) => s.metrics)
+  const metrics = useLive((s) => s.status === 'online' ? s.metrics : null)
   return (
     <Panel title="系统资源" icon={Cpu}>
       <Async q={q} skeleton={<Skeleton className="h-40" />}>
@@ -192,15 +222,15 @@ function Resources() {
           return (
             <>
               <div className="grid gap-5 sm:grid-cols-2 xl:grid-cols-3">
-                <Gauge label="CPU 使用率" percent={cpu} value={`${dec1(cpu)}%`} detail="每 2 秒更新" />
+                <Gauge label="CPU 使用率" percent={cpu} value={`${dec1(cpu)}%`} detail={metrics ? '实时监控' : '每 5 秒刷新'} />
                 <Gauge label="主机内存" percent={share(h.mem_used_mb)} value={`${dec1(share(h.mem_used_mb))}%`} detail={`${mb(h.mem_used_mb)} / ${mb(h.mem_total_mb)}`} />
                 <Gauge label="WAF 进程内存" percent={share(rss)} value={mb(rss)} detail={`占主机 ${dec1(share(rss))}%`} />
               </div>
               <dl className="mt-5 grid grid-cols-2 gap-x-4 gap-y-3 border-t border-line pt-4 lg:grid-cols-4">
                 {facts.map(([k, v]) => (
-                  <div key={k}>
+                  <div key={k} className="min-w-0">
                     <dt className="text-xs text-ink-2">{k}</dt>
-                    <dd className="num text-[15px] font-semibold">{v}</dd>
+                    <dd className="num mt-1 text-[15px] font-semibold [overflow-wrap:anywhere]">{v}</dd>
                   </div>
                 ))}
               </dl>
@@ -310,10 +340,10 @@ function BlockPageEditor({ settings }: { settings: Settings }) {
 
   return (
     <Panel title="访客页面与 403 拦截页" icon={FileCode2} color="--status-danger" bodyClass="">
-      <div className="grid lg:grid-cols-2">
+      <div className="grid grid-cols-1 lg:grid-cols-2">
         <form
           ref={form.ref}
-          className="flex flex-col gap-4 border-line p-5 max-lg:border-b lg:border-r"
+          className="flex min-w-0 flex-col gap-4 border-line p-4 max-lg:border-b sm:p-5 lg:border-r"
           onSubmit={(e) => {
             e.preventDefault()
             void form.submit(save, '访客页面设置已保存并生效')
@@ -377,10 +407,10 @@ function BlockPageEditor({ settings }: { settings: Settings }) {
           </div>
           <SaveBar form={form} label="保存访客页面设置" />
         </form>
-        <div className="flex min-h-96 flex-col p-5">
+        <div className="flex min-h-96 min-w-0 flex-col p-4 sm:p-5">
           <h3 className="mb-2 text-[13px] font-medium text-ink-2">预览</h3>
           <div className="flex flex-1 overflow-hidden rounded-control border border-line-strong">
-            <iframe title="拦截页预览" sandbox="" srcDoc={html} className="w-full flex-1 bg-white" />
+            <iframe title="拦截页预览" sandbox="" srcDoc={html} className="min-w-0 flex-1 bg-white" />
           </div>
         </div>
       </div>

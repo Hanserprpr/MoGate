@@ -1,5 +1,5 @@
 import { useSites } from '../components/SiteSelect'
-import { ScrollText } from 'lucide-react'
+import { Globe, ScrollText } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { ActionTag, AttackTag } from '../components/badges'
@@ -7,7 +7,8 @@ import { useFleet } from '../components/Layout'
 import { OnboardingModal } from '../components/OnboardingModal'
 import { useAccess } from '../lib/access'
 import { ForensicDrawer } from '../components/ForensicDrawer'
-import { Async, Empty, Panel, Segmented, Skeleton, SkeletonRows } from '../components/ui'
+import { Async, Badge, Empty, Panel, Segmented, Skeleton, SkeletonRows } from '../components/ui'
+import { MODES } from '../lib/meta'
 import { qs } from '../lib/api'
 import { dec1, dec2, shortDateTime } from '../lib/format'
 import type { EngineMap } from '../lib/engines'
@@ -40,7 +41,7 @@ export default function Dashboard() {
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-end gap-2">
         {(!!nodes.length || nodeId) && (
-          <label className="flex items-center justify-end gap-2 text-[13px] whitespace-nowrap text-ink-2">
+          <label className="flex mr-auto min-w-0 items-center gap-2 text-[13px] whitespace-nowrap text-ink-2">
             节点视图
             <select aria-label="节点视图" className="input min-w-0 w-auto! max-w-56 text-[13px]!" value={nodeId} onChange={(e) => {
               const next = new URLSearchParams(params)
@@ -70,7 +71,8 @@ function OverviewView({ nodeId, range }: { nodeId: string; range: Range }) {
   const q = useQuery<Overview>(`/dashboard/overview${qs({ range, node_id: nodeId })}`, { interval: 15_000, resetOnChange: true })
   const engines = useQuery<EngineMap>('/engines', { interval: 60_000 })
   const recent = useQuery<EventPage>(`/events${qs({ page: 1, page_size: 30, node_id: nodeId })}`, { interval: nodeId ? 15_000 : undefined })
-  const { data: siteData, reload: reloadSites } = useSites(30_000)
+  const siteQuery = useSites(30_000)
+  const { data: siteData, reload: reloadSites } = siteQuery
   const sites = siteData?.items ?? undefined
   const scopedSites = nodeId ? sites?.filter((s) => s.node_id === '*' || (s.node_id || 'local') === nodeId) : sites
   const { readOnly } = useAccess()
@@ -119,15 +121,39 @@ function OverviewView({ nodeId, range }: { nodeId: string; range: Range }) {
             </div>
             <div className="grid gap-4 xl:grid-cols-12">
               <Traffic d={d} range={range} remote={!!nodeId && nodeId !== 'local'} />
+              <GeoPanel d={d} rangeLabel={rangeLabel} />
               {nodeId ? <NodeEvents recent={recent} eventsURL={eventsURL} onOpen={setOpenId} />
-                : <Stream initial={recent.data?.items ?? []} loading={recent.loading && !recent.data} onOpen={setOpenId} />}
+                : <Stream eventsURL={eventsURL} initial={recent.data?.items ?? []} loading={recent.loading && !recent.data} onOpen={setOpenId} />}
+              <Panel title="防护站点" icon={Globe} className="xl:col-span-4" bodyClass="max-h-[400px] overflow-y-auto"
+                actions={<Link to="/sites" className="inline-flex min-h-11 items-center text-[13px] text-accent-text">全部站点</Link>}>
+                <Async q={siteQuery} skeleton={<SkeletonRows rows={4} />}>
+                  {() => scopedSites?.length ? (
+                    <ul className="divide-y divide-line">
+                      {scopedSites.map((s) => (
+                        <li key={s.id}>
+                          <Link to={'/events' + qs({ site_id: s.id, node_id: nodeId, range })}
+                            className="flex items-center gap-3 px-5 py-3 -outline-offset-2 hover:bg-hover">
+                            <span className="mr-auto min-w-0">
+                              <span className="block truncate text-sm font-medium">{s.name}</span>
+                              <span className="num mt-1 block truncate text-xs text-ink-2">{s.domains?.[0] || '*'}:{s.listen_port}</span>
+                            </span>
+                            <Badge tone={!s.enabled ? 'neutral' : s.mode === 'protect' ? 'accent' : 'warn'}>
+                              {s.enabled ? MODES.find((m) => m.value === s.mode)?.label : '已停用'}
+                            </Badge>
+                            <span className="shrink-0 text-xs text-accent-text">日志<span className="sr-only"> · {s.name}</span></span>
+                          </Link>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : <Empty icon={Globe} title="当前范围暂无防护站点" />}
+                </Async>
+              </Panel>
             </div>
             <Pipeline eventsURL={eventsURL} d={d} engines={engines.data} sites={scopedSites} rangeLabel={rangeLabel} />
             <div className="grid gap-4 lg:grid-cols-2 min-[87.5rem]:grid-cols-3">
               <Contribution d={d} />
               <AttackTypes d={d} eventsURL={eventsURL} />
               <Threats d={d} eventsURL={eventsURL} onBanned={q.reload} />
-              <GeoPanel d={d} rangeLabel={rangeLabel} />
             </div>
           </>
         )}
@@ -147,7 +173,7 @@ function OverviewView({ nodeId, range }: { nodeId: string; range: Range }) {
 // 全网实时流会合并未筛选的 SSE 事件，单节点视图只展示服务端按节点筛选的结果。
 function NodeEvents({ recent, eventsURL, onOpen }: { recent: ReturnType<typeof useQuery<EventPage>>; eventsURL: string; onOpen: (id: string) => void }) {
   return (
-    <Panel title="近期攻击事件" icon={ScrollText} className="xl:col-span-4" bodyClass="h-[400px] overflow-y-auto"
+    <Panel title="近期攻击事件" icon={ScrollText} className="xl:col-span-8" bodyClass="h-[400px] overflow-y-auto"
       actions={<Link className="text-[13px] text-accent-text" to={eventsURL}>查看日志</Link>}>
       <Async q={recent} skeleton={<div className="p-5"><SkeletonRows rows={7} /></div>}>
         {({ items }) => items?.length ? (

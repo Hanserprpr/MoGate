@@ -79,12 +79,12 @@ function GlobalRule({ rule, onSaved }: { rule: GeoRuleConfig; onSaved: (next: Ge
         }}
       >
         <div className="flex flex-wrap items-center gap-3 rounded-control border border-accent/40 bg-accent-soft px-5 py-3">
-          <div className="min-w-56 flex-1">
+          <div className="min-w-0 basis-56 grow">
             <p className="text-sm font-semibold">业务只面向国内用户？</p>
             <p className="text-[13px] text-ink-2">一键切换为白名单，只放行中国大陆和内网。</p>
           </div>
           <Button variant="primary" icon={ShieldCheck} loading={!!pending} onClick={mainlandOnly}>
-            仅允许中国大陆访问（一键屏蔽海外）
+            仅允许中国大陆访问
           </Button>
         </div>
         <GeoFields value={f} errors={form.errors} onChange={set} />

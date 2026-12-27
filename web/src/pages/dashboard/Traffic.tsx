@@ -1,6 +1,6 @@
 import type { EChartsCoreOption } from 'echarts/core'
 import { Activity, Crosshair, ShieldCheck } from 'lucide-react'
-import { useCallback, useMemo } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import { openDrill } from '../../components/DrillModal'
 import { EChart, tooltipStyle, type ChartInk } from '../../components/EChart'
 import { Button, Empty, Panel } from '../../components/ui'
@@ -13,7 +13,8 @@ export function Traffic({ d, range, remote }: { d: Overview; range: Range; remot
   const { points, step } = useMemo(() => bucketize(d.timeline ?? [], range), [d.timeline, range])
   const unit = bucketLabel(step)
   const peak = points.reduce<Bucket | null>((m, p) => (p.requests > (m?.requests ?? 0) ? p : m), null)
-  const build = useCallback((t: ChartInk) => trafficOption(t, points, range, unit), [points, range, unit])
+  const [dual, setDual] = useState(true)
+  const build = useCallback((t: ChartInk) => trafficOption(t, points, range, unit, dual), [points, range, unit, dual])
   const empty = d.kpi.total_requests === 0
 
   return (
@@ -21,26 +22,31 @@ export function Traffic({ d, range, remote }: { d: Overview; range: Range; remot
       className="xl:col-span-8"
       title="流量与拦截趋势"
       icon={Activity}
-      bodyClass="p-5"
+      bodyClass="px-3 pb-4 sm:px-5"
       actions={
-        d.traffic_state !== 'unavailable' && !empty &&
-        peak && (
-          <p className="text-xs text-ink-2">
-            峰值 <span className="num text-ink">{int(peak.requests)}</span> 次/{unit}，<span className="num text-ink">{clock(peak.t).slice(0, 5)}</span>
-          </p>
+        d.traffic_state !== 'unavailable' && !empty && (
+          <div className="flex items-center gap-3">
+            {peak && <p className="hidden text-xs text-ink-2 sm:block">
+              峰值 <span className="num text-ink">{int(peak.requests)}</span> 次/{unit}，<span className="num text-ink">{clock(peak.t).slice(0, 5)}</span>
+            </p>}
+            <button type="button" aria-label="双轴显示" aria-pressed={dual} onClick={() => setDual(!dual)}
+              className="min-h-9 rounded-control border border-line px-3 text-[13px] hover:bg-hover max-md:min-h-11 aria-pressed:bg-accent-soft aria-pressed:text-accent-text">
+              双轴
+            </button>
+          </div>
         )
       }
     >
       {d.traffic_state === 'unavailable' ? (
-        <div className="h-[360px]">
+        <div className="h-[240px] sm:h-[320px]">
           <Empty icon={Activity} title="流量暂无数据">请确认节点在线并已升级到 v1.5.3 或更高版本。首次同步完成后会自动更新。</Empty>
         </div>
       ) : empty && (remote || d.traffic_state === 'partial') ? (
-        <div className="h-[360px]">
+        <div className="h-[240px] sm:h-[320px]">
           <Empty icon={Activity} title="所选时段内没有请求">已上报的流量为零，可以切换时间范围查看。</Empty>
         </div>
       ) : empty ? (
-        <div className="h-[360px]">
+        <div className="h-[240px] sm:h-[320px]">
           <Empty
             icon={ShieldCheck}
             title="这段时间还没有流量"
@@ -58,7 +64,7 @@ export function Traffic({ d, range, remote }: { d: Overview; range: Range; remot
       ) : (
         <EChart
           build={build}
-          className="h-[360px] w-full"
+          className="h-[240px] sm:h-[320px] w-full"
           label={`总流量与拦截量趋势，共 ${int(d.kpi.total_requests)} 次请求，拦截 ${int(d.kpi.blocked_requests)} 次`}
         />
       )}
@@ -73,8 +79,8 @@ function tick(t: number, range: Range) {
   return range === '7d' ? `${pad(x.getMonth() + 1)}-${pad(x.getDate())} ${hm}` : hm
 }
 
-function trafficOption(t: ChartInk, points: Bucket[], range: Range, unit: string): EChartsCoreOption {
-  const cyan = t.color('--accent-cyber')
+function trafficOption(t: ChartInk, points: Bucket[], range: Range, unit: string, dual: boolean): EChartsCoreOption {
+  const cyan = t.color('--accent-primary')
   const red = t.color('--status-danger')
   const series = (name: string, v: string, data: number[]) => ({
     type: 'line',
@@ -89,6 +95,14 @@ function trafficOption(t: ChartInk, points: Bucket[], range: Range, unit: string
     lineStyle: { width: 2 },
     areaStyle: { color: t.fade(v, 0.12) },
     emphasis: { itemStyle: { color: t.color(v), borderColor: t.surface, borderWidth: 2 }, lineStyle: { width: 2 } },
+  })
+  const axis = (right: boolean) => ({
+    type: 'value',
+    min: 0,
+    minInterval: 1,
+    splitNumber: 4,
+    splitLine: { show: !right, lineStyle: { color: t.line, type: 'dashed' } },
+    axisLabel: { color: right ? red : t.muted, fontFamily: t.mono, fontSize: 11, formatter: compact },
   })
   return {
     grid: { left: 4, right: 18, top: 40, bottom: 4, containLabel: true },
@@ -113,18 +127,10 @@ function trafficOption(t: ChartInk, points: Bucket[], range: Range, unit: string
       axisTick: { show: false },
       axisLabel: { color: t.muted, fontFamily: t.mono, fontSize: 11, hideOverlap: true },
     },
-    // 拦截量是总流量的一部分且单位相同，共用一条纵轴才能直接比较
-    yAxis: {
-      type: 'value',
-      min: 0,
-      minInterval: 1,
-      splitNumber: 4,
-      splitLine: { lineStyle: { color: t.line, type: 'dashed' } },
-      axisLabel: { color: t.muted, fontFamily: t.mono, fontSize: 11, formatter: compact },
-    },
+    yAxis: dual ? [axis(false), axis(true)] : [axis(false)],
     series: [
-      series('总流量', '--accent-cyber', points.map((p) => p.requests)),
-      series('拦截量', '--status-danger', points.map((p) => p.blocked)),
+      series(dual ? '总流量（左轴）' : '总流量', '--accent-primary', points.map((p) => p.requests)),
+      { ...series(dual ? '拦截量（右轴）' : '拦截量', '--status-danger', points.map((p) => p.blocked)), yAxisIndex: dual ? 1 : 0 },
     ],
   }
 }

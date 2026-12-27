@@ -1,4 +1,4 @@
-import { Ban, Check, ShieldPlus, Terminal } from 'lucide-react'
+import { Ban, Check, Server, ShieldPlus, Terminal } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
 import { WriteOnly } from '../lib/access'
 import { api } from '../lib/api'
@@ -15,18 +15,32 @@ import { Badge, Bar, Button, CopyButton, cx, ErrorState, Field, SkeletonRows, to
 
 type Scope = 'rule_path' | 'ip' | 'path'
 
-export function ForensicDrawer({ id, onClose, onChanged }: { id: string; onClose: () => void; onChanged?: () => void }) {
+export function ForensicDrawer({ id, nodeName, onClose, onChanged }: {
+  id: string
+  nodeName?: string
+  onClose: () => void
+  onChanged?: () => void
+}) {
   const q = useQuery<AttackEventDetail>(`/events/${encodeURIComponent(id)}`)
   const { pending, run } = useAction()
   const [whitelisting, setWhitelisting] = useState(false)
   const [bannedFor, setBannedFor] = useState<string | null>(null)
   const e = q.data
+  const source = e?.node_name || nodeName
 
   const ban = async (seconds: number, label: string) => {
+    if (!e || pending) return
+    const confirmed = await confirmAction({
+      title: '确认封禁 IP？',
+      body: `在所有站点封禁 ${e.client_ip}（${label}）。共用该出口的其他访客也将被拦截。`,
+      action: '确认封禁',
+      danger: true,
+    })
+    if (!confirmed) return
     const ok = await run(
       'ban',
-      () => api.post(`/events/${encodeURIComponent(id)}/ban-ip`, { duration_seconds: seconds, reason: `攻击日志封禁：${attackLabel(e!.attack_type)}` }),
-      `已封禁 ${e!.client_ip}（${label}）`,
+      () => api.post(`/events/${encodeURIComponent(id)}/ban-ip`, { duration_seconds: seconds, reason: `攻击日志封禁：${attackLabel(e.attack_type)}` }),
+      `已封禁 ${e.client_ip}（${label}）`,
     )
     if (ok) {
       setBannedFor(label)
@@ -44,12 +58,13 @@ export function ForensicDrawer({ id, onClose, onChanged }: { id: string; onClose
       toolbar={
         e && (
           <div className="flex flex-wrap items-center gap-2">
-            <div className="mr-auto flex items-center gap-2 max-sm:w-full">
+            <div className="mr-auto flex min-w-0 flex-wrap items-center gap-2 max-sm:w-full">
               <ActionTag action={e.action} />
-              <span className="text-[13px] text-ink-2">{e.site_name || '未关联站点'}</span>
+              <span className="min-w-0 text-[13px] text-ink-2 [overflow-wrap:anywhere]">{e.site_name || '未关联站点'}</span>
+              {source && <Badge icon={Server}><span className="max-w-36 truncate" title={source}><span className="sr-only">来源节点 </span>{source}</span></Badge>}
             </div>
             <WriteOnly>
-              <Button icon={ShieldPlus} onClick={() => setWhitelisting(true)}>
+              <Button icon={ShieldPlus} disabled={!!pending} onClick={() => setWhitelisting(true)}>
                 一键加白
               </Button>
               <Menu
@@ -84,8 +99,8 @@ export function ForensicDrawer({ id, onClose, onChanged }: { id: string; onClose
 function Fact({ label, children, wide }: { label: string; children: ReactNode; wide?: boolean }) {
   return (
     <div className={cx('min-w-0', wide && 'col-span-full')}>
-      <dt className="text-xs text-ink-3">{label}</dt>
-      <dd className="text-sm [overflow-wrap:anywhere]">{children}</dd>
+      <dt className="mb-1 text-xs text-ink-2">{label}</dt>
+      <dd className="text-sm [overflow-wrap:anywhere] [&>span]:max-w-full [&>span]:flex-wrap [&>span]:whitespace-normal">{children}</dd>
     </div>
   )
 }
@@ -98,7 +113,10 @@ function Report({ e }: { e: AttackEventDetail }) {
   return (
     <div className="space-y-5">
       <section aria-label="引擎判定">
-        <dl className="card grid grid-cols-2 gap-x-4 gap-y-3 p-4 sm:grid-cols-4" style={tone(engineMeta(e.engine).color)}>
+        <dl className="card grid grid-cols-2 gap-4 p-4 sm:grid-cols-4" style={tone(engineMeta(e.engine).color)}>
+          <Fact label="请求目标" wide>
+            <span className="num text-[13px]"><strong className="text-cyber-text">{e.method}</strong> {e.host}{e.uri}</span>
+          </Fact>
           <Fact label="命中引擎">
             <EngineTag engine={e.engine} full />
           </Fact>
@@ -124,7 +142,7 @@ function Report({ e }: { e: AttackEventDetail }) {
               </span>
             </Fact>
           )}
-          <Fact label="来源">
+          <Fact label="来源" wide>
             <IpTag ip={e.client_ip} country={e.country} />
           </Fact>
           <Fact label="User-Agent" wide>
@@ -140,7 +158,7 @@ function Report({ e }: { e: AttackEventDetail }) {
       </section>
 
       <section aria-labelledby="raw-title" className="overflow-hidden rounded-card border border-line">
-        <header className="flex flex-wrap items-center gap-2 border-b border-line px-4 py-2">
+        <header className="flex flex-wrap items-center gap-2 border-b border-line bg-surface px-4 py-2">
           <h3 id="raw-title" className="mr-auto flex items-center gap-2 text-[13px] font-semibold max-sm:w-full">
             <Terminal size={14} className="text-ink-2" aria-hidden />
             原始 HTTP 请求
@@ -240,7 +258,7 @@ function WhitelistModal({ e, onClose, onDone }: { e: AttackEventDetail; onClose:
   const scopes: { value: Scope; label: string; hint: string }[] = [
     { value: 'rule_path', label: '仅此规则在此路径', hint: `规则 ${e.rule_id || '—'} 不再检查 ${path}，影响最小` },
     { value: 'path', label: '整个路径', hint: `${path} 跳过全部检测规则` },
-    { value: 'ip', label: '来源 IP', hint: `${e.client_ip} 的所有请求直接放行` },
+    { value: 'ip', label: '来源 IP', hint: `所有站点将直接放行来自 ${e.client_ip} 的请求` },
   ]
   const [scope, setScope] = useState<Scope>(e.rule_id ? 'rule_path' : 'path')
   const [note, setNote] = useState('误报加白')
@@ -267,7 +285,7 @@ function WhitelistModal({ e, onClose, onDone }: { e: AttackEventDetail; onClose:
   return (
     <Dialog
       title="一键加白"
-      subtitle="命中白名单的请求将不再被拦截"
+      subtitle={scope === 'ip' ? '来源 IP 加白对所有站点生效' : `路径加白仅作用于站点「${e.site_name || e.site_id || '未关联站点'}」`}
       width="30rem"
       onClose={() => !pending && onClose()}
       footer={

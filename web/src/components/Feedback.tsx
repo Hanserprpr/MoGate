@@ -8,9 +8,11 @@ import { Button, IconButton } from './ui'
 export function Toaster() {
   const toasts = toastStore.use((t) => t)
   const dialog = dialogStack.use((s) => s.at(-1))
+  // 窄屏导航将提示放在菜单和账号之间，避免覆盖可点击项。
+  const slot = dialog?.querySelector('[data-toast-slot]')
   // 弹窗内上移，避免盖住底部的提交按钮
   return createPortal(
-    <div className={`${dialog ? 'bottom-20' : 'bottom-4'} pointer-events-none fixed inset-x-3 z-50 flex flex-col items-center gap-2 sm:inset-x-auto sm:right-4 sm:items-end`}>
+    <div className={`${slot ? 'empty:hidden py-2' : 'fixed inset-x-3 z-50 sm:inset-x-auto sm:right-4 sm:items-end ' + (dialog ? 'bottom-20' : 'bottom-4')} pointer-events-none flex flex-col items-center gap-2`}>
       {toasts.map((t) => (
         <div
           key={t.id}
@@ -27,7 +29,7 @@ export function Toaster() {
         </div>
       ))}
     </div>,
-    dialog ?? document.body,
+    slot ?? dialog ?? document.body,
   )
 }
 
