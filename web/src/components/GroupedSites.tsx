@@ -2,7 +2,8 @@ import { ChevronDown, ChevronsDownUp, ChevronsUpDown, ListChecks } from 'lucide-
 import { useId, useState, type ReactNode } from 'react'
 import { useAccess } from '../lib/access'
 import { deploymentNode } from '../lib/site'
-import { groupSites, setSiteSelection } from '../lib/siteGroups'
+import { dec2, int } from '../lib/format'
+import { groupSites, groupTraffic, setSiteSelection } from '../lib/siteGroups'
 import type { Site } from '../lib/types'
 import { Button, cx } from './ui'
 import { SiteBatchDialog } from './SiteBatchDialog'
@@ -78,6 +79,7 @@ export function GroupedSites({ sites, grid, reload, stale, nodeLabel, children }
       <div className={cx('grid grid-cols-1 gap-4', grid && 'lg:grid-cols-2 2xl:grid-cols-3')}>
         {groups.map(({ domain, label, members }, index) => {
           const closed = folded.has(domain)
+          const traffic = groupTraffic(members)
           const count = members.filter((s) => picked.has(s.id)).length
           const enabled = members.filter((s) => s.enabled).length
           const drafts = members.filter((s) => s.import_review?.length).length
@@ -89,12 +91,20 @@ export function GroupedSites({ sites, grid, reload, stale, nodeLabel, children }
                 {!readOnly && <SelectBox label={`选择 ${label} 组`} selected={count} total={members.length}
                   onChange={(checked) => select(members, checked)} />}
                 <h2 className="min-w-0 flex-1">
-                  <button type="button" aria-label={`${closed ? '展开' : '折叠'} ${label}`} aria-controls={id}
+                  <button type="button" aria-label={`${closed ? '展开' : '折叠'} ${label}`} aria-controls={id} aria-describedby={id + '-traffic'}
                     aria-expanded={!closed} onClick={() => toggle(domain)}
                     className="flex min-h-11 w-full items-center gap-2 rounded-control px-1 text-left hover:bg-hover sm:pr-3">
                     <ChevronDown aria-hidden size={16} className={cx('shrink-0 text-ink-2', closed && '-rotate-90')} />
                     <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-0.5 py-1.5">
                       <span className="mr-auto text-[15px] font-semibold [overflow-wrap:anywhere]">{label}</span>
+                      <span id={id + '-traffic'} className="flex min-w-0 flex-wrap items-center gap-x-3 text-xs text-ink-2 [overflow-wrap:anywhere]">
+                        {traffic ? <>
+                          {traffic.partial && <span className="text-warn-text">部分统计</span>}
+                          <span>24h 请求 <span className="num text-ink">{int(traffic.requests)}</span></span>
+                          <span>拦截 <span className="num text-ink">{int(traffic.blocked)}</span></span>
+                          <span>拦截率 <span className="num">{dec2(traffic.rate)}%</span></span>
+                        </> : <span>24h 暂无数据</span>}
+                      </span>
                       <span className="flex flex-wrap items-center gap-x-3 text-xs text-ink-2">
                         {!!drafts && <span className="text-warn-text">待核对 {drafts}</span>}
                         {!!count && <span className="font-medium text-accent-text">已选 {count}</span>}

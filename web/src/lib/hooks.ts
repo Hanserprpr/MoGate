@@ -4,14 +4,15 @@ import { focusInvalid, type Errors } from './form'
 import { clearErrors, toast } from './toast'
 
 interface QueryState<T> {
+  path: string | null
   data: T | undefined
   error: string | null
   loading: boolean
 }
 
 /** 读取接口数据。path 变化时保留旧数据直到新数据返回，避免布局跳动；path 为 null 时不请求。 */
-export function useQuery<T>(path: string | null, opts: { interval?: number; initialData?: T } = {}) {
-  const [state, setState] = useState<QueryState<T>>({ data: opts.initialData, error: null, loading: path !== null })
+export function useQuery<T>(path: string | null, opts: { interval?: number; initialData?: T; resetOnChange?: boolean } = {}) {
+  const [state, setState] = useState<QueryState<T>>({ path, data: opts.initialData, error: null, loading: path !== null })
   const controller = useRef<AbortController | null>(null)
 
   const reload = useCallback(async () => {
@@ -19,14 +20,16 @@ export function useQuery<T>(path: string | null, opts: { interval?: number; init
     controller.current?.abort()
     const ctl = new AbortController()
     controller.current = ctl
-    setState((s) => ({ ...s, loading: true }))
+    setState((s) => (opts.resetOnChange && s.path !== path
+      ? { path, data: undefined, error: null, loading: true }
+      : { ...s, path, loading: true }))
     try {
       const data = await api.get<T>(path, ctl.signal)
-      if (!ctl.signal.aborted) setState({ data, error: null, loading: false })
+      if (!ctl.signal.aborted) setState({ path, data, error: null, loading: false })
     } catch (e) {
       if (!ctl.signal.aborted) setState((s) => ({ ...s, error: errorText(e), loading: false }))
     }
-  }, [path])
+  }, [path, opts.resetOnChange])
 
   useEffect(() => {
     void reload()
@@ -48,7 +51,9 @@ export function useQuery<T>(path: string | null, opts: { interval?: number; init
     setState((s) => (s.data === undefined ? s : { ...s, data: fn(s.data), loading: false }))
   }, [])
 
-  return { ...state, reload, setData }
+  // Scope changes must not render the previous node or time window for even one frame.
+  if (opts.resetOnChange && state.path !== path) return { data: undefined, error: null, loading: true, reload, setData }
+  return { data: state.data, error: state.error, loading: state.loading, reload, setData }
 }
 
 /** 执行一次写操作：防重复提交，成功与失败都给出提示。返回是否成功。 */

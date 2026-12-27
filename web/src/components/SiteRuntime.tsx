@@ -138,8 +138,8 @@ function LogList({ site, remote, nodeId }: { site: Site; remote?: RemoteRuntime;
   )
 }
 
-export function RuntimeDialog({ site, onClose }: { site: Site; onClose: () => void }) {
-  const [nodeId, setNodeId] = useState('')
+export function RuntimeDialog({ site, onClose, initialNode }: { site: Site; onClose: () => void; initialNode?: string }) {
+  const [nodeId, setNodeId] = useState(site.node_id === '*' && initialNode && initialNode !== 'local' ? initialNode : '')
   const fleet = useFleet()
   const nodes = fleet.data?.items ?? []
   const protocol = site.stream?.protocol.toUpperCase() ?? (site.tls_enabled ? 'HTTPS' : 'HTTP')

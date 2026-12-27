@@ -20,7 +20,8 @@ interface Node {
 }
 
 /** 按请求实际经过的顺序展示各层防御，数字为该层命中的事件数 */
-export function Pipeline({ d, engines, sites = [], rangeLabel }: { d: Overview; engines: EngineMap | undefined; sites?: Site[]; rangeLabel: string }) {
+export function Pipeline({ d, engines, sites = [], rangeLabel, eventsURL }: { eventsURL: string; d: Overview; engines: EngineMap | undefined; sites?: Site[]; rangeLabel: string }) {
+  const missing = d.traffic_state === 'unavailable'
   const hits = (key: string) => d.engine_breakdown?.find((e) => e.engine === key)?.count ?? 0
   const live = sites.filter((s) => s.enabled)
   const rooms = live.filter((s) => waitingRoom(s).enabled)
@@ -43,7 +44,7 @@ export function Pipeline({ d, engines, sites = [], rangeLabel }: { d: Overview; 
       lamp: st.dot,
       note: st.label,
       off: st.label === '未启用',
-      to: `/events?engine=${key}`,
+      to: `${eventsURL}&engine=${key}`,
       title: `${m.label}：${st.label}，${rangeLabel}命中 ${int(hits(key))} 次`,
       ...extra,
     }
@@ -53,11 +54,12 @@ export function Pipeline({ d, engines, sites = [], rangeLabel }: { d: Overview; 
   const nodes: Node[] = [
     {
       label: '入站',
-      value: d.kpi.total_requests,
+      value: missing ? 0 : d.kpi.total_requests,
       lamp: '--accent-cyber',
-      note: '次请求',
+      off: missing,
+      note: missing ? '暂无数据' : '次请求',
       to: '/sites',
-      title: `${rangeLabel}共 ${int(d.kpi.total_requests)} 次请求`,
+      title: missing ? '流量暂无数据' : `${rangeLabel}共 ${int(d.kpi.total_requests)} 次请求`,
     },
     engineNode('ipfilter', undefined, { label: 'IP 过滤' }),
     engineNode('geo', undefined, {
@@ -106,11 +108,12 @@ export function Pipeline({ d, engines, sites = [], rangeLabel }: { d: Overview; 
     }),
     {
       label: '站点',
-      value: Math.max(0, d.kpi.total_requests - d.kpi.blocked_requests),
+      value: missing ? 0 : Math.max(0, d.kpi.total_requests - d.kpi.blocked_requests),
       lamp: '--accent-primary',
-      note: '次放行',
+      off: missing,
+      note: missing ? '暂无数据' : '次放行',
       to: '/sites',
-      title: '未被拦截的请求，包含静态资源和代理请求',
+      title: missing ? '流量暂无数据' : '未被拦截的请求，包含静态资源和代理请求',
     },
   ]
   const ml = engineNode('openappsec', 'openappsec')

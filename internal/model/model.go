@@ -8,7 +8,7 @@ import (
 )
 
 // Version is reported by both the management console and fleet agents.
-const Version = "1.5.2"
+const Version = "1.5.3"
 
 func NewID(prefix string) string { return prefix + "-" + uuid.NewString() }
 
@@ -454,6 +454,7 @@ type Geo struct {
 }
 
 type Overview struct {
+	TrafficState    string        `json:"traffic_state,omitempty"`
 	KPI             KPI           `json:"kpi"`
 	Timeline        []Bucket      `json:"timeline"`
 	AttackTypes     []AttackCount `json:"attack_types"`

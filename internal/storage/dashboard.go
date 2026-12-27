@@ -20,37 +20,15 @@ func (s *Store) Overview(since time.Time) (model.Overview, error) {
 	return s.OverviewForNode(since, "")
 }
 
-// OverviewForNode scopes each event breakdown to the requested node.
-// Only the local proxy records request buckets. Remote attack events alone
-// cannot tell us total requests, block rate or average request latency.
+// OverviewForNode uses the same deployment scope for traffic and events.
+// Observed attacks remain separate from requests actually blocked.
 func (s *Store) OverviewForNode(since time.Time, nodeID string) (model.Overview, error) {
 	var out model.Overview
-	var totalNS int64
+	if err := s.overviewTraffic(&out, since, nodeID); err != nil {
+		return out, err
+	}
 	var err error
 	kpi := &out.KPI
-	out.Timeline = []model.Bucket{}
-	if nodeID == "" || nodeID == "local" {
-		out.Timeline, err = queryRows(s, `SELECT minute,SUM(requests),SUM(blocked),SUM(latency_ns)
-       FROM metric_buckets WHERE minute>=? GROUP BY minute ORDER BY minute`,
-			func(rows *sql.Rows, b *model.Bucket) error {
-				var start, latencyNS int64
-				if err := rows.Scan(&start, &b.Requests, &b.Blocked, &latencyNS); err != nil {
-					return err
-				}
-				b.Timestamp = time.Unix(start, 0).UTC()
-				kpi.TotalRequests += b.Requests
-				kpi.BlockedRequests += b.Blocked
-				totalNS += latencyNS
-				return nil
-			}, minuteOf(since))
-		if err != nil {
-			return out, err
-		}
-		if kpi.TotalRequests != 0 {
-			kpi.BlockRate = 100 * float64(kpi.BlockedRequests) / float64(kpi.TotalRequests)
-			kpi.AvgLatencyMS = float64(totalNS) / float64(time.Millisecond) / float64(kpi.TotalRequests)
-		}
-	}
 	from, args := scopeEvents(" FROM attack_events WHERE timestamp>=?", []any{since.UnixNano()}, nodeID)
 	err = s.db.QueryRow("SELECT COUNT(DISTINCT client_ip)"+from+" AND client_ip<>''", args...).Scan(&kpi.UniqueAttackIPs)
 	if err != nil {

@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { groupSites, setSiteSelection } from '../src/lib/siteGroups.ts'
+import { groupSites, groupTraffic, setSiteSelection } from '../src/lib/siteGroups.ts'
 
 test('Group independent HTTP and TLS listeners without merging apex and www', () => {
   const sites = ['www.example.test', 'example.test'].flatMap((domain, i) =>
@@ -37,4 +37,16 @@ test('A partial group can be selected and cleared without changing another group
   assert.deepEqual(selected, new Set(['a', 'b', 'c']))
   assert.deepEqual(setSiteSelection(selected, group, false), new Set(['c']))
   assert.deepEqual(previous, new Set(['a', 'c']))
+})
+
+test('Sum reporting listeners only, weighted by requests, without inventing zero traffic', () => {
+  const missing = { traffic_state: 'unavailable', requests_24h: 600, blocked_24h: 3 }
+  const idle = { traffic_state: 'ready', requests_24h: 0, blocked_24h: 0 }
+  const first = { requests_24h: 120, blocked_24h: 30 }
+  const second = { traffic_state: 'partial', requests_24h: 30, blocked_24h: 0 }
+  assert.equal(groupTraffic([missing]), null)
+  assert.deepEqual(groupTraffic([idle]), { requests: 0, blocked: 0, rate: 0, partial: false })
+  assert.deepEqual(groupTraffic([first]), { requests: 120, blocked: 30, rate: 25, partial: false })
+  assert.deepEqual(groupTraffic([first, missing]), { requests: 120, blocked: 30, rate: 25, partial: true })
+  assert.deepEqual(groupTraffic([first, second]), { requests: 150, blocked: 30, rate: 20, partial: true })
 })

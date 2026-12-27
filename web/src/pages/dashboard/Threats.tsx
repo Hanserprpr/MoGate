@@ -4,12 +4,12 @@ import { BanMenu } from '../../components/BanMenu'
 import { Badge, Bar, Tabs } from '../../components/ui'
 import { int } from '../../lib/format'
 import { ipRegion } from '../../lib/meta'
-import type { Overview, Range } from '../../lib/types'
+import type { Overview } from '../../lib/types'
 import { NoHits } from './Breakdown'
 
 type TopTab = 'ip' | 'path'
 
-export function Threats({ d, range, onBanned }: { d: Overview; range: Range; onBanned: () => void }) {
+export function Threats({ d, eventsURL, onBanned }: { d: Overview; eventsURL: string; onBanned: () => void }) {
   const [tab, setTab] = useState<TopTab>('ip')
   const ipMax = d.top_ips?.[0]?.count || 1
   const pathMax = d.top_paths?.[0]?.count || 1
@@ -37,7 +37,7 @@ export function Threats({ d, range, onBanned }: { d: Overview; range: Range; onB
             {tab === 'ip' &&
               ips.map((r) => (
                 <li key={r.ip} className="flex min-h-11 items-center gap-3 px-5 py-2">
-                  <Link to={`/events?ip=${encodeURIComponent(r.ip)}&range=${range}`} className="min-w-0 flex-1 hover:underline">
+                  <Link to={`${eventsURL}&ip=${encodeURIComponent(r.ip)}`} className="min-w-0 flex-1 hover:underline">
                     <span className="num block text-[13px] break-all">{r.ip}</span>
                     <span className="block truncate text-xs text-ink-2">{[ipRegion(r.ip, r.country), r.city].filter(Boolean).join(' ')}</span>
                   </Link>
@@ -50,7 +50,7 @@ export function Threats({ d, range, onBanned }: { d: Overview; range: Range; onB
             {tab === 'path' &&
               paths.map((r) => (
                 <li key={`${r.site_name}${r.path}`}>
-                  <Link to={`/events?q=${encodeURIComponent(r.path)}&range=${range}`} className="flex min-h-11 items-center gap-3 px-5 py-2 -outline-offset-2 hover:bg-hover">
+                  <Link to={`${eventsURL}&q=${encodeURIComponent(r.path)}`} className="flex min-h-11 items-center gap-3 px-5 py-2 -outline-offset-2 hover:bg-hover">
                     <span className="min-w-0 flex-1">
                       <span className="num block text-[13px] break-all">{r.path}</span>
                       <span className="block text-xs text-ink-2">{r.site_name}</span>

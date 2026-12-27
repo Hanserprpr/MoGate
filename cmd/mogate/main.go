@@ -142,6 +142,7 @@ func run(ctx context.Context, cfg config.Config) (result error) {
 				sites, dlp := control.FleetSnapshotMetrics()
 				return tick.CPUPercent, tick.MemoryRSSMB, tick.QPS, tick.BlockedPS, sites, dlp
 			},
+			TrafficPage:     store.LocalTrafficPage,
 			DynamicBans:     pipeline.DynamicBans,
 			ApplyGlobalBans: pipeline.SetFleetBans,
 			ApplySnapshot:   func(snap model.FleetSnapshot) error { return control.ApplyFleetSnapshot(snap) },

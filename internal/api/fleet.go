@@ -248,6 +248,8 @@ func (s *Server) serveFleetNode(w http.ResponseWriter, r *http.Request) bool {
 		fn = s.fleetSnapshot
 	case "POST /api/v1/fleet/import-nginx":
 		fn = s.fleetImportNginx
+	case "POST /api/v1/fleet/traffic":
+		fn = s.fleetTraffic
 	case "POST /api/v1/fleet/runtime":
 		fn = s.receiveRuntime
 	case "POST /api/v1/fleet/events":
@@ -484,6 +486,22 @@ func (s *Server) deleteFleetIP(r *http.Request) (any, error) {
 	return data, err
 }
 
+// Traffic is authenticated as node data only. It never mutates policy,
+// triggers a revision bump or synthesizes an attack event.
+func (s *Server) fleetTraffic(r *http.Request, node model.FleetNode) (any, error) {
+	var report model.FleetTrafficReport
+	if err := decode(r, &report); err != nil {
+		return nil, err
+	}
+	if err := s.Store.SaveFleetTraffic(node.ID, report, time.Now().UTC()); err != nil {
+		if errors.Is(err, storage.ErrInvalidFleetTraffic) {
+			return nil, bad("invalid or outdated traffic report")
+		}
+		return nil, err
+	}
+	return struct{}{}, nil
+}
+
 func (s *Server) fleetHeartbeat(r *http.Request, node model.FleetNode) (any, error) {
 	var hb model.FleetHeartbeatRequest
 	if err := decode(r, &hb); err != nil {
@@ -514,6 +532,7 @@ func (s *Server) fleetHeartbeat(r *http.Request, node model.FleetNode) (any, err
 		return nil, err
 	}
 	resp := model.FleetHeartbeatResponse{
+		TrafficEnabled:  true,
 		DesiredRevision: updated.DesiredRevision,
 		SyncRequired:    current.SyncRequested || hb.AppliedRevision != updated.DesiredRevision,
 		BansHash:        hash, GlobalBansChanged: hb.KnownBansHash != hash,

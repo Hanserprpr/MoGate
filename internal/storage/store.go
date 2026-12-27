@@ -153,8 +153,6 @@ func (s *Store) initialize(dataDir string, opts InitOptions) error {
 		return err
 	}
 	switch version {
-	case schemaVersion:
-		return nil
 	case 0:
 		if _, err = tx.Exec(schema); err != nil {
 			return err
@@ -217,6 +215,11 @@ func (s *Store) initialize(dataDir string, opts InitOptions) error {
 			if err = s.seedAdmin(tx, opts.AdminPassword); err != nil {
 				return err
 			}
+		}
+		fallthrough
+	case schemaVersion:
+		if _, err = tx.Exec(fleetTrafficSchema); err != nil {
+			return err
 		}
 		return tx.Commit()
 	default:

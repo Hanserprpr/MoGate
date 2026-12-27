@@ -6,7 +6,7 @@ import { EChart, tooltipStyle, type ChartInk } from '../../components/EChart'
 import { Bar, cx, Empty, Panel } from '../../components/ui'
 import { dec1, int } from '../../lib/format'
 import { attackColor, attackLabel, engineMeta } from '../../lib/meta'
-import type { Overview, Range } from '../../lib/types'
+import type { Overview } from '../../lib/types'
 
 const CONTRIBUTORS = ['coraza', 'semantic', 'crowdsec', 'cc', 'openappsec', 'ipfilter', 'custom', 'geo', 'challenge', 'vibeguard', 'dlp']
 
@@ -91,7 +91,7 @@ export const NoHits = () => (
   </div>
 )
 
-export function AttackTypes({ d, range }: { d: Overview; range: Range }) {
+export function AttackTypes({ d, eventsURL }: { d: Overview; eventsURL: string }) {
   const rows = [...(d.attack_types ?? [])].filter((r) => r.count > 0).sort((a, b) => b.count - a.count)
   const total = rows.reduce((s, r) => s + r.count, 0)
   return (
@@ -100,7 +100,7 @@ export function AttackTypes({ d, range }: { d: Overview; range: Range }) {
         <ul className="max-h-[340px] overflow-y-auto">
           {rows.map((r) => (
             <li key={r.type}>
-              <Link to={`/events?attack_type=${encodeURIComponent(r.type)}&range=${range}`} className="block rounded-control px-2 py-1.5 -outline-offset-2 hover:bg-hover">
+              <Link to={`${eventsURL}&attack_type=${encodeURIComponent(r.type)}`} className="block rounded-control px-2 py-1.5 -outline-offset-2 hover:bg-hover">
                 <span className="mb-1 flex items-baseline gap-2 text-[13px]">
                   <span className="size-2 shrink-0 self-center rounded-[2px]" style={{ background: `var(${attackColor(r.type)})` }} aria-hidden />
                   <span className="mr-auto">{attackLabel(r.type)}</span>

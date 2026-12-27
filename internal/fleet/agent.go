@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"mogate/internal/model"
@@ -28,14 +29,17 @@ type AgentOptions struct {
 	ApplyGlobalBans    func([]model.FleetBan) error
 	ApplySnapshot      func(model.FleetSnapshot) error
 	RuntimeReport      func(context.Context, model.FleetRuntimeQuery) (any, error)
+	TrafficPage        func(ctx context.Context, since, before int64, beforeSite string, limit int) ([]model.FleetTrafficBucket, error)
 }
 
 type Agent struct {
-	opts    AgentOptions
-	client  *http.Client
-	bans    chan struct{}
-	events  chan model.AttackEvent
-	queries chan model.FleetRuntimeQuery
+	opts            AgentOptions
+	client          *http.Client
+	bans            chan struct{}
+	events          chan model.AttackEvent
+	queries         chan model.FleetRuntimeQuery
+	traffic         chan struct{}
+	trafficRevision atomic.Int64
 
 	once   sync.Once
 	cancel context.CancelFunc
@@ -63,6 +67,9 @@ func NewAgent(opts AgentOptions) (*Agent, error) {
 		opts.EventFlushInterval = 3 * time.Second
 	}
 	a := &Agent{opts: opts, client: client, bans: make(chan struct{}, 1), events: make(chan model.AttackEvent, 512)}
+	if opts.TrafficPage != nil {
+		a.traffic = make(chan struct{}, 1)
+	}
 	if opts.RuntimeReport != nil {
 		a.queries = make(chan model.FleetRuntimeQuery, maxRuntimeQueries)
 	}
@@ -76,6 +83,9 @@ func (a *Agent) Start(parent context.Context) {
 		a.cancel = cancel
 		a.wg.Go(func() { a.heartbeats(ctx) })
 		a.wg.Go(func() { a.flushEvents(ctx) })
+		if a.traffic != nil {
+			a.wg.Go(func() { a.trafficReports(ctx) })
+		}
 		if a.queries != nil {
 			a.wg.Go(func() { a.runtimeReports(ctx) })
 		}
@@ -186,10 +196,21 @@ func (a *Agent) heartbeat(ctx context.Context) error {
 			a.knownBansHash = resp.BansHash
 		}
 	}
-	if resp.SyncRequired || resp.DesiredRevision != a.appliedRevision || a.retrySnapshot {
+	syncNeeded := resp.SyncRequired || resp.DesiredRevision != a.appliedRevision || a.retrySnapshot
+	if !resp.TrafficEnabled || syncNeeded {
+		a.trafficRevision.Store(0)
+	}
+	if syncNeeded {
 		syncErr = a.syncSnapshot(ctx)
 		// A forced sync may have failed even when the revision was unchanged.
 		a.retrySnapshot = syncErr != nil
+	}
+	if a.traffic != nil && resp.TrafficEnabled && syncErr == nil && a.appliedRevision > 0 && a.appliedRevision == resp.DesiredRevision {
+		a.trafficRevision.Store(a.appliedRevision)
+		select {
+		case a.traffic <- struct{}{}:
+		default: // A single pending wakeup reads the latest revision.
+		}
 	}
 	// Sample the active configuration after the sync attempt, including
 	// the previous configuration when the new listeners could not bind.

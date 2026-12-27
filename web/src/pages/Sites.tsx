@@ -21,10 +21,10 @@ import { CrsFields, DlpFields, GatewayFields, GeoFields, PowFields, ProtocolFiel
 import { EncryptFlags, MaintenanceFields, WaitingRoomFields } from '../components/SiteFeatures'
 import { Async, Badge, Bar, Button, cx, Empty, Field, FieldGroup, IconButton, NumberInput, Segmented, Skeleton, Switch, Tabs, tone } from '../components/ui'
 import { useAccess, WriteOnly } from '../lib/access'
-import { api } from '../lib/api'
+import { api, qs } from '../lib/api'
 import { engineStatus, type EngineMap } from '../lib/engines'
 import { collect, inRange, validIpCidr, type Errors } from '../lib/form'
-import { dateTime, dec1, int } from '../lib/format'
+import { dateTime, dec1, dec2, int } from '../lib/format'
 import { useAction, useForm, useQuery } from '../lib/hooks'
 import { countryName, ENGINE_KEYS, engineMeta, MODES } from '../lib/meta'
 import {
@@ -93,8 +93,9 @@ interface CardProps {
   checkbox: ReactNode
   site: Site
   nodeLabel?: string
+  trafficNode: string
   engines: EngineMap | undefined
-  /** 全部站点中最高的 24h 请求数，用于流量条归一 */
+  /** 所选范围内最高的 24h 请求数，用于流量条归一 */
   peak: number
   onUpdate: (s: Site) => void
   onRuntime: () => void
@@ -103,9 +104,10 @@ interface CardProps {
 }
 
 export default function Sites() {
-  const q = useQuery<{ items: Site[] | null }>('/sites', { interval: 30_000 })
   const nodes = useFleet().data?.items ?? []
   const [nodeId, setNodeId] = useState('')
+  const trafficNode = nodeId === '*' ? '' : nodeId
+  const q = useQuery<{ items: Site[] | null }>('/sites' + qs({ traffic_node_id: trafficNode }), { interval: 30_000, resetOnChange: true })
   const sites = q.data?.items ?? []
   const names = new Map(nodes.map((n) => [n.id, n.name || n.id]))
   // 节点列表暂不可用时，仍可按已有部署 ID 筛选站点。
@@ -118,7 +120,7 @@ export default function Sites() {
   const [kind, setKind] = useState<'web' | 'stream'>('web')
   const [runtime, setRuntime] = useState<Site | null>(null)
   const [streamForm, setStreamForm] = useState<Site | 'new' | null>(null)
-  const scoped = nodeId ? sites.filter((s) => (deploymentNode(s) || 'local') === nodeId) : sites
+  const scoped = nodeId ? sites.filter((s) => deploymentNode(s) === '*' || (deploymentNode(s) || 'local') === nodeId) : sites
   const visible = scoped.filter((s) => !s.stream)
   const streams = scoped.filter((s) => s.stream)
   const engines = useQuery<EngineMap>('/engines').data
@@ -154,10 +156,11 @@ export default function Sites() {
     })
     if (ok && (await run('delete', () => api.del(`/sites/${s.id}`), `已删除站点「${s.name}」`))) void q.reload()
   }
-  const peak = sites.reduce((max, s) => Math.max(max, s.requests_24h), 1)
+  const peak = visible.reduce((max, s) => s.traffic_state === 'unavailable' ? max : Math.max(max, s.requests_24h), 1)
   const props = (s: Site, checkbox: ReactNode): CardProps => ({
     checkbox,
     site: s,
+    trafficNode,
     nodeLabel: showNodes ? nodeLabel(deploymentNode(s)) : undefined,
     engines,
     peak,
@@ -249,7 +252,7 @@ export default function Sites() {
         }
       </Async>
 
-      {runtime && <RuntimeDialog site={runtime} onClose={() => setRuntime(null)} />}
+      {runtime && <RuntimeDialog initialNode={trafficNode} site={runtime} onClose={() => setRuntime(null)} />}
       {streamForm && <StreamForm site={streamForm} onClose={() => setStreamForm(null)} onSaved={reload} />}
       {importingNginx && <NginxImportModal nodes={nodes} onClose={() => setImportingNginx(false)} onImported={(added) => {
         if (added?.length) setKind(added.every((s) => s.stream) ? 'stream' : 'web')
@@ -278,7 +281,7 @@ function useSiteActions({ site, onUpdate }: CardProps) {
     // 统计数字只在列表接口中计算，保留当前显示值
     run(key, async () => {
       const next = await fn()
-      onUpdate({ ...next, requests_24h: site.requests_24h, blocked_24h: site.blocked_24h, waiting_room_stats: next.waiting_room_stats ?? site.waiting_room_stats })
+      onUpdate({ ...next, traffic_state: site.traffic_state, requests_24h: site.requests_24h, blocked_24h: site.blocked_24h, waiting_room_stats: next.waiting_room_stats ?? site.waiting_room_stats })
     }, msg)
   return {
     disabled: readOnly || !!pending,
@@ -354,17 +357,20 @@ function SiteCard(p: CardProps) {
             {!!(s.web?.cache?.ttl || s.routes?.some((r) => r.policy?.cache?.ttl)) && <Badge>缓存</Badge>}
             <Button small variant="ghost" icon={Activity} aria-label={`运行详情 ${s.name}`} onClick={p.onRuntime}>运行详情</Button>
           </div>
-          <dl className="grid grid-cols-2 gap-6 text-[13px]">
+          {s.traffic_state === 'partial' && <p className="text-xs text-warn-text">仅统计已上报的流量</p>}
+          {s.traffic_state === 'unavailable' ? (
+            <p className="py-2 text-[13px] text-ink-2">近 24 小时暂无数据，请在运行详情中查看节点状态。</p>
+          ) : <dl className="grid grid-cols-2 gap-4 text-[13px]">
             <Counter label="24h 请求" value={s.requests_24h} ratio={s.requests_24h / p.peak} color="--accent-cyber" to={null} />
             <Counter
               label="24h 拦截"
               value={s.blocked_24h}
               ratio={rate}
               color="--status-danger"
-              note={`${dec1(rate * 100)}%`}
-              to={`/events?site_id=${encodeURIComponent(s.id)}&range=24h&action=blocked`}
+              note={`${dec2(rate * 100)}%`}
+              to={'/events' + qs({ site_id: s.id, node_id: p.trafficNode, range: '24h', action: 'blocked' })}
             />
-          </dl>
+          </dl>}
         </div>
         <div className="flex-1 space-y-2">
           <PolicyBadges site={s} />
@@ -411,8 +417,16 @@ function SiteRow(p: CardProps) {
         <Capabilities site={s} engines={p.engines} pending={act.disabled} act={act} compact />
         <PolicyBadges site={s} className="mt-1.5" />
       </td>
-      <td className="num text-right">{int(s.requests_24h)}</td>
-      <td className="num text-right">{int(s.blocked_24h)}</td>
+      <td className="text-right">
+        {s.traffic_state === 'unavailable' ? '暂无数据' : <span className="num">{int(s.requests_24h)}</span>}
+        {s.traffic_state === 'partial' && <span className="block text-xs text-warn-text">部分统计</span>}
+      </td>
+      <td className="text-right">
+        {s.traffic_state === 'unavailable' ? '暂无数据' : <span className="num">
+          {int(s.blocked_24h)}
+          <span className="block text-xs text-ink-2">拦截率 {dec2(s.requests_24h ? s.blocked_24h / s.requests_24h * 100 : 0)}%</span>
+        </span>}
+      </td>
       <td className="text-right whitespace-nowrap">
         <IconButton label={`运行详情 ${s.name}`} icon={Activity} onClick={p.onRuntime} />
         <WriteOnly>
@@ -578,8 +592,8 @@ function Counter({ label, value, ratio, color, note, to }: CounterProps) {
     <div>
       <dt className="text-ink-2">{label}</dt>
       <dd>
-        <span className="mb-1.5 flex items-baseline justify-between gap-2">
-          <span className="num text-xl leading-snug font-semibold">
+        <span className="mb-1.5 flex flex-wrap items-baseline justify-between gap-x-2">
+          <span className="num text-xl leading-snug font-semibold [overflow-wrap:anywhere]">
             {to && value > 0 ? (
               <Link to={to} className="underline decoration-line-strong underline-offset-4 hover:decoration-current" title="查看拦截日志">
                 {int(value)}

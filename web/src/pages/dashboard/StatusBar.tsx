@@ -1,18 +1,17 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
-import { cx, Segmented } from '../../components/ui'
+import { cx } from '../../components/ui'
 import { dec1, dec2, duration, mb } from '../../lib/format'
 import { useQuery } from '../../lib/hooks'
 import { useLive } from '../../lib/live'
 import { attackLabel } from '../../lib/meta'
-import { RANGES } from '../../lib/timeline'
-import type { Health, Overview, Range, Site } from '../../lib/types'
+import type { Health, Overview, Site } from '../../lib/types'
 
 const ALERT_MS = 8000
 
 /** 收到新的拦截事件后保持数秒告警态；进入页面前已有的事件不触发 */
-function useAlert() {
-  const latest = useLive((s) => s.events.find((e) => e.action === 'blocked'))
+function useAlert(localOnly: boolean) {
+  const latest = useLive((s) => s.events.find((e) => e.action === 'blocked' && (!localOnly || (e.node_id || 'local') === 'local')))
   const seen = useRef(latest?.id)
   const [on, setOn] = useState(false)
   useEffect(() => {
@@ -34,16 +33,15 @@ const alertTitle = (type: string) => (/^(sqli|xss|rce|lfi)$/i.test(type) ? `刚�
 interface StatusBarProps {
   d: Overview
   sites: Site[] | undefined
-  range: Range
+  localOnly: boolean
   rangeLabel: string
   onGuide?: () => void
-  onRange: (r: Range) => void
 }
 
-export function StatusBar({ d, sites, range, rangeLabel, onRange, onGuide }: StatusBarProps) {
+export function StatusBar({ d, sites, localOnly, rangeLabel, onGuide }: StatusBarProps) {
   const live = useLive((s) => s.metrics)
   const { data: health } = useQuery<Health>('/system/health', { interval: 60_000 })
-  const attack = useAlert()
+  const attack = useAlert(localOnly)
   const active = sites?.filter((s) => s.enabled && s.mode === 'protect').length
   const rss = live?.memory_rss_mb ?? health?.process_rss_mb
   const cpu = live?.cpu_percent ?? health?.cpu_percent
@@ -93,7 +91,6 @@ export function StatusBar({ d, sites, range, rangeLabel, onRange, onGuide }: Sta
           </Metric>
         </dl>
         {onGuide && <button type="button" className="min-h-9 text-[13px] max-sm:mr-auto text-ink-2 underline-offset-4 hover:text-accent-text hover:underline" onClick={onGuide}>新手引导</button>}
-        <Segmented label="时间范围" value={range} options={RANGES.map((r) => ({ value: r.value, label: r.value, title: r.label }))} onChange={onRange} />
       </div>
     </section>
   )

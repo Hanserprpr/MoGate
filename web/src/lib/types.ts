@@ -96,7 +96,10 @@ export interface LoginResult {
   user?: User
 }
 
+export type TrafficState = 'ready' | 'partial' | 'unavailable'
+
 export interface Overview {
+  traffic_state?: TrafficState
   kpi: {
     total_requests: number
     blocked_requests: number
@@ -336,6 +339,7 @@ export interface NginxImportPlan {
 }
 
 export interface Site {
+  traffic_state?: TrafficState
   listen_addresses?: string[]
   import_review?: string[]
   web?: WebConfig
