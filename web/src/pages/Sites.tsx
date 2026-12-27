@@ -6,7 +6,9 @@ import { AppFields, GatewayTLSFields, PolicyFields, WebFields } from '../compone
 import { Conditions, Disclosure, OrderButtons, RedirectCode, Tokens, reorder } from '../components/WebControls'
 import { webError, webInput } from '../lib/web'
 import { Activity, ArrowRight, Bot, CircleAlert, EarthLock, ExternalLink, FileLock2, FolderTree, Globe, HeartPulse, Hourglass, LayoutGrid, Lock, Pencil, Plus, ScanEye, Server, ShieldCheck, Table2, Trash2, Upload, Wrench, type LucideIcon } from 'lucide-react'
-import { useEffect, useId, useState, type ReactNode } from 'react'
+import { ArrowUpRight, ChevronDown, Search, X } from 'lucide-react'
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import '../styles/sites-next.css'
 import { Link } from 'react-router-dom'
 import { Dialog } from '../components/Dialog'
 import { EMPTY_SITE_DRAFT, MinimalSiteFields, minimalSiteErrors, minimalSiteInput, siteIdentityErrors, splitDomains, type MinimalSiteDraft } from '../components/MinimalSiteFields'
@@ -103,6 +105,16 @@ interface CardProps {
   onDelete: () => void
 }
 
+function matchesSite(site: Site, term: string) {
+  if (!term) return true
+  const contains = (value: string) => value?.toLowerCase().includes(term)
+  const matchesOrigin = (node: Upstream) => contains(node.url)
+  return contains(site.name) || String(site.listen_port).includes(term)
+    || site.domains?.some(contains) || site.listen_addresses?.some(contains)
+    || upstreams(site).some(matchesOrigin)
+    || site.routes?.some(route => contains(route.path) || route.upstreams?.some(matchesOrigin))
+}
+
 export default function Sites() {
   const nodes = useFleet().data?.items ?? []
   const [nodeId, setNodeId] = useState('')
@@ -115,17 +127,29 @@ export default function Sites() {
     if (id && id !== 'local' && !names.has(id)) names.set(id, id === '*' ? '全网节点' : id)
   }
   const showNodes = !!nodeId || names.size > 0
-  const nodeLabel = (id: string) => !id ? '本机' : id === '*' ? '全网节点' : names.get(id) || id
+  const nodeLabel = (id: string) => !id || id === 'local' ? '本机' : id === '*' ? '全网节点' : names.get(id) || id
   const { admin } = useAccess()
   const [kind, setKind] = useState<'web' | 'stream'>('web')
   const [runtime, setRuntime] = useState<Site | null>(null)
   const [streamForm, setStreamForm] = useState<Site | 'new' | null>(null)
   const scoped = nodeId ? sites.filter((s) => deploymentNode(s) === '*' || (deploymentNode(s) || 'local') === nodeId) : sites
-  const visible = scoped.filter((s) => !s.stream)
+  const websites = scoped.filter((s) => !s.stream)
+  const searchBox = useRef<HTMLInputElement>(null)
+  const [query, setQuery] = useState('')
+  const [composing, setComposing] = useState<string | null>(null)
+  const [mode, setMode] = useState<SiteMode | ''>('')
+  const term = query.trim().toLowerCase()
+  const matches = websites.filter(s => matchesSite(s, term))
+  const visible = mode ? matches.filter(s => s.mode === mode) : matches
+  const clearFilters = () => {
+    setQuery('')
+    setComposing(null)
+    setMode('')
+  }
   const streams = scoped.filter((s) => s.stream)
   const engines = useQuery<EngineMap>('/engines').data
   const { run } = useAction()
-  const [view, setView] = useState<View>(() => (readStored(VIEW_KEY) === 'table' ? 'table' : 'grid'))
+  const [view, setView] = useState<View>(() => (readStored(VIEW_KEY) === 'grid' ? 'grid' : 'table'))
   const [editing, setEditing] = useState<Site | NewSiteDraft | 'new' | null>(null)
   const [importingNginx, setImportingNginx] = useState(false)
   const createActions = (
@@ -138,6 +162,11 @@ export default function Sites() {
     </WriteOnly>
   )
   const { reload } = q
+  const created = () => {
+    clearFilters()
+    if (nodeId) setNodeId('')
+    if (!trafficNode) void reload()
+  }
   useEffect(() => {
     window.addEventListener('mogate:emergency-changed', reload)
     return () => window.removeEventListener('mogate:emergency-changed', reload)
@@ -164,18 +193,21 @@ export default function Sites() {
     nodeLabel: showNodes ? nodeLabel(deploymentNode(s)) : undefined,
     engines,
     peak,
-    onUpdate: (next) => q.setData((d) => ({ items: (d.items ?? []).map((x) => (x.id === next.id ? next : x)) })),
+    onUpdate: (next) => {
+      q.setData((d) => ({ items: (d.items ?? []).map((x) => (x.id === next.id ? next : x)) }))
+      if (mode && next.mode !== mode && document.activeElement === document.body) searchBox.current?.focus()
+    },
     onRuntime: () => setRuntime(s),
     onEdit: () => setEditing(s),
     onDelete: () => remove(s),
   })
 
   return (
-    <div className="space-y-4">
+    <div className="sites-next space-y-4">
       <div className="flex flex-wrap items-center gap-3">
         <div className="mr-auto">
           <Segmented<'web' | 'stream'> label="服务类型" value={kind} onChange={setKind}
-            options={[{ value: 'web', label: '网站 (' + visible.length + ')' }, { value: 'stream', label: '四层转发 (' + streams.length + ')' }]} />
+            options={[{ value: 'web', label: q.data ? `网站 (${websites.length})` : '网站' }, { value: 'stream', label: q.data ? `四层转发 (${streams.length})` : '四层转发' }]} />
         </div>
         {showNodes && (
           <label className="flex min-w-0 items-center gap-2 text-[13px] whitespace-nowrap text-ink-2">
@@ -187,7 +219,26 @@ export default function Sites() {
             </select>
           </label>
         )}
-        {kind === 'web' && <Segmented<View>
+        {createActions}
+      </div>
+      {kind === 'web' && q.data && websites.length > 0 && <div className="site-tools card">
+        <div className="site-filters" role="group" aria-label="按防护模式筛选">
+          {[{ value: '' as const, label: '全部' }, ...MODES].map(option => (
+            <button key={option.value} type="button" aria-pressed={mode === option.value} onClick={() => setMode(option.value)}>
+              {option.label}<span className="num">{option.value ? matches.filter(s => s.mode === option.value).length : matches.length}</span>
+            </button>
+          ))}
+        </div>
+        <div className="relative flex min-w-0 flex-1 items-center">
+          <Search aria-hidden size={16} className="pointer-events-none absolute left-3 text-ink-3" />
+          <input ref={searchBox} className="input min-w-0 pr-11! pl-9!" value={composing ?? query} spellCheck={false}
+            placeholder="搜索名称、域名、端口或上游" aria-label="搜索站点名称、域名、端口、路径或上游"
+            onCompositionStart={e => setComposing(e.currentTarget.value)}
+            onCompositionEnd={e => { setComposing(null); setQuery(e.currentTarget.value) }}
+            onChange={e => composing === null ? setQuery(e.target.value) : setComposing(e.target.value)} />
+          {query && <IconButton icon={X} label="清空搜索" className="absolute right-0" onClick={() => { setQuery(''); searchBox.current?.focus() }} />}
+        </div>
+        <Segmented<View>
           label="视图"
           value={view}
           onChange={changeView}
@@ -195,57 +246,40 @@ export default function Sites() {
             { value: 'grid', label: <ViewLabel icon={LayoutGrid} text="卡片" /> },
             { value: 'table', label: <ViewLabel icon={Table2} text="表格" /> },
           ]}
-        />}
-        {createActions}
-      </div>
+        />
+      </div>}
 
       <Async q={q} skeleton={<div className="grid gap-4 lg:grid-cols-2 2xl:grid-cols-3">{[0, 1, 2].map((i) => <Skeleton key={i} className="h-96" />)}</div>}>
         {() =>
           kind === 'stream' ? (
             <StreamPanel sites={streams} nodeLabel={nodeLabel} runtime={setRuntime} edit={setStreamForm} remove={remove} />
-          ) : !visible.length && nodeId ? (
+          ) : !websites.length && nodeId ? (
             <div className="card">
-              <Empty icon={Server} title="该节点暂无站点" action={<Button onClick={() => setNodeId('')}>查看全部站点</Button>} />
+              <Empty icon={Server} title="该节点暂无站点" action={<Button onClick={() => { setNodeId(''); clearFilters() }}>查看全部站点</Button>} />
             </div>
-          ) : !visible.length ? (
+          ) : !websites.length ? (
             <div className="card">
               <Empty icon={Globe} title="还没有防护站点" action={<div className="flex flex-wrap justify-center gap-2">{createActions}</div>}>
                 填写域名和监听端口，选择托管静态文件、代理后端服务，或按请求路径分流。
               </Empty>
             </div>
+          ) : !visible.length ? (
+            <div className="card" role="status">
+              <Empty icon={Search} title="没有符合条件的站点"
+                action={<Button onClick={() => { clearFilters(); searchBox.current?.focus() }}>清除筛选</Button>}>
+                请检查搜索内容或切换防护模式筛选。
+              </Empty>
+            </div>
           ) : (
-            <GroupedSites key={nodeId} sites={visible} grid={view === 'grid'} nodeLabel={nodeLabel} reload={reload} stale={!!q.error}>
-              {(members, label, checkbox) => view === 'grid' ? (
-                <div className={cx('grid gap-4', members.length > 1 && 'lg:grid-cols-2', members.length > 2 && '2xl:grid-cols-3')}>
+            <GroupedSites key={JSON.stringify([nodeId, mode, term])} sites={visible} grid={view === 'grid'} nodeLabel={nodeLabel} reload={reload} stale={!!q.error}>
+              {(members, checkbox) => view === 'grid' ? (
+                <div className={cx('grid gap-4', members.length === 1 && 'h-full', members.length > 1 && 'lg:grid-cols-2', members.length > 2 && '2xl:grid-cols-3')}>
                   {members.map((s) => (
                     <SiteCard key={s.id} {...props(s, checkbox(s))} />
                   ))}
                 </div>
               ) : (
-                <div className="card overflow-x-auto">
-                  <table className="tbl tbl-pinned min-w-[1300px]">
-                    <caption className="sr-only">{label} 防护站点</caption>
-                    <thead>
-                      <tr>
-                        <th scope="col">站点状态</th>
-                        <th scope="col">站点</th>
-                        <th scope="col">监听与路由</th>
-                        <th scope="col">防护模式</th>
-                        <th scope="col">防护能力</th>
-                        <th scope="col" className="text-right!">24h 请求</th>
-                        <th scope="col" className="text-right!">24h 拦截</th>
-                        <th scope="col">
-                          <span className="sr-only">操作</span>
-                        </th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {members.map((s) => (
-                        <SiteRow key={s.id} {...props(s, checkbox(s))} />
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
+                members.map((s) => <SiteRow key={s.id} grouped={members.length > 1} {...props(s, checkbox(s))} />)
               )}
             </GroupedSites>
           )
@@ -253,15 +287,16 @@ export default function Sites() {
       </Async>
 
       {runtime && <RuntimeDialog initialNode={trafficNode} site={runtime} onClose={() => setRuntime(null)} />}
-      {streamForm && <StreamForm site={streamForm} onClose={() => setStreamForm(null)} onSaved={reload} />}
+      {streamForm && <StreamForm site={streamForm} onClose={() => setStreamForm(null)} onSaved={streamForm === 'new' ? created : reload} />}
       {importingNginx && <NginxImportModal nodes={nodes} onClose={() => setImportingNginx(false)} onImported={(added) => {
         if (added?.length) setKind(added.every((s) => s.stream) ? 'stream' : 'web')
-        void reload()
+        if (added?.length) created()
+        else void reload()
       }} />}
       {editing === 'new' ? (
-        <MinimalCreate onAdvanced={setEditing} onClose={() => setEditing(null)} onSaved={q.reload} />
+        <MinimalCreate onAdvanced={setEditing} onClose={() => setEditing(null)} onSaved={created} />
       ) : editing && (
-        <SiteForm initialSite={editing} onClose={() => setEditing(null)} onSaved={q.reload} />
+        <SiteForm initialSite={editing} onClose={() => setEditing(null)} onSaved={'id' in editing ? reload : created} />
       )}
     </div>
   )
@@ -286,8 +321,16 @@ function useSiteActions({ site, onUpdate }: CardProps) {
   return {
     disabled: readOnly || !!pending,
     staticLocked: !admin && managedSite(site),
-    setMode: (mode: SiteMode) =>
-      apply('mode', () => api.patch<Site>(`/sites/${site.id}/mode`, { mode }), `「${site.name}」已切换为${MODES.find((m) => m.value === mode)!.label}模式`),
+    setMode: async (mode: SiteMode) => {
+      const next = MODES.find(m => m.value === mode)!
+      const ok = await confirmAction({
+        title: `切换至${next.label}模式？`,
+        body: `${site.name}（端口 ${site.listen_port}）${site.enabled ? '将立即生效' : '将在站点启用后生效'}。${next.hint}。`,
+        action: '确认切换',
+        danger: mode === 'maintenance' || mode === 'bypass',
+      })
+      if (ok) await apply('mode', () => api.patch<Site>(`/sites/${site.id}/mode`, { mode }), `「${site.name}」已切换为${next.label}模式`)
+    },
     setEngine: (key: keyof EngineFlags, on: boolean) =>
       apply(
         key,
@@ -312,14 +355,14 @@ function SiteCard(p: CardProps) {
   const days = certDaysLeft(s.cert_expires_at)
   const rate = s.requests_24h ? s.blocked_24h / s.requests_24h : 0
   return (
-    <article className="card flex min-w-0 scroll-mt-40 flex-col" style={tone(s.enabled ? MODE_COLOR[s.mode] : '--text-muted')} aria-label={s.name}>
+    <article className="site-card card flex min-w-0 scroll-mt-40 flex-col" style={tone(s.enabled ? MODE_COLOR[s.mode] : '--text-muted')} aria-label={s.name}>
       <header className="flex items-center gap-2 px-3 py-3.5 sm:px-5">
         {p.checkbox || <span className="tile relative mr-1">
           <Globe size={17} aria-hidden />
           <span className={cx('lamp absolute right-0 bottom-0 size-2! ring-2 ring-surface', s.enabled && s.mode === 'protect' && 'animate-pulse-dot')} aria-hidden />
         </span>}
         <h3 className="mr-auto min-w-0 truncate text-[15px] font-semibold" title={s.name}>
-          {s.name === s.domains?.[0] ? `${s.tls_enabled ? 'HTTPS' : 'HTTP'} :${s.listen_port}` : s.name}
+          {s.name}
         </h3>
         <Switch checked={s.enabled} disabled={act.disabled || act.staticLocked || !!s.import_review?.length} onChange={act.setEnabled} label={`启用站点 ${s.name}`} />
         <WriteOnly>
@@ -334,7 +377,7 @@ function SiteCard(p: CardProps) {
             {!!s.import_review?.length ? <Badge tone="warn">待核对草稿</Badge> : !s.enabled && <Badge>已停用</Badge>}
             {!!s.listen_addresses?.length && <span className="num text-xs text-ink-2 [overflow-wrap:anywhere]">{s.listen_addresses.join('、')}</span>}
             <CertBadge site={s} />
-            <Domains domains={s.domains ?? []} />
+            <Domains domains={s.domains?.filter((d) => d !== s.name) ?? []} />
           </div>
           {s.tls_enabled && (s.cert_issuer || days !== null) && (
             <p className="-mt-1 text-xs text-ink-2">
@@ -355,6 +398,7 @@ function SiteCard(p: CardProps) {
             <span className="mr-auto text-[13px] font-medium">运行状态</span>
             {!!s.web?.access_log && <Badge>访问日志</Badge>}
             {!!(s.web?.cache?.ttl || s.routes?.some((r) => r.policy?.cache?.ttl)) && <Badge>缓存</Badge>}
+            <SiteLogs {...p} />
             <Button small variant="ghost" icon={Activity} aria-label={`运行详情 ${s.name}`} onClick={p.onRuntime}>运行详情</Button>
           </div>
           {s.traffic_state === 'partial' && <p className="text-xs text-warn-text">仅统计已上报的流量</p>}
@@ -381,60 +425,103 @@ function SiteCard(p: CardProps) {
   )
 }
 
-function SiteRow(p: CardProps) {
-  const { site: s, onEdit, onDelete } = p
-  const act = useSiteActions(p)
+function SiteLogs({ site, trafficNode }: CardProps) {
   return (
-    <tr className="scroll-mt-40">
-      <td>
-        <div className="flex items-center gap-1">
-          {p.checkbox}
-          <Switch checked={s.enabled} disabled={act.disabled || act.staticLocked || !!s.import_review?.length} onChange={act.setEnabled} label={`启用站点 ${s.name}`} />
-        </div>
-      </td>
-      <td className="max-w-64">
-        <span className="block truncate font-medium" title={s.name}>
-          {s.name}
-        </span>
-        {p.nodeLabel && <Badge icon={Server}><span className="max-w-40 truncate" title={p.nodeLabel}>{p.nodeLabel}</span></Badge>}
-        {!!s.import_review?.length && <Badge tone="warn">待核对草稿</Badge>}
-        {!!s.listen_addresses?.length && <span className="num block text-xs text-ink-2 [overflow-wrap:anywhere]">{s.listen_addresses.join('、')}</span>}
-        <span className="num block truncate text-xs text-ink-2" title={(s.domains ?? []).join('\n')}>
-          {(s.domains ?? []).join(', ')}
-        </span>
-      </td>
-      <td className="max-w-80">
-        <span className="flex items-center gap-2">
-          <CertBadge site={s} />
-          <NodeSummary site={s} />
-        </span>
-      </td>
-      <td>
-        <ModeControl site={s} pending={act.disabled} onChange={act.setMode} />
-        {s.enabled && s.mode === 'maintenance' && <p className="mt-1 text-xs text-maint-text">维护中 · 返回 503</p>}
-      </td>
-      <td>
-        <Capabilities site={s} engines={p.engines} pending={act.disabled} act={act} compact />
-        <PolicyBadges site={s} className="mt-1.5" />
-      </td>
-      <td className="text-right">
-        {s.traffic_state === 'unavailable' ? '暂无数据' : <span className="num">{int(s.requests_24h)}</span>}
-        {s.traffic_state === 'partial' && <span className="block text-xs text-warn-text">部分统计</span>}
-      </td>
-      <td className="text-right">
-        {s.traffic_state === 'unavailable' ? '暂无数据' : <span className="num">
-          {int(s.blocked_24h)}
-          <span className="block text-xs text-ink-2">拦截率 {dec2(s.requests_24h ? s.blocked_24h / s.requests_24h * 100 : 0)}%</span>
-        </span>}
-      </td>
-      <td className="text-right whitespace-nowrap">
-        <IconButton label={`运行详情 ${s.name}`} icon={Activity} onClick={p.onRuntime} />
-        <WriteOnly>
-          <IconButton label={`编辑 ${s.name}`} icon={Pencil} onClick={onEdit} />
-          {!act.staticLocked && <IconButton label={`删除 ${s.name}`} icon={Trash2} danger onClick={onDelete} />}
-        </WriteOnly>
-      </td>
-    </tr>
+    <Link to={'/events' + qs({ site_id: site.id, node_id: trafficNode, range: '24h' })}
+      className="inline-flex min-h-8 items-center gap-1 rounded-control px-2 text-[13px] whitespace-nowrap text-ink-2 hover:bg-accent-soft hover:text-accent-text max-md:min-h-11"
+      aria-label={`查看 ${site.name} 的攻击日志`}>
+      日志<ArrowUpRight size={14} aria-hidden />
+    </Link>
+  )
+}
+
+function SiteRow(p: CardProps & { grouped: boolean }) {
+  const { site: s, onEdit, onDelete } = p
+  // The group header carries the primary domain. Keep aliases and show the
+  // primary domain again if a filter leaves just one listener.
+  const domains = p.grouped ? s.domains?.slice(1) : s.domains
+  const act = useSiteActions(p)
+  const [expanded, setExpanded] = useState(false)
+  const panelId = useId()
+  const selectedEngines = ENGINE_KEYS.filter((key) => engineSelected(s, key))
+  const extra = [botChallenge(s), dlpConfig(s), waitingRoom(s), dynamicEncrypt(s)]
+  const configured = selectedEngines.length + extra.filter((feature) => feature.enabled).length
+  const total = ENGINE_KEYS.length + extra.length
+  const idle = selectedEngines.filter((key) => p.engines?.[key] && p.engines[key].status !== 'running')
+  const measured = s.traffic_state !== 'unavailable'
+  const rate = s.requests_24h ? s.blocked_24h / s.requests_24h : 0
+  return (
+    <>
+      <tr className="site-row scroll-mt-40" data-expanded={expanded}>
+        <td className="site-host">
+          <div className="flex items-start gap-2">
+            {p.checkbox}
+            <div className="min-w-0 flex-1 space-y-1.5">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-sm font-semibold [overflow-wrap:anywhere]">{s.name}</span>
+                <CertBadge site={s} />
+                {p.nodeLabel && <Badge icon={Server}><span className="max-w-40 truncate" title={p.nodeLabel}>{p.nodeLabel}</span></Badge>}
+                {!!s.import_review?.length ? <Badge tone="warn">待核对草稿</Badge> : !s.enabled && <Badge>已停用</Badge>}
+              </div>
+              {domains?.length && (domains.length > 1 || domains[0] !== s.name) ?
+                <div className="flex flex-wrap gap-1"><Domains domains={domains} /></div> : null}
+              {!!s.listen_addresses?.length && <span className="num block text-xs text-ink-2 [overflow-wrap:anywhere]">{s.listen_addresses.join('、')}</span>}
+              <NodeSummary site={s} />
+              <PolicyBadges site={s} />
+            </div>
+          </div>
+        </td>
+        <td>
+          <span className="site-mobile-label">24h 请求</span>
+          {measured ? <div className="space-y-2">
+            <span className="num block">{int(s.requests_24h)}</span>
+            <Bar ratio={s.requests_24h / p.peak} color="--accent-primary" />
+          </div> : '暂无数据'}
+          {s.traffic_state === 'partial' && <span className="block text-xs text-warn-text">部分统计</span>}
+        </td>
+        <td>
+          <span className="site-mobile-label">24h 拦截</span>
+          {measured ? <Link className="num block hover:text-accent-text"
+            to={'/events' + qs({ site_id: s.id, node_id: p.trafficNode, range: '24h', action: 'blocked' })}>
+            {int(s.blocked_24h)}
+            <span className="block text-xs text-ink-2">拦截率 {dec2(rate * 100)}%</span>
+          </Link> : '暂无数据'}
+        </td>
+        <td className="site-mode-cell">
+          <ModeControl site={s} pending={act.disabled} onChange={act.setMode} full />
+          {s.enabled && s.mode === 'maintenance' && <p className="mt-1 text-xs text-maint-text">维护中 · 返回 503</p>}
+        </td>
+        <td className="site-capabilities">
+          <button type="button" aria-expanded={expanded} aria-controls={panelId}
+            aria-label={`${s.name} 防护能力，已选 ${configured} 项，共 ${total} 项${idle.length ? `，${idle.length} 项未运行` : ''}`}
+            title={idle.length ? idle.map((key) => engineMeta(key).label + ' · ' + engineStatus(p.engines?.[key]).label).join('、') : '查看和调整站点防护能力'}
+            onClick={() => setExpanded(!expanded)}>
+            <span className="num">{configured}<span className="text-ink-2">/{total}</span></span>
+            <ChevronDown size={14} aria-hidden />
+            {!!idle.length && <span className="text-xs text-warn-text">{idle.length} 项未运行</span>}
+          </button>
+        </td>
+        <td className="site-operations">
+          <div className="flex flex-wrap items-center justify-end gap-y-1">
+            <Switch checked={s.enabled} disabled={act.disabled || act.staticLocked || !!s.import_review?.length} onChange={act.setEnabled} label={`启用站点 ${s.name}`} />
+            <SiteLogs {...p} />
+            <IconButton label={`运行详情 ${s.name}`} icon={Activity} onClick={p.onRuntime} />
+            <WriteOnly>
+              <IconButton label={`编辑 ${s.name}`} icon={Pencil} onClick={onEdit} />
+              {!act.staticLocked && <IconButton label={`删除 ${s.name}`} icon={Trash2} danger onClick={onDelete} />}
+            </WriteOnly>
+          </div>
+        </td>
+      </tr>
+      <tr className="site-quick" id={panelId}>
+        <td colSpan={6}>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-xs text-ink-2">防护能力</span>
+            <Capabilities site={s} engines={p.engines} pending={act.disabled} act={act} compact />
+          </div>
+        </td>
+      </tr>
+    </>
   )
 }
 
@@ -534,8 +621,8 @@ function NodeSummary({ site: s }: { site: Site }) {
   const nodes = upstreams(s)
   const check = healthCheck(s).enabled
   return (
-    <span className="flex min-w-0 items-center gap-1.5" title={[...(s.routes ?? []).map(routeLabel), ...nodes.map((n) => nodeTitle(n, check))].join('\n')}>
-      <span className="num truncate">
+    <span className="flex min-w-0 flex-wrap items-center gap-1.5 text-xs text-ink-2" title={[...(s.routes ?? []).map(routeLabel), ...nodes.map((n) => nodeTitle(n, check))].join('\n')}>
+      <span className="num [overflow-wrap:anywhere]">
         :{s.listen_port} → {routeSummary(s) || nodes[0]?.url}
       </span>
       {nodes.map((n) => (
@@ -668,7 +755,7 @@ function Chip({ icon: Icon, color, label, on, pending, note, title, compact, onT
       )}
     >
       <Icon size={14} className={cx('shrink-0', on && 'text-(--tone)')} aria-hidden />
-      {!compact && (
+      {compact ? <span className="site-short-label">{label}{on ? note : ' · 关'}</span> : (
         <>
           <span className="truncate">{label}</span>
           <span className="ml-auto">{on ? (note ?? <span className="lamp mx-[3px] size-1.5!" aria-hidden />) : '关'}</span>
@@ -687,10 +774,13 @@ interface ChipsProps {
   onToggle: (key: keyof EngineFlags, on: boolean) => void
 }
 
+const engineSelected = (site: Pick<Site, 'engines'>, key: keyof EngineFlags) =>
+  site.engines?.[key] ?? (key === 'semantic')
+
 function EngineChips({ site, engines, pending, compact, keys = ENGINE_KEYS, onToggle }: ChipsProps) {
   return keys.map((key) => {
     const m = engineMeta(key)
-    const on = site.engines?.[key] ?? (key === 'semantic')
+    const on = engineSelected(site, key)
     const status = engines && engineStatus(engines[key])
     // 站点已勾选但引擎在全局并未工作时，直接标明
     const idle = on && status && engines[key]?.status !== 'running' ? status : null
@@ -720,7 +810,7 @@ function Capabilities({ site: s, engines, pending, act, compact }: { site: Site;
   const { active, queued } = roomStats(s)
   const shared = { engines, pending, compact, site: s, onToggle: act.setEngine }
   return (
-    <div role="group" aria-label="防护能力" className={compact ? 'flex gap-1' : 'grid grid-cols-[repeat(auto-fit,minmax(8.25rem,1fr))] gap-1.5'}>
+    <div role="group" aria-label="防护能力" className={compact ? 'flex flex-wrap gap-1' : 'grid grid-cols-[repeat(auto-fit,minmax(8.25rem,1fr))] gap-1.5'}>
       <EngineChips {...shared} keys={['coraza', 'semantic', 'crowdsec', 'cc']} />
       <Chip
         icon={Bot}
@@ -822,9 +912,13 @@ function MinimalCreate({ onAdvanced, onClose, onSaved }: { onAdvanced: (draft: N
   return (
     <Dialog
       title="添加站点"
+      placement="right"
+      width="36rem"
+      subtitle="选择服务类型和部署节点，创建后将按所选模式接收流量。"
       onClose={close}
       footer={
         <>
+          {!!Object.keys(errors).length && <span role="status" className="mr-auto text-[13px] text-danger-text">{Object.keys(errors).length} 处待修改</span>}
           <Button onClick={close} disabled={pending}>取消</Button>
           <Button variant="primary" type="submit" form="minimal-site-create" loading={pending}>创建站点</Button>
         </>
@@ -842,7 +936,7 @@ function MinimalCreate({ onAdvanced, onClose, onSaved }: { onAdvanced: (draft: N
           <FieldGroup title="部署配置">
             <DeploymentField value={f.node_id} onChange={(node_id) => set({ node_id })} />
           </FieldGroup>
-          <button type="button" className="inline-flex self-start items-center gap-1 text-left text-[13px] text-ink-2 hover:text-accent-text" onClick={() => onAdvanced(f)}>
+          <button type="button" className="inline-flex min-h-11 w-full items-center justify-between gap-2 rounded-control border border-line-strong px-3 text-left text-[13px] text-accent-text hover:bg-accent-soft" onClick={() => onAdvanced(f)}>
             配置路径分流、多上游、证书和高级防护
             <ArrowRight size={14} className="shrink-0" aria-hidden />
           </button>

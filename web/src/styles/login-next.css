@@ -1,0 +1,62 @@
+.login-next {
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  flex-direction: column;
+  min-height: 100dvh;
+  padding-inline: clamp(20px, 5vw, 88px);
+  background: var(--bg-canvas);
+}
+.login-next::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: -1;
+  background:
+    radial-gradient(ellipse at 29% 50%, var(--accent-soft), transparent 50%),
+    radial-gradient(circle, var(--border-strong) 1px, transparent 1.2px) center / 20px 20px;
+  mask-image: radial-gradient(ellipse 44% 67% at 29% 50%, black 38%, transparent);
+}
+.login-body {
+  flex: 1;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(340px, 386px);
+  width: min(1140px, 100%);
+  margin: auto;
+  align-items: center;
+  gap: 7%;
+  padding-block: 24px 76px;
+}
+.login-body label {
+  margin-bottom: 8px;
+  color: var(--text-primary);
+  font-size: 14px;
+}
+.login-body .input {
+  min-height: 48px;
+  font-size: 16px;
+  background: var(--bg-surface);
+}
+.login-gateway {
+  width: 100%;
+  mask-image: radial-gradient(ellipse, black 48%, transparent 71%);
+}
+.login-trace-pulse {
+  stroke-dashoffset: -38;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .login-trace-pulse { animation: login-route 3s ease-out; }
+}
+@keyframes login-route { from { stroke-dashoffset: -290; } }
+@media (max-width: 850px) {
+  .login-next::before { mask-image: linear-gradient(black, transparent 38%); }
+  .login-gateway { display: none; }
+  .login-body {
+    grid-template-columns: minmax(0, 1fr);
+    max-width: 390px;
+  }
+}
+@media (max-height: 740px) {
+  .login-body { padding-block: 16px 32px; }
+}

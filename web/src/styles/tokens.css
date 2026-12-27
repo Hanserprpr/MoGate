@@ -5,32 +5,32 @@
 [data-theme='dark'] {
   color-scheme: dark;
 
-  --bg-canvas: #0a0b0f;
-  --bg-surface: #111318;
-  --bg-elevated: #171a21;
-  --bg-subtle: #171a21;
-  --bg-hover: #1c2029;
-  --bg-selected: #2a2f3a;
-  --bg-row-hover: #15181f;
-  --bg-code: #0c0e13;
+  --bg-canvas: #090f17;
+  --bg-surface: #101923;
+  --bg-elevated: #14202d;
+  --bg-subtle: #15212e;
+  --bg-hover: #1c2b39;
+  --bg-selected: #1c2c3a;
+  --bg-row-hover: #172736;
+  --bg-code: #0d1620;
   --bg-scrim: rgba(4, 5, 8, 0.72);
-  --bg-input: #0c0e13;
-  --bg-bar: rgba(10, 11, 15, 0.8);
+  --bg-input: #0d1620;
+  --bg-bar: rgba(16, 25, 35, 0.94);
 
   --card-shadow: none;
 
-  --border-subtle: rgba(255, 255, 255, 0.07);
-  --border-strong: rgba(255, 255, 255, 0.13);
+  --border-subtle: #21303f;
+  --border-strong: #324356;
   --border-control: rgba(255, 255, 255, 0.36);
 
-  --text-primary: #f8fafc;
-  --text-secondary: #94a0b4;
-  --text-muted: #808ca0;
+  --text-primary: #eef4fa;
+  --text-secondary: #a0b1c4;
+  --text-muted: #899db1;
 
-  --accent-primary: #00c4a7;
-  --accent-text: #2ed9bf;
-  --accent-soft: rgba(0, 196, 167, 0.1);
-  --accent-solid: #00c4a7;
+  --accent-primary: #29d6b1;
+  --accent-text: #43dfbf;
+  --accent-soft: #10352f;
+  --accent-solid: #29d6b1;
   --accent-solid-hover: #14d8ba;
   --on-accent: #04120f;
 
@@ -44,7 +44,7 @@
   --cyber-soft: rgba(47, 155, 255, 0.12);
 
   --status-danger: #f43f5e;
-  --danger-text: #fb7185;
+  --danger-text: #ff798a;
   --danger-soft: rgba(244, 63, 94, 0.12);
   --danger-solid: #e11d48;
   --danger-solid-hover: #c81740;
@@ -62,7 +62,7 @@
   --engine-semantic: #49e8d5;
   --engine-crowdsec: #38bdf8;
   --engine-openappsec: #f59e0b;
-  --engine-cc: #fb7185;
+  --engine-cc: #ff798a;
   --engine-ipfilter: #94a3b8;
   --engine-custom: #a78bfa;
   --engine-waiting: #22d3ee;
@@ -76,7 +76,7 @@
   --attack-xss: #f59e0b;
   --attack-rce: #ef4444;
   --attack-lfi: #f97316;
-  --attack-cc: #fb7185;
+  --attack-cc: #ff798a;
   --attack-scanner: #38bdf8;
   --attack-protocol: #94a3b8;
   --attack-custom: #818cf8;
@@ -182,7 +182,7 @@
 :root {
   --font-sans: Inter, -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', sans-serif;
   --font-mono: 'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, 'SF Mono', Menlo, 'PingFang SC', monospace;
-  --radius-card: 14px;
+  --radius-card: 12px;
   --radius-control: 8px;
   --motion: 160ms;
 }

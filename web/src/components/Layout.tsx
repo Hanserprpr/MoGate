@@ -1,4 +1,6 @@
 import {
+  Check,
+  X,
   Crosshair,
   Cpu,
   Globe,
@@ -16,8 +18,8 @@ import {
   User as UserIcon,
   WifiOff,
 } from 'lucide-react'
-import { Suspense, useEffect, useState } from 'react'
-import { Navigate, NavLink, Outlet, useLocation, useNavigate, useOutletContext } from 'react-router-dom'
+import { Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { Navigate, NavLink, Outlet, useLocation, useNavigate, useNavigationType, useOutletContext } from 'react-router-dom'
 import { accessRole, CurrentUser, ROLE_LABELS } from '../lib/access'
 import { auth, SESSION_UPDATED, UNAUTHORIZED } from '../lib/api'
 import { dec1, mb } from '../lib/format'
@@ -71,6 +73,9 @@ export function Layout() {
   const narrow = useMediaQuery('(max-width: 1023px)')
   const [saved, setSaved] = useState(() => readStored(SIDEBAR_KEY) === 'collapsed')
   const [mobileNav, setMobileNav] = useState(false)
+  const mobile = useMediaQuery('(max-width: 767px)')
+  const dark = useTheme() === 'dark'
+  useEffect(() => { setMobileNav(false) }, [mobile, pathname])
   const token = auth.token
   // Only use the login response to restrict access. Always revalidate via /auth/me.
   const firstLogin: User | undefined = state?.firstLogin
@@ -90,7 +95,38 @@ export function Layout() {
     document.title = `${title} - 墨关 MoGate`
   }, [title])
 
-  useEffect(() => (token && ready ? connectLive() : undefined), [token, ready])
+  const navigation = useNavigationType()
+  const previousPage = useRef(pathname)
+  useLayoutEffect(() => {
+    if (navigation !== 'POP' && previousPage.current !== pathname) window.scrollTo(0, 0)
+    previousPage.current = pathname
+  }, [pathname, navigation])
+
+  const disconnect = useRef<(() => void) | null>(null)
+  const signingOut = useRef(false)
+  useEffect(() => {
+    if (!token || !ready || signingOut.current) return
+    disconnect.current = connectLive()
+    return () => {
+      disconnect.current?.()
+      disconnect.current = null
+    }
+  }, [token, ready])
+
+  const logout = async () => {
+    if (signingOut.current) return
+    signingOut.current = true
+    // 先关闭实时流，避免服务端注销后触发断线重试并误报会话过期。
+    disconnect.current?.()
+    disconnect.current = null
+    setMobileNav(false)
+    try {
+      await auth.logout()
+      navigate('/login', { replace: true })
+    } finally {
+      signingOut.current = false
+    }
+  }
 
   const setUser = me.setData
   useEffect(() => {
@@ -112,7 +148,7 @@ export function Layout() {
   }
   if (me.data.must_change_password) {
     return (
-      <main className="flex min-h-dvh items-center justify-center px-4 py-8">
+      <main className="first-login flex min-h-dvh items-center justify-center px-4 py-8">
         <section className="card w-full max-w-[26rem] p-6 shadow-(--shadow-pop)! sm:p-8">
           <Brand />
           <h1 className="mt-7 text-xl font-semibold tracking-tight">首次登录 · 请修改初始密码</h1>
@@ -138,7 +174,7 @@ export function Layout() {
 
   return (
     <div className="flex min-h-dvh">
-      <a href="#main" className="sr-only z-50 rounded-control bg-elevated px-3 py-2 focus:not-sr-only focus:fixed focus:top-2 focus:left-2">
+      <a href="#main" onClick={(event) => { event.preventDefault(); document.getElementById('main')?.focus() }} className="sr-only z-50 rounded-control bg-elevated px-3 py-2 focus:not-sr-only focus:fixed focus:top-2 focus:left-2">
         跳到主要内容
       </a>
       <aside className={cx('sticky top-0 z-20 flex h-dvh shrink-0 flex-col border-r border-line bg-surface max-md:hidden', collapsed ? 'w-16' : 'w-56')}>
@@ -159,9 +195,9 @@ export function Layout() {
 
       <div className="flex min-w-0 flex-1 flex-col">
         <header className="sticky top-0 z-20 flex h-14 items-center gap-1 border-b border-line bar-glass px-2 sm:gap-4 sm:px-6">
-          <IconButton label="打开导航" icon={MenuIcon} className="md:hidden" onClick={() => setMobileNav(true)} />
-          <h1 className="mr-auto truncate text-[15px] font-semibold">{title}</h1>
-          <div role="group" aria-label="运行状态" className="flex items-center gap-2">
+          <IconButton label="打开导航" icon={MenuIcon} className="md:hidden [&_svg]:size-5" aria-haspopup="dialog" aria-expanded={mobileNav} onClick={e => { e.currentTarget.focus(); setMobileNav(true) }} />
+          <h1 className="mr-auto min-w-0 truncate text-[15px] font-semibold md:text-lg">{title}</h1>
+          <div role="group" aria-label="运行状态" className="flex items-center gap-2 max-[360px]:hidden">
             <LiveIndicator />
             <MemoryPill className="max-md:hidden" />
           </div>
@@ -176,8 +212,8 @@ export function Layout() {
             ) : <Badge>{managed ? '纳管只读' : '只读审计模式'}</Badge>}
           </div>
           <div role="group" aria-label="外观与账号" className="flex items-center sm:gap-1">
-            <ThemeToggle />
-            <UserMenu user={me.data} writable={writable} />
+            <span className="max-md:hidden"><ThemeToggle /></span>
+            <UserMenu user={me.data} writable={writable} onLogout={logout} />
           </div>
         </header>
         <main id="main" tabIndex={-1} className="mx-auto w-full max-w-[1680px] min-w-0 flex-1 p-3 outline-none sm:p-6">
@@ -200,11 +236,33 @@ export function Layout() {
       </div>
 
       {mobileNav && (
-        <Dialog bare placement="left" width="17rem" title="导航" onClose={() => setMobileNav(false)}>
-          <Brand className="h-14 w-68 max-w-full px-5" />
-          <NavList collapsed={false} onNavigate={() => setMobileNav(false)} />
-          <div className="mt-auto p-5">
-            <MemoryPill />
+        <Dialog bare placement="left" width="min(82vw, 19.5rem)" title="页面导航" onClose={() => setMobileNav(false)}>
+          <div className="mobile-rail">
+            <div className="flex min-h-16 items-center justify-between border-b border-line pb-2 pl-2">
+              <Brand />
+              <IconButton label="关闭导航" icon={X} className="[&_svg]:size-5" onClick={() => setMobileNav(false)} />
+            </div>
+            <NavList collapsed={false} onNavigate={() => setMobileNav(false)} />
+            <div data-toast-slot />
+            <footer className="mt-auto pt-2">
+              <div className="flex flex-wrap items-center justify-between gap-1 px-3 pb-2">
+                <LiveIndicator expanded />
+                <MemoryPill />
+              </div>
+              <Button variant="ghost" className="mb-2 w-full justify-start! gap-3!" icon={dark ? Sun : Moon} onClick={toggleTheme}>
+                {dark ? '切换到浅色主题' : '切换到深色主题'}
+              </Button>
+              <div className="flex items-center gap-3 border-t border-line pt-3 pl-2">
+                <span className="grid size-9 shrink-0 place-items-center rounded-full bg-accent-soft text-base font-semibold text-accent-text">
+                  {Array.from(me.data.username)[0]?.toUpperCase()}
+                </span>
+                <div className="min-w-0 flex-1">
+                  <div className="truncate font-semibold">{me.data.username}</div>
+                  <p className="text-xs text-ink-3">{managed ? '纳管只读' : ROLE_LABELS[accessRole(me.data)]}</p>
+                </div>
+                <IconButton label="退出登录" icon={LogOut} onClick={logout} />
+              </div>
+            </footer>
           </div>
         </Dialog>
       )}
@@ -240,6 +298,7 @@ function NavList({ collapsed, onNavigate }: { collapsed: boolean; onNavigate?: (
             >
               <Icon size={18} strokeWidth={1.75} className="my-px shrink-0" aria-hidden />
               {!collapsed && label}
+              {onNavigate && <Check className="current-mark ml-auto" size={17} aria-hidden />}
             </NavLink>
           ))}
         </div>
@@ -248,7 +307,7 @@ function NavList({ collapsed, onNavigate }: { collapsed: boolean; onNavigate?: (
   )
 }
 
-function LiveIndicator() {
+function LiveIndicator({ expanded = false }: { expanded?: boolean }) {
   const status = useLive((s) => s.status)
   const text = { online: '实时监控中', connecting: '连接中', offline: '已断开，重连中' }[status]
   return (
@@ -265,7 +324,7 @@ function LiveIndicator() {
       ) : (
         <span className={cx('size-1.5 rounded-full', status === 'online' ? 'animate-pulse-dot bg-accent' : 'bg-ink-3')} aria-hidden />
       )}
-      <span className="max-lg:sr-only">{text}</span>
+      <span className={expanded ? undefined : 'max-lg:sr-only'}>{text}</span>
     </span>
   )
 }
@@ -291,7 +350,7 @@ function ThemeToggle() {
   return <IconButton label={dark ? '切换到浅色主题' : '切换到深色主题'} icon={dark ? Sun : Moon} onClick={toggleTheme} />
 }
 
-function UserMenu({ user, writable }: { user: User; writable: boolean }) {
+function UserMenu({ user, writable, onLogout }: { user: User; writable: boolean; onLogout: () => Promise<void> }) {
   const navigate = useNavigate()
   const role = accessRole(user)
   return (
@@ -304,10 +363,7 @@ function UserMenu({ user, writable }: { user: User; writable: boolean }) {
           label: '退出登录',
           icon: LogOut,
           danger: true,
-          onSelect: async () => {
-            await auth.logout()
-            navigate('/login', { replace: true })
-          },
+          onSelect: onLogout,
         },
       ]}
     />

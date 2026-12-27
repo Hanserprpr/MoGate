@@ -12,9 +12,9 @@ export function Logo({ size = 28 }: { size?: number }) {
 export function Brand({ className }: { className?: string }) {
   return (
     <span className={cx('flex items-center gap-2.5', className)}>
-      <Logo size={26} />
-      <span className="text-base font-bold tracking-wide">墨关</span>
-      <span className="rounded border border-line bg-subtle px-1.5 text-[11px] leading-4 font-medium text-ink-2">MoGate</span>
+      <Logo size={30} />
+      <span className="text-[21px] font-bold tracking-tight">MoGate</span>
+      <span className="text-[13px] font-medium text-ink-2">墨关</span>
     </span>
   )
 }

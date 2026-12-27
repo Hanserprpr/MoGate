@@ -1,4 +1,4 @@
-@import 'tailwindcss';
+@import 'tailwindcss' source('./');
 @import './styles/tokens.css';
 
 @theme inline {
@@ -351,4 +351,32 @@
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
   }
+}
+
+
+.first-login {
+  background: radial-gradient(ellipse at 50% 25%, var(--accent-soft), transparent 60%), var(--bg-canvas);
+}
+.overlay .panel-left {
+  width: 100%;
+  border-radius: 0 18px 18px 0;
+  background: var(--bg-surface);
+  overflow: hidden;
+}
+.mobile-rail {
+  display: flex;
+  flex-direction: column;
+  min-height: 100%;
+  padding: max(8px, env(safe-area-inset-top)) 14px max(12px, env(safe-area-inset-bottom));
+}
+.mobile-rail nav { padding: 18px 0 8px; gap: 15px; overflow: visible }
+.mobile-rail nav a { gap: 14px; min-height: 46px; padding-inline: 14px; font-size: 15px; border-radius: 10px }
+.mobile-rail nav a:not([aria-current]) .current-mark { display:none }
+.mobile-rail nav a > svg:first-child { width:20px; height:20px }
+.mobile-rail nav [role=group]>span { font-size:12px }
+.mobile-rail nav a:not([aria-current]) { color:var(--text-primary) }
+.mobile-rail nav a:not([aria-current]) svg { color:var(--text-secondary) }
+@media(max-height:720px) {
+  .mobile-rail nav { gap: 8px; padding-top: 10px }
+  .mobile-rail nav a { min-height: 44px }
 }

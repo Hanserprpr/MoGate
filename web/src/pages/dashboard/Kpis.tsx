@@ -17,8 +17,8 @@ export function Kpis({ d, range, rangeLabel }: { d: Overview; range: Range; rang
   const top = d.top_ips ?? []
   const banned = top.filter((t) => t.banned).length
   return (
-    <div className="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
-      <Kpi label="总请求数" scope={rangeLabel} value={missing ? '—' : int(k.total_requests)} icon={Activity} color="--accent-cyber" chart={!missing && <Sparkline values={condense(requests)} color="--accent-cyber" />}>
+    <div className="card grid grid-cols-2 divide-line xl:grid-cols-4">
+      <Kpi label="总请求数" scope={rangeLabel} value={missing ? '—' : int(k.total_requests)} icon={Activity} color="--accent-primary" chart={!missing && <Sparkline values={condense(requests)} color="--accent-primary" />}>
         {missing ? '暂无数据' : <Trend values={requests} />}
       </Kpi>
       <Kpi label="拦截攻击" scope={rangeLabel} value={missing ? '—' : int(k.blocked_requests)} icon={ShieldBan} color="--status-danger" chart={!missing && <Sparkline values={condense(blocked)} color="--status-danger" />}>
@@ -68,17 +68,17 @@ interface KpiProps {
 
 function Kpi({ label, scope, value, icon: Icon, color, chart, children }: KpiProps) {
   return (
-    <section className="card flex min-w-0 flex-col p-4 sm:p-5" style={tone(color)}>
+    <section className="flex min-w-0 flex-col border-line p-3 even:border-l max-xl:nth-[n+3]:border-t sm:p-5 xl:not-first:border-l" style={tone(color)}>
       <div className="flex items-center gap-2">
         <h2 className="mr-auto flex flex-wrap items-baseline gap-x-2 text-[13px] text-ink-2">
           {label}
           <span className="text-xs text-ink-3">{scope}</span>
         </h2>
-        <Icon size={18} strokeWidth={1.75} className="shrink-0 text-ink-3 max-sm:hidden" aria-hidden />
+        <Icon size={18} strokeWidth={1.75} className="order-first shrink-0 text-(--tone) max-sm:hidden" aria-hidden />
       </div>
-      <p className="num mt-2.5 text-2xl leading-none font-semibold tracking-tight sm:text-[32px]">{value}</p>
+      <p className="num mt-2.5 text-[clamp(18px,5vw,24px)] leading-tight font-semibold tracking-tight break-all sm:text-[28px]">{value}</p>
       <div className="mt-3 text-xs text-ink-2">{children}</div>
-      <div className="mt-auto pt-4">{chart}</div>
+      <div className="mt-auto pt-2">{chart}</div>
     </section>
   )
 }

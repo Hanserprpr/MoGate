@@ -1,4 +1,5 @@
 import { Crosshair, Pause, Play, Radio } from 'lucide-react'
+import { Link } from 'react-router-dom'
 import { useMemo, useRef, useState } from 'react'
 import { ActionTag, RepeatPill, AttackTag } from '../../components/badges'
 import { openDrill } from '../../components/DrillModal'
@@ -8,7 +9,7 @@ import { clock } from '../../lib/format'
 import { useLive } from '../../lib/live'
 import type { AttackEvent } from '../../lib/types'
 
-export function Stream({ initial, loading, onOpen }: { initial: AttackEvent[]; loading: boolean; onOpen: (id: string) => void }) {
+export function Stream({ initial, loading, onOpen, eventsURL }: { eventsURL: string; initial: AttackEvent[]; loading: boolean; onOpen: (id: string) => void }) {
   const live = useLive((s) => s.events)
   const [frozen, setFrozen] = useState<AttackEvent[] | null>(null)
   // 切回大盘时，之前已收到的事件不再重复闪烁
@@ -29,13 +30,14 @@ export function Stream({ initial, loading, onOpen }: { initial: AttackEvent[]; l
 
   return (
     <Panel
-      className="xl:col-span-4"
+      className="xl:col-span-8"
       title="实时攻击事件流"
       icon={Radio}
       bodyClass="relative h-[400px] overflow-hidden rounded-b-card"
       actions={
         <span className="flex items-center gap-2 text-[13px] text-ink-2">
           {frozen && (fresh > 0 ? `已暂停，${fresh} 条新事件` : '已暂停')}
+          <Link to={eventsURL} className="inline-flex min-h-11 items-center text-accent-text">查看日志</Link>
           <IconButton label={frozen ? '继续滚动' : '暂停滚动'} icon={frozen ? Play : Pause} onClick={() => setFrozen(frozen ? null : merged)} />
         </span>
       }
