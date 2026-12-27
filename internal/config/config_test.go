@@ -206,3 +206,24 @@ func TestAdminTLS(t *testing.T) {
 		t.Fatal(c, err)
 	}
 }
+
+func TestNginxConfig(t *testing.T) {
+	clearAdminEnv(t)
+	cfg, err := Parse([]string{"-import-nginx"})
+	if err != nil || cfg.Command != (AdminCommand{Name: "import-nginx", NginxMode: "observe"}) {
+		t.Fatal(cfg.Command, err)
+	}
+	cfg, err = Parse([]string{"-import-nginx", "-nginx-path", "a,b", "-nginx-mode", "protect", "-nginx-enable", "-nginx-certs", "-nginx-dry-run", "-nginx-node", "east"})
+	if err != nil || cfg.Command != (AdminCommand{Name: "import-nginx", NginxPath: "a,b", NginxMode: "protect", NginxEnable: true, NginxCerts: true, NginxDryRun: true, NginxNode: "east"}) {
+		t.Fatal(cfg.Command, err)
+	}
+	for _, args := range [][]string{
+		{"-nginx-dry-run"}, {"-nginx-mode", "observe"}, {"-import-nginx=false"},
+		{"-import-nginx", "-nginx-mode", "bypass"}, {"-import-nginx", "-nginx-mode="},
+		{"-import-nginx", "-fleet-leave"}, {"-import-nginx", "-configure-openappsec"}, {"-import-nginx", "-init-only"},
+	} {
+		if _, err := Parse(args); err == nil {
+			t.Errorf("accepted %v", args)
+		}
+	}
+}

@@ -29,7 +29,7 @@ import (
 	"mogate/internal/storage"
 )
 
-const moGateVersion = "1.0.0" // Same release reported by hub.Health.
+const moGateVersion = "1.0.1" // Same release reported by hub.Health.
 
 func main() {
 	cfg, err := config.Parse(os.Args[1:])

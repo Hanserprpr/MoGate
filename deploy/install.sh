@@ -301,10 +301,31 @@ setup_input() {
     fi
 }
 
+detect_unit_admin_addr() {
+    local addr=""
+    if [[ $init == systemd && -f $unit_file ]]; then
+        addr=$(awk '
+            /^[[:space:]]*ExecStart[[:space:]]*=/ {
+                addr = ""
+                for (i = 2; i <= NF; i++) {
+                    if ($i ~ /^--?admin-addr$/) addr = $(++i)
+                    else if ($i ~ /^--?admin-addr=/) {
+                        addr = $i
+                        sub(/^[^=]*=/, "", addr)
+                    }
+                }
+            }
+            END {print addr}
+        ' "$unit_file")
+    fi
+    if [[ -z $addr && -s $prefix/admin-addr ]]; then addr=$(cat "$prefix/admin-addr"); fi
+    printf '%s\n' "${addr:-127.0.0.1:9443}"
+}
+
 configure_admin() {
-    local unit_file=$1 env_file=$2
-    local default_admin=127.0.0.1:9443
-    if [[ -s $prefix/admin-addr ]]; then default_admin=$(cat "$prefix/admin-addr"); fi
+    local unit_file=$1 env_file=$2 default_admin
+    existing_admin=$(detect_unit_admin_addr)
+    default_admin=$existing_admin
     if $interactive && [[ -z $admin ]]; then
         read -r -p "控制台监听地址 [默认 $default_admin，建议仅对可信网络开放]：" admin <&3
     fi
@@ -346,6 +367,17 @@ render_systemd_unit() {
     sed -E "s/ -admin-addr [^[:space:]]+ / -admin-addr $admin$tls_flag /" "$1"
 }
 
+check_admin_port() {
+    local existing_port=${existing_admin##*:}
+    if listening "$port"; then
+        # A healthy installation can change its bind address on the same port.
+        if [[ -z $existing_admin || $existing_port != "$port" ]] ||
+           ! "$ctl" status >/dev/null 2>&1; then
+            fail "控制台端口 $port 已占用，请指定其他 --admin-addr。"
+        fi
+    fi
+}
+
 install_service() {
     if command -v systemctl >/dev/null && [[ -d /run/systemd/system ]]; then
         init=systemd
@@ -372,13 +404,7 @@ install_service() {
         if [[ -r /proc/net/tcp6 ]]; then files+=(/proc/net/tcp6); fi
         awk -v port="$(printf '%04X' "$1")" '$4=="0A" && $2 ~ ":" port "$" {found=1} END {exit !found}' "${files[@]}"
     }
-    if listening "$port"; then
-        # Re-installation on the same port is safe only if this is our existing unit.
-        if [[ ! -f $prefix/admin-addr || $(cat "$prefix/admin-addr") != "$admin" ]] ||
-           ! "$ctl" status >/dev/null 2>&1; then
-            fail "控制台端口 $port 已占用，请指定其他 --admin-addr。"
-        fi
-    fi
+    check_admin_port
     if $new && { [[ $port == 8080 ]] || listening 8080; }; then
         fail "首次启动需要 8080 端口用于演示站点，请先释放该端口并避免与控制台冲突。"
     fi

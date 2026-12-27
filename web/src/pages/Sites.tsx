@@ -1,8 +1,9 @@
-import { ArrowRight, Bot, CircleAlert, EarthLock, ExternalLink, FileLock2, Globe, HeartPulse, Hourglass, LayoutGrid, Lock, Pencil, Plus, ScanEye, Server, ShieldCheck, Table2, Trash2, Wrench, type LucideIcon } from 'lucide-react'
+import { ArrowRight, Bot, CircleAlert, EarthLock, ExternalLink, FileLock2, Globe, HeartPulse, Hourglass, LayoutGrid, Lock, Pencil, Plus, ScanEye, Server, ShieldCheck, Table2, Trash2, Upload, Wrench, type LucideIcon } from 'lucide-react'
 import { useEffect, useId, useState, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import { Dialog } from '../components/Dialog'
 import { EMPTY_SITE_DRAFT, MinimalSiteFields, minimalSiteErrors, minimalSiteInput, siteIdentityErrors, splitDomains, type MinimalSiteDraft } from '../components/MinimalSiteFields'
+import { NginxImportModal } from '../components/NginxImportModal'
 import { readStored } from '../lib/storage'
 import { confirmAction, confirmDiscard } from '../components/Feedback'
 import { FormDialog } from '../components/FormDialog'
@@ -107,6 +108,13 @@ export default function Sites() {
   const { run } = useAction()
   const [view, setView] = useState<View>(() => (readStored(VIEW_KEY) === 'table' ? 'table' : 'grid'))
   const [editing, setEditing] = useState<Site | NewSiteDraft | 'new' | null>(null)
+  const [importingNginx, setImportingNginx] = useState(false)
+  const createActions = (
+    <WriteOnly>
+      <Button icon={Upload} onClick={() => setImportingNginx(true)}>从 Nginx 导入</Button>
+      <Button variant="primary" icon={Plus} onClick={() => setEditing('new')}>添加站点</Button>
+    </WriteOnly>
+  )
   const { reload } = q
   useEffect(() => {
     window.addEventListener('mogate:emergency-changed', reload)
@@ -165,11 +173,7 @@ export default function Sites() {
             { value: 'table', label: <ViewLabel icon={Table2} text="表格" /> },
           ]}
         />
-        <WriteOnly>
-          <Button variant="primary" icon={Plus} onClick={() => setEditing('new')}>
-            添加站点
-          </Button>
-        </WriteOnly>
+        {createActions}
       </div>
 
       <Async q={q} skeleton={<div className="grid gap-4 lg:grid-cols-2 2xl:grid-cols-3">{[0, 1, 2].map((i) => <Skeleton key={i} className="h-96" />)}</div>}>
@@ -180,7 +184,7 @@ export default function Sites() {
             </div>
           ) : !sites.length ? (
             <div className="card">
-              <Empty icon={Globe} title="还没有防护站点" action={<WriteOnly><Button variant="primary" icon={Plus} onClick={() => setEditing('new')}>添加站点</Button></WriteOnly>}>
+              <Empty icon={Globe} title="还没有防护站点" action={<div className="flex flex-wrap justify-center gap-2">{createActions}</div>}>
                 填写域名、监听端口和上游地址后，流量会先经过检测再转发给你的服务。
               </Empty>
             </div>
@@ -219,6 +223,7 @@ export default function Sites() {
         }
       </Async>
 
+      {importingNginx && <NginxImportModal nodes={nodes} onClose={() => setImportingNginx(false)} onImported={reload} />}
       {editing === 'new' ? (
         <MinimalCreate onAdvanced={setEditing} onClose={() => setEditing(null)} onSaved={q.reload} />
       ) : editing && (

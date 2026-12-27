@@ -284,6 +284,24 @@ export interface GatewayConfig {
 type Nullable<T, K extends keyof T> = Partial<Omit<T, K>> & { [P in K]?: T[P] | null }
 
 /** 可选字段由旧版本服务端缺省，统一经 lib/site.ts 补齐默认值后使用 */
+export interface NginxImportCandidate {
+  id: string
+  source_file: string
+  supported: boolean
+  recommended: boolean
+  redirect_merged: boolean
+  cert_imported: boolean
+  warnings?: string[]
+  conflicts?: string[]
+  site: Site
+}
+
+export interface NginxImportPlan {
+  scanned_files: string[]
+  warnings?: string[]
+  candidates: NginxImportCandidate[]
+}
+
 export interface Site {
   id: string
   node_id?: string

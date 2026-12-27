@@ -338,3 +338,100 @@ func TestFleetCLIAndDaemon(t *testing.T) {
 		t.Fatal("credentials not removed", err)
 	}
 }
+
+func TestCLIImportNginx(t *testing.T) {
+	dir := t.TempDir()
+	data := filepath.Join(dir, "db")
+	if _, err := adminCertificate(config.Config{AdminTLSSelfSigned: true, DataDir: dir, AdminAddr: "localhost:9443"}); err != nil {
+		t.Fatal(err)
+	}
+	write := func(name, body string) string {
+		t.Helper()
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	a := write("a.conf", fmt.Sprintf(`
+        upstream backend { server 127.0.0.1:8081; server 127.0.0.1:8082; }
+        server { listen 80; server_name localhost; return 301 https://$host$request_uri; }
+        server { listen 443 ssl; server_name localhost;
+            ssl_certificate "%s/admin-tls/cert.pem"; ssl_certificate_key "%s/admin-tls/key.pem";
+            location / { proxy_pass http://backend; } }
+        server { listen 81; server_name static.test; root /var/www; }`, dir, dir))
+	b := write("b.conf", `
+        server { listen 80; server_name app.test; location / { proxy_pass http://127.0.0.1:9001; } }
+        server { listen 80; server_name APP.test; location / { proxy_pass http://127.0.0.1:9002; } }
+        server { listen 82; server_name app.test; location / { proxy_pass http://127.0.0.1:9003; } }`)
+	run := func(extra ...string) string {
+		t.Helper()
+		cfg, err := config.Parse(append([]string{"-data-dir", data, "-import-nginx", "-nginx-path", a + ", " + b + ", " + dir + "/missing*.conf"}, extra...))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out strings.Builder
+		if err := runAdmin(cfg, strings.NewReader(""), &out); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(out.String(), "-----BEGIN") {
+			t.Fatal("PEM leaked")
+		}
+		return out.String()
+	}
+	preview := run("-nginx-dry-run", "-nginx-certs")
+	for _, want := range []string{"已扫描 2", a, b, "未匹配", "[可导入]", "[跳过-不支持]", "[跳过-冲突]", "TLS/本地证书", "HTTPS 重定向", "127.0.0.1:8081", "127.0.0.1:8082", "未写入任何站点"} {
+		if !strings.Contains(preview, want) {
+			t.Errorf("missing %q in %s", want, preview)
+		}
+	}
+	if _, err := os.Stat(data); !os.IsNotExist(err) {
+		t.Fatal("preview initialized database", err)
+	}
+	db, err := storage.Open(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	read := func() []model.Site {
+		t.Helper()
+		sites, err := db.Sites()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return sites
+	}
+	before := len(read())
+	if out := run("-nginx-certs"); !strings.Contains(out, "已成功导入 3 个站点（默认状态：禁用/观察模式）") {
+		t.Fatal(out)
+	}
+	sites := read()
+	if len(sites) != before+3 {
+		t.Fatal(len(sites))
+	}
+	for _, s := range sites[before:] {
+		if s.Enabled || s.Mode != "observe" || !strings.HasPrefix(s.ID, "site-") {
+			t.Fatal(s.ID, s.Mode, s.Enabled)
+		}
+		if s.ListenPort == 443 && (s.KeyPEM == "" || s.CertPEM == "" || !s.ForceHTTPS || s.AutoTLS || len(s.Upstreams) != 2) {
+			t.Fatal("TLS import incomplete")
+		}
+	}
+	if out := run("-nginx-dry-run", "-nginx-node", "local"); strings.Count(out, "[跳过-冲突]") != 4 || !strings.Contains(out, "自动证书") {
+		t.Fatal(out)
+	}
+	if out := run(); !strings.Contains(out, "未找到可导入的新站点") || len(read()) != before+3 {
+		t.Fatal(out)
+	}
+	if out := run("-nginx-node", "east", "-nginx-mode", "protect", "-nginx-enable"); !strings.Contains(out, "已成功导入 3 个站点") {
+		t.Fatal(out)
+	}
+	for _, s := range read()[before+3:] {
+		if s.NodeID != "east" || !s.Enabled || s.Mode != "protect" {
+			t.Fatal(s.ID, s.NodeID, s.Enabled, s.Mode)
+		}
+	}
+	if out := run("-nginx-node", "*", "-nginx-dry-run"); strings.Contains(out, "[可导入]") {
+		t.Fatal(out)
+	}
+}

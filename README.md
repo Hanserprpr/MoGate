@@ -78,6 +78,19 @@ sha256sum -c --ignore-missing SHA256SUMS && tar -xzf mogate-linux-amd64.tar.gz &
 
 也可以把独立的 `install.sh`、发布包和校验清单放在同一目录，执行 `sudo bash install.sh`。已安装 Cosign 时，还需放入同一版本的 `SHA256SUMS.sigstore.json` 并用 `--repo OWNER/REPO` 指定发布仓库。解压后的安装包可完全离线使用。安装完成后运行 `sudo mogate-ctl` 打开中文管理菜单。
 
+### 管理与升级
+
+运行 `sudo mogate-ctl upgrade` 更新到最新版本。可加 `--mirror https://gh-proxy.com/` 通过镜像下载发布包，或加 `--version v1.0.1` 指定版本。
+
+`sudo mogate-ctl import-nginx` 自动扫描原生 Nginx、宝塔和 1Panel 的常见配置路径，预览后确认导入并重载墨关。也可在控制台「站点管理 → 从 Nginx 导入」粘贴配置。
+
+```bash
+sudo mogate-ctl import-nginx --dry-run
+sudo mogate-ctl import-nginx --path '/etc/nginx/conf.d/*.conf' --certs
+```
+
+`--dry-run` 仅预览。`--path` 支持文件、目录或通配符，多个路径用逗号分隔。`--certs` 会以 root 读取配置引用的证书和私钥并在导入时保存到数据库，仅对可信配置使用。默认站点禁用且处于观察模式，停掉原 Nginx 或调整监听端口后，再在控制台启用。
+
 ### 从旧版本升级
 
 先停掉旧服务并备份整个数据目录，包括 SQLite 的 WAL 文件、证书和密钥。安装脚本使用 `mogate` 用户、`/opt/mogate` 安装目录和 `/var/lib/mogate` 数据目录。若旧目录不同，请先将完整数据复制到新目录，并确保服务用户可读写，或直接用 `-data-dir` 指定原目录。

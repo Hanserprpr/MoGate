@@ -13,6 +13,9 @@ func authorized(role, method, path string) bool {
 	if role != "operator" && role != "auditor" {
 		return false
 	}
+	if strings.HasPrefix(path, "/sites/import/nginx/") {
+		return role == "operator" && method == "POST" && (path == nginxPreviewPath || path == "/sites/import/nginx/apply")
+	}
 	if strings.HasPrefix(path, "/fleet/") {
 		return method == "GET" && path == "/fleet/nodes" ||
 			role == "operator" && method == "POST" && path == "/fleet/nodes/{id}/sync"

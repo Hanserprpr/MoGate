@@ -103,4 +103,104 @@ for invalid in '{"node_token":"PRIVATE"' '{"node_name":{"node_token":"PRIVATE"}}
     reject_fleet status
     if grep -Eq 'node_token|PRIVATE' "$proc/output"; then exit 1; fi
 done
+# Retry a starting service, but never sleep after a successful first probe.
+(
+    calls=0 waits=0
+    curl() { (( ++calls >= ready )); }
+    sleep() { [[ $1 == 1 ]]; (( ++waits )); }
+    ready=1
+    admin_status "$proc" >/dev/null
+    [[ $calls == 1 && $waits == 0 ]]
+    calls=0 ready=3
+    admin_status "$proc" >/dev/null
+    [[ $calls == 3 && $waits == 2 ]]
+    calls=0 ready=4
+    if (admin_status "$proc") >/dev/null 2>&1; then exit 1; fi
+)
+
+# Exercise the real CLI guard without invoking sudo or touching a live unit.
+if (( EUID != 0 )); then
+    if bash deploy/mogate-ctl upgrade </dev/null > "$proc/output" 2>&1; then exit 1; fi
+    grep -Fq '请使用 sudo mogate-ctl upgrade' "$proc/output"
+fi
+(
+    unset MOGATE_REPO MOGATE_MIRROR MOGATE_INSTALL_URL
+    export TEST_DIR=$proc TMPDIR=$proc
+    init=systemd prefix=$proc unit_file=$proc/unit env_file=$proc/environment
+    systemctl() { echo MainPID=0; }
+    curl() {
+        printf '%s\n' "${@: -3:1}" > "$proc/url"
+        printf '%s\n' "${@: -1}" > "$proc/script"
+        cat > "${@: -1}" <<'INSTALLER'
+printf '%s\0' "$@" > "$TEST_DIR/install-argv"
+printf '%s\n' "${MOGATE_MIRROR:-}" > "$TEST_DIR/mirror"
+exit "${INSTALL_RESULT:-0}"
+INSTALLER
+        return "${download_result:-0}"
+    }
+    echo 127.0.0.1:9443 > "$prefix/admin-addr"
+    echo 'ExecStart=/opt/mogate/bin/mogate -admin-addr 0.0.0.0:9443 -admin-tls-self-signed -data-dir /var/lib/mogate' > "$unit_file"
+    upgrade <<<n >/dev/null
+    for invalid in --version --repo=../bad --mirror=http://example.org --sha256=bad --unknown; do
+        if upgrade --yes "$invalid" >/dev/null 2>&1; then exit 1; fi
+    done
+    [[ ! -e $proc/url ]]
+    upgrade --yes
+    grep -Fxq https://raw.githubusercontent.com/Hanserprpr/MoGate/main/deploy/install.sh "$proc/url"
+    printf '%s\0' --non-interactive --admin-addr 0.0.0.0:9443 --repo Hanserprpr/MoGate --version latest --admin-tls |
+        cmp - "$proc/install-argv"
+    [[ ! -e $(cat "$proc/script") ]]
+
+    echo 'ExecStart=mogate --admin-addr=[::1]:8443 --admin-tls-self-signed=true' > "$unit_file"
+    echo 'MOGATE_ADMIN_TLS_CERT=/custom.pem' > "$env_file"
+    MOGATE_INSTALL_URL=http://127.0.0.1:8080/install.sh
+    upgrade --version=v1.2.3 --repo owner/repo --mirror https://mirror.example.org --sha256 "$pin" --verify-signature <<<y
+    grep -Fxq "$MOGATE_INSTALL_URL" "$proc/url"
+    grep -Fxq https://mirror.example.org "$proc/mirror"
+    printf '%s\0' --non-interactive --admin-addr '[::1]:8443' --repo owner/repo --version v1.2.3 --sha256 "$pin" --verify-signature |
+        cmp - "$proc/install-argv"
+    : > "$unit_file"
+    MOGATE_REPO=test/repo
+    upgrade --yes --allow-unsigned
+    printf '%s\0' --non-interactive --admin-addr 127.0.0.1:9443 --repo test/repo --version latest --allow-unsigned |
+        cmp - "$proc/install-argv"
+    export INSTALL_RESULT=17
+    result=0
+    upgrade --yes || result=$?
+    [[ $result == 17 && ! -e $(cat "$proc/script") ]]
+    : > "$proc/install-argv"
+    download_result=1
+    if upgrade --yes >/dev/null 2>&1; then exit 1; fi
+    [[ ! -s $proc/install-argv && ! -e $(cat "$proc/script") ]]
+)
+# Exercise import-nginx without root, a real service or ownership changes.
+(
+    data=$proc
+    waf=mock_mogate
+    path="$proc/nginx conf/*.conf"
+    as_service() { printf 'service %s\n' "$*" >> "$proc/import"; }
+    mock_mogate() {
+        printf 'root %s\n' "$*" >> "$proc/import"
+        [[ $* == *-nginx-dry-run* ]] || return "${save_result:-0}"
+    }
+    chown() { printf 'chown %s\n' "$*" >> "$proc/import"; }
+    service_action() { echo "$*" >> "$proc/import"; }
+    import_nginx --dry-run --path "$path" </dev/null
+    printf 'service %s\n' "$waf -data-dir $data -import-nginx -nginx-path=$path -nginx-dry-run" | cmp - "$proc/import"
+    : > "$proc/import"
+    import_nginx <<<n
+    printf 'service %s\n' "$waf -data-dir $data -import-nginx -nginx-dry-run" | cmp - "$proc/import"
+    : > "$proc/import"
+    import_nginx --yes --mode protect --enable </dev/null
+    args="$waf -data-dir $data -import-nginx -nginx-mode=protect -nginx-enable"
+    printf 'service %s -nginx-dry-run\nservice %s\nreload-or-restart\n' "$args" "$args" | cmp - "$proc/import"
+    : > "$proc/import"
+    save_result=17
+    result=0
+    import_nginx --certs <<<y || result=$?
+    [[ $result == 17 && $(grep -c '^chown ' "$proc/import") == 2 ]]
+    grep -Fxq "root -data-dir $data -import-nginx -nginx-certs" "$proc/import"
+    if grep -q reload "$proc/import"; then exit 1; fi
+    if (import_nginx --path) >/dev/null 2>&1; then exit 1; fi
+)
 echo "mogate-ctl tests passed"

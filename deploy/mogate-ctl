@@ -7,6 +7,8 @@ deploy=$prefix/deploy
 data=/var/lib/mogate
 waf=$prefix/bin/mogate
 unit=mogate
+unit_file=/etc/systemd/system/mogate.service
+env_file=/etc/mogate/environment
 
 fail() { echo "错误：$*" >&2; exit 1; }
 confirm() {
@@ -15,6 +17,11 @@ confirm() {
 }
 usage() {
     echo '用法：mogate-ctl [status|start|stop|restart|logs|reset-password|uninstall]'
+    echo '      mogate-ctl upgrade [--version vX.Y.Z] [--repo OWNER/REPO] [--mirror URL]'
+    echo '                         [--sha256 HEX] [--verify-signature] [--allow-unsigned] [--yes]'
+    echo '      更新默认使用最新版本。镜像仅用于发布包，--yes 仅跳过更新确认。'
+    echo '      mogate-ctl import-nginx [--path PATH] [--mode observe|protect] [--enable] [--certs] [--dry-run] [--yes]'
+    echo '      默认预览并确认后导入，站点保持禁用。--certs 以 root 读取本机证书和私钥。'
     echo '      mogate-ctl disable-2fa [username]（仅支持 admin）'
     echo '      mogate-ctl crowdsec|openappsec enable|disable|status'
     echo '      mogate-ctl fleet join|leave|status [--hub URL --token TOKEN --pin SHA256 --name NAME --group GROUP]'
@@ -31,6 +38,40 @@ as_service() {
     fi
 }
 configure() { as_service "$waf" -data-dir "$data" "$@"; }
+# SQLite may open WAL/SHM files even for a read-only preview.
+nginx_with_certs() (
+    trap 'chown -h mogate:mogate "$data"/mogate.db "$data"/mogate.db-wal "$data"/mogate.db-shm "$data"/mogate.db-journal 2>/dev/null || true' EXIT
+    "$waf" -data-dir "$data" "$@"
+)
+
+import_nginx() {
+    local dry=false yes=false runner=configure
+    local args=(-import-nginx)
+    while (( $# )); do
+        case "$1" in
+            --path|--mode)
+                [[ -n ${2:-} && $2 != --* ]] || fail "$1 缺少参数"
+                args+=("-nginx-${1#--}=$2")
+                shift ;;
+            --path=?*|--mode=?*) args+=("-nginx-${1#--}") ;;
+            --enable) args+=(-nginx-enable) ;;
+            --certs) runner=nginx_with_certs; args+=(-nginx-certs) ;;
+            --dry-run) dry=true ;;
+            --yes) yes=true ;;
+            *) usage >&2; return 2 ;;
+        esac
+        shift
+    done
+    "$runner" "${args[@]}" -nginx-dry-run || return $?
+    if $dry; then return 0; fi
+    if ! $yes && ! confirm "确认导入以上可迁移站点吗？[y/N]"; then
+        echo "已取消导入。"
+        return 0
+    fi
+    "$runner" "${args[@]}" || return $?
+    service_action reload-or-restart
+}
+
 service_action() {
     if [[ $init == systemd ]]; then
         systemctl "$1" "$unit"
@@ -42,15 +83,18 @@ service_action() {
 }
 # Read the effective systemd ExecStart / EnvironmentFile or OpenRC arguments.
 # Do not source root-owned config or print unrelated environment secrets.
-admin_status() {
-    local proc=$1 arg next="" admin=:9443 signed=false cert="" scheme=http host probe port url
-    local curl_opts=() wget_opts=()
+read_admin_config() {
+    local proc=$1 arg
     while IFS= read -r -d '' arg; do
         case "$arg" in
             MOGATE_ADMIN_TLS_SELF_SIGNED=*) signed=${arg#*=} ;;
             MOGATE_ADMIN_TLS_CERT=*) cert=${arg#*=} ;;
         esac
     done < "$proc/environ"
+    read_admin_args < "$proc/cmdline"
+}
+read_admin_args() {
+    local arg next=""
     while IFS= read -r -d '' arg; do
         if [[ -n $next ]]; then arg="$next=$arg"; next=""; fi
         arg=${arg#-}
@@ -61,7 +105,12 @@ admin_status() {
             admin-tls-self-signed) signed=true ;;
             admin-tls-self-signed=*) signed=${arg#*=} ;;
         esac
-    done < "$proc/cmdline"
+    done
+}
+admin_status() {
+    local admin=:9443 signed=false cert="" scheme=http host probe port url attempt
+    local curl_opts=() wget_opts=()
+    read_admin_config "$1"
     if [[ -n $cert || $signed =~ ^(1|[tT]|true|True|TRUE)$ ]]; then
         scheme=https
         curl_opts+=(-k)
@@ -80,10 +129,19 @@ admin_status() {
     esac
     echo "控制台  $scheme://$host:$port"
     url="$scheme://$probe:$port/api/v1/health"
-    if command -v curl >/dev/null; then
-        curl -q --noproxy '*' --max-time 3 -fsS "${curl_opts[@]}" "$url" >/dev/null
-    elif command -v wget >/dev/null; then
-        no_proxy='*' wget -T 3 -q -O - "${wget_opts[@]}" "$url" >/dev/null
+    if command -v curl >/dev/null || command -v wget >/dev/null; then
+        local probe_cmd
+        if command -v curl >/dev/null; then
+            probe_cmd=(curl -q --noproxy '*' --max-time 3 -fsS "${curl_opts[@]}")
+        else
+            local -x no_proxy='*'
+            probe_cmd=(wget -T 3 -q -O - "${wget_opts[@]}")
+        fi
+        for attempt in 1 2 3; do
+            if "${probe_cmd[@]}" "$url" >/dev/null 2>&1; then break; fi
+            (( attempt < 3 )) || fail "健康检查失败。"
+            sleep 1
+        done
     elif [[ $scheme == http ]]; then
         local addr=${probe#\[} line
         exec 3<>"/dev/tcp/${addr%\]}/$port"
@@ -110,6 +168,95 @@ status() {
     awk '/^VmRSS:/ {printf "墨关 MoGate 进程 %s · 内存占用 %.1f MiB\n", pid, $2/1024}' pid="$pid" "/proc/$pid/status"
     admin_status "/proc/$pid"
 }
+upgrade_admin_config() {
+    local pid line args
+    if [[ $init == systemd ]]; then
+        pid=$(systemctl show "$unit" --property=MainPID 2>/dev/null || true)
+        pid=${pid#MainPID=}
+    else
+        pid=$(cat /run/mogate.pid 2>/dev/null || true)
+    fi
+    if [[ $pid =~ ^[1-9][0-9]*$ && -r /proc/$pid/cmdline && -r /proc/$pid/environ ]]; then
+        read_admin_config "/proc/$pid"
+    fi
+    # Prefer the unit being upgraded, including edits pending daemon-reload.
+    if [[ $init == systemd && -f $unit_file ]]; then
+        while IFS= read -r line || [[ -n $line ]]; do
+            [[ $line =~ ^[[:space:]]*ExecStart[[:space:]]*= ]] || continue
+            read -ra args <<< "${line#*=}"
+            read_admin_args < <(printf '%s\0' "${args[@]}")
+        done < "$unit_file"
+    fi
+    if [[ -z $admin && -s $prefix/admin-addr ]]; then admin=$(cat "$prefix/admin-addr"); fi
+    admin=${admin:-127.0.0.1:9443}
+    if [[ -f $env_file ]] && awk '
+        /^[[:space:]]*MOGATE_ADMIN_TLS_CERT=/ {
+            sub(/^[^=]*=/, "")
+            gsub(/[[:space:]"\047]/, "")
+            cert = $0
+        }
+        END {exit (cert == "")}
+    ' "$env_file"; then
+        cert=configured
+    fi
+}
+
+upgrade() (
+    local repo=${MOGATE_REPO:-Hanserprpr/MoGate} version=latest yes=false option value
+    local admin="" signed=false cert="" url tmp_dir tmp_script
+    local flags=()
+    while (( $# )); do
+        case "$1" in
+            --yes) yes=true ;;
+            --verify-signature|--allow-unsigned) flags+=("$1") ;;
+            --repo|--version|--mirror|--sha256|--repo=*|--version=*|--mirror=*|--sha256=*)
+                option=${1%%=*}
+                if [[ $1 == *=* ]]; then value=${1#*=}; else shift; value=${1:-}; fi
+                [[ -n $value && $value != --* ]] || fail "$option 需要参数值。"
+                case "$option" in
+                    --repo) repo=$value ;;
+                    --version) version=$value ;;
+                    --mirror) export MOGATE_MIRROR=$value ;;
+                    --sha256)
+                        [[ $value =~ ^[a-fA-F0-9]{64}$ ]] || fail "--sha256 需要 64 位十六进制校验值。"
+                        flags+=(--sha256 "$value") ;;
+                esac ;;
+            *) fail "未知更新参数：$1，请查看 --help。" ;;
+        esac
+        shift
+    done
+    [[ $repo =~ ^[a-zA-Z0-9-]+/[a-zA-Z0-9_.-]+$ && ${repo#*/} != . && ${repo#*/} != .. ]] ||
+        fail "请用 --repo OWNER/REPO 指定 GitHub 仓库。"
+    [[ $version =~ ^[a-zA-Z0-9][a-zA-Z0-9_.+-]*$ ]] || fail "版本号无效。"
+    [[ -z ${MOGATE_MIRROR:-} || $MOGATE_MIRROR =~ ^https://[^/[:space:]]+(/[^[:space:]]*)?$ ]] ||
+        fail "MOGATE_MIRROR 必须使用 HTTPS。"
+    url=${MOGATE_INSTALL_URL:-https://raw.githubusercontent.com/$repo/main/deploy/install.sh}
+    [[ $url == https://* || $url =~ ^http://(127\.0\.0\.1|localhost)(:[0-9]+)?/ ]] ||
+        fail "安装脚本必须使用 HTTPS。"
+    if ! $yes && ! confirm "确认从 $url 执行更新（$version）并重启墨关？[y/N]"; then
+        echo "已取消更新。"
+        return 0
+    fi
+    upgrade_admin_config
+    if [[ -z $cert && $signed =~ ^(1|[tT]|true|True|TRUE)$ ]]; then flags+=(--admin-tls); fi
+
+    # install.sh searches beside itself for offline assets. Never run it in shared /tmp.
+    tmp_dir=$(mktemp -d) || fail "无法创建临时目录。"
+    trap 'rm -rf -- "$tmp_dir"' EXIT
+    tmp_script=$tmp_dir/install.sh
+    if command -v curl >/dev/null; then
+        curl -q --globoff --proto '=http,https' --proto-redir '=https' -fsSL --retry 2 "$url" -o "$tmp_script" ||
+            fail "下载安装脚本失败。"
+    elif command -v wget >/dev/null; then
+        wget --max-redirect=0 -q -O "$tmp_script" "$url" || fail "下载安装脚本失败。"
+    else
+        fail "请安装 curl 或 wget。"
+    fi
+    [[ -s $tmp_script ]] || fail "安装脚本为空。"
+    # The installer waits for the restarted service and reports its health.
+    bash "$tmp_script" --non-interactive --admin-addr "$admin" --repo "$repo" --version "$version" "${flags[@]}"
+)
+
 check_docker() {
     docker compose version >/dev/null 2>&1 || fail "请先安装 Docker Engine 与 Compose 插件：https://docs.docker.com/engine/install/"
     docker info >/dev/null 2>&1 || fail "请先启动 Docker 服务（systemctl start docker 或 rc-service docker start）。"
@@ -358,6 +505,8 @@ menu() {
   6. 重置管理员密码
   7. 干净卸载 墨关 MoGate
   8. 应急关闭 2FA 双因素认证
+  9. 更新墨关到最新版本 (upgrade)
+  10. 从本机 Nginx 导入站点配置
   0. 退出
 MENU
         read -r -p '请选择：' choice || return 0
@@ -379,7 +528,9 @@ MENU
             6) set -- reset-password ;;
             7) uninstall; return ;;
             8) set -- disable-2fa ;;
-            *) echo "请输入 0–8。"; continue ;;
+            9) set -- upgrade ;;
+            10) set -- import-nginx ;;
+            *) echo "请输入 0–10。"; continue ;;
         esac
         "$0" "$@" || echo "操作未完成，请查看上方提示。"
     done
@@ -388,6 +539,12 @@ MENU
 # Allow the status and recovery helpers to be tested without managing a service.
 if [[ ${BASH_SOURCE[0]} != "$0" ]]; then return 0; fi
 if [[ ${1:-} == --help || ${1:-} == -h ]]; then usage; exit 0; fi
+if [[ ${1:-} == import-nginx ]]; then
+    (( EUID == 0 )) || fail "请使用 sudo mogate-ctl import-nginx 执行本机 Nginx 导入。"
+fi
+if [[ ${1:-} == upgrade ]]; then
+    (( EUID == 0 )) || fail "请使用 sudo mogate-ctl upgrade 执行更新。"
+fi
 if (( EUID != 0 )); then
     command -v sudo >/dev/null || fail "请使用 root 身份运行。"
     exec sudo -- "$0" "$@"
@@ -396,6 +553,8 @@ if [[ -f /etc/init.d/mogate && ! -d /run/systemd/system ]]; then init=openrc; el
 case "${1:-}" in
     "") menu ;;
     status) status ;;
+    upgrade) shift; upgrade "$@" ;;
+    import-nginx) shift; import_nginx "$@" ;;
     restart|start|stop) service_action "$1" ;;
     logs)
         if [[ $init == systemd ]]; then journalctl -fu "$unit"; else tail -f /var/log/mogate.log; fi ;;

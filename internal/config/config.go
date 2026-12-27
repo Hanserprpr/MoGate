@@ -45,19 +45,25 @@ func (c Config) AdminIsLoopback() bool {
 // AdminCommand is a partial update. Nil means the operator omitted a flag,
 // which must preserve the existing value, including on an engine disable.
 type AdminCommand struct {
-	Name       string
-	Secret     string
-	FromStdin  bool
-	HubURL     string
-	CertPin    string
-	NodeName   string
-	NodeGroup  string
-	Enable     *bool
-	LogPath    *string
-	LAPIURL    *string
-	Feedback   *bool
-	Mode       *string
-	ClearToken bool
+	Name        string
+	Secret      string
+	FromStdin   bool
+	HubURL      string
+	CertPin     string
+	NodeName    string
+	NodeGroup   string
+	Enable      *bool
+	LogPath     *string
+	LAPIURL     *string
+	Feedback    *bool
+	Mode        *string
+	ClearToken  bool
+	NginxPath   string
+	NginxMode   string
+	NginxEnable bool
+	NginxCerts  bool
+	NginxDryRun bool
+	NginxNode   string
 }
 
 func Parse(args []string) (Config, error) {
@@ -90,6 +96,15 @@ func Parse(args []string) (Config, error) {
 	oaTokenIn := f.Bool("oa-token-stdin", false, "read the agent token from stdin")
 	oaClear := f.Bool("oa-clear-token", false, "remove the saved agent token")
 	oaLog := f.String("oa-log-path", "", "open-appsec log ingest path or glob")
+	nginx := f.Bool("import-nginx", false, "import local Nginx reverse proxy sites and exit")
+	imp := AdminCommand{Name: "import-nginx"}
+	f.StringVar(&imp.NginxPath, "nginx-path", "", "comma-separated files, directories or globs (default: auto-discover)")
+	f.StringVar(&imp.NginxMode, "nginx-mode", "observe", "imported site mode: observe or protect")
+	f.BoolVar(&imp.NginxEnable, "nginx-enable", false, "enable imported sites immediately")
+	f.BoolVar(&imp.NginxCerts, "nginx-certs", false, "read local TLS certificate and key files")
+	f.BoolVar(&imp.NginxDryRun, "nginx-dry-run", false, "preview Nginx sites without writing SQLite")
+	f.StringVar(&imp.NginxNode, "nginx-node", "", "target Fleet node ID")
+
 	join := f.Bool("fleet-join", false, "join a MoGate Hub as a managed node and exit")
 	leave := f.Bool("fleet-leave", false, "remove local fleet agent credentials and exit")
 	hub := f.String("fleet-hub", "", "MoGate Hub HTTPS URL")
@@ -134,7 +149,8 @@ func Parse(args []string) (Config, error) {
 		if strings.HasPrefix(name, "fleet-") && name != "fleet-leave" && !*join {
 			return c, errors.New("fleet join flags require -fleet-join")
 		}
-		if (strings.HasPrefix(name, "cs-") || name == "configure-crowdsec") && !*cs ||
+		if (strings.HasPrefix(name, "nginx-") || name == "import-nginx") && !*nginx ||
+			(strings.HasPrefix(name, "cs-") || name == "configure-crowdsec") && !*cs ||
 			(strings.HasPrefix(name, "oa-") || name == "configure-openappsec") && !*oa ||
 			(name == "fleet-leave" && !*leave) ||
 			(name == "init-password-stdin" && (!*initOnly || !*initIn)) ||
@@ -144,7 +160,7 @@ func Parse(args []string) (Config, error) {
 		}
 	}
 	commands := 0
-	for _, enabled := range []bool{*initOnly, *disable2FA, reset, *cs, *oa, *join, *leave} {
+	for _, enabled := range []bool{*initOnly, *disable2FA, reset, *cs, *oa, *join, *leave, *nginx} {
 		if enabled {
 			commands++
 		}
@@ -157,6 +173,11 @@ func Parse(args []string) (Config, error) {
 		return c, errors.New("supply a secret by flag or stdin, not both")
 	}
 	switch {
+	case *nginx:
+		if imp.NginxMode != "observe" && imp.NginxMode != "protect" {
+			return c, errors.New("-nginx-mode must be observe or protect")
+		}
+		c.Command = imp
 	case *initOnly:
 		c.Command = AdminCommand{Name: "init-only", FromStdin: *initIn}
 	case *disable2FA:

@@ -28,6 +28,32 @@ def test_admin(work):
         admin=""
         configure_admin unit environment
         [[ $admin == 127.0.0.1:9443 && -z $tls_flag ]]
+        echo 127.0.0.1:9443 > admin-addr
+        echo 'ExecStart=/opt/mogate/bin/mogate -admin-addr 0.0.0.0:9443 -admin-tls-self-signed -data-dir /var/lib/mogate' > unit
+        admin=""
+        configure_admin unit environment
+        [[ $admin == 0.0.0.0:9443 && $tls_flag == ' -admin-tls-self-signed' ]]
+        echo 'ExecStart=mogate --admin-addr=[::1]:9444' > unit
+        echo 'ExecReload=ignored -admin-addr :1234' >> unit
+        admin_tls=false
+        admin=localhost:9444
+        configure_admin unit environment
+        [[ $existing_admin == '[::1]:9444' && $admin == localhost:9444 && -z $tls_flag ]]
+        listening() { return 0; }
+        mock_ctl() { [[ $1 == status && $healthy == true ]]; }
+        ctl=mock_ctl
+        healthy=true
+        check_admin_port
+        healthy=false
+        if (check_admin_port) 2>/dev/null; then exit 1; fi
+        healthy=true
+        port=9445
+        if (check_admin_port) 2>/dev/null; then exit 1; fi
+        : > unit
+        echo localhost:9000 > admin-addr
+        admin=""
+        configure_admin unit environment
+        [[ $admin == localhost:9000 ]]
         for admin in localhost:9443 '[::1]:9443' 127.0.0.1:443; do
             configure_admin unit environment
             [[ -z $tls_flag ]]

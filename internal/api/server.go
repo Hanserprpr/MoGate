@@ -331,6 +331,8 @@ func (s *Server) routes() {
 	route("POST /sites/{id}/dlp-preview", s.dlpPreview)
 	route("GET /system/dlp/stats", s.dlpStats)
 	route("GET /sites", s.listSites)
+	s.registerNginxPreview()
+	route("POST /sites/import/nginx/apply", s.applyNginxImport)
 	route("GET /sites/{id}/cert/status", s.certStatus)
 	route("GET /sites/{id}/waiting-room/stats", s.roomStats)
 	route("POST /sites/{id}/waiting-room/clear", s.clearRoom)

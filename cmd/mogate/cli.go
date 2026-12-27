@@ -3,12 +3,16 @@ package main
 import (
 	"bufio"
 	"context"
+	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"golang.org/x/crypto/bcrypt"
@@ -17,6 +21,8 @@ import (
 	"mogate/internal/engine/semantic"
 	"mogate/internal/fleet"
 	"mogate/internal/model"
+	"mogate/internal/nginximport"
+	"mogate/internal/proxy"
 	"mogate/internal/storage"
 )
 
@@ -38,8 +44,10 @@ func runAdmin(cfg config.Config, in io.Reader, out io.Writer) (result error) {
 		}
 		cmd.Secret = secret
 	}
-	// Fleet credentials are independent of SQLite, including on a fresh node.
+	// Handle commands that do not require a writable database up front.
 	switch cmd.Name {
+	case "import-nginx":
+		return importNginx(cfg, out)
 	case "fleet-join":
 		node, err := fleet.Join(context.Background(), cfg.DataDir, cmd.HubURL, cmd.Secret, cmd.CertPin,
 			cmd.NodeName, cmd.NodeGroup, moGateVersion, semantic.Version())
@@ -133,4 +141,177 @@ func setIfProvided[T any](dst, value *T) {
 	if value != nil {
 		*dst = *value
 	}
+}
+
+// Opening a normal Store would initialize or migrate the database during preview.
+func previewNginxSites(dir string) ([]model.Site, error) {
+	path, err := filepath.Abs(filepath.Join(dir, "mogate.db"))
+	if err != nil {
+		return nil, err
+	}
+	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	} else if err != nil {
+		return nil, err
+	}
+	dsn := url.URL{Scheme: "file", Path: filepath.ToSlash(path), RawQuery: "mode=ro&_pragma=busy_timeout(5000)"}
+	db, err := sql.Open("sqlite", dsn.String())
+	if err != nil {
+		return nil, err
+	}
+	defer db.Close()
+	rows, err := db.Query("SELECT data FROM sites")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var sites []model.Site
+	for rows.Next() {
+		var raw []byte
+		var site model.Site
+		if err := rows.Scan(&raw); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal(raw, &site); err != nil {
+			return nil, err
+		}
+		sites = append(sites, site)
+	}
+	return sites, rows.Err()
+}
+
+func importNginx(cfg config.Config, out io.Writer) (result error) {
+	cmd := cfg.Command
+	var paths []string
+	for part := range strings.SplitSeq(cmd.NginxPath, ",") {
+		if path := strings.TrimSpace(part); path != "" {
+			paths = append(paths, path)
+		}
+	}
+	plan, err := nginximport.ParseLocalNginx(paths, nginximport.ParseOptions{
+		IncludeCerts: cmd.NginxCerts, DefaultMode: cmd.NginxMode, DefaultEnabled: cmd.NginxEnable, NodeID: cmd.NginxNode,
+	})
+	if err != nil {
+		return err
+	}
+	var store *storage.Store
+	var sites []model.Site
+	if cmd.NginxDryRun {
+		sites, err = previewNginxSites(cfg.DataDir)
+	} else {
+		store, err = storage.OpenWithOptions(cfg.DataDir, storage.InitOptions{AdminPassword: os.Getenv("MOGATE_ADMIN_PASSWORD")})
+		if err != nil {
+			return err
+		}
+		defer func() { result = errors.Join(result, store.Close()) }()
+		sites, err = store.Sites()
+	}
+	if err != nil {
+		return err
+	}
+	ready := printNginxPlan(out, plan, sites, cmd.NginxNode)
+	if cmd.NginxDryRun {
+		fmt.Fprintln(out, "预览模式（--dry-run），未写入任何站点。")
+		return nil
+	}
+	if len(ready) == 0 {
+		fmt.Fprintln(out, "未找到可导入的新站点。")
+		return nil
+	}
+	for i, site := range ready {
+		if err := store.SaveSite(site); err != nil {
+			return fmt.Errorf("已导入 %d 个站点，保存 %s 失败：%w", i, site.Name, err)
+		}
+	}
+	state, mode := "禁用", "观察"
+	if cmd.NginxEnable {
+		state = "启用"
+	}
+	if cmd.NginxMode == "protect" {
+		mode = "防护"
+	}
+	fmt.Fprintf(out, "已成功导入 %d 个站点（默认状态：%s/%s模式）。", len(ready), state, mode)
+	if !cmd.NginxEnable {
+		fmt.Fprint(out, "停掉或调整本机 Nginx 后，可在控制台启用站点；")
+	}
+	fmt.Fprintln(out, "请重载墨关使配置生效。")
+	return nil
+}
+
+func printNginxPlan(out io.Writer, plan *nginximport.ImportPlan, existing []model.Site, node string) []model.Site {
+	fmt.Fprintf(out, "已扫描 %d 个配置文件：\n", len(plan.ScannedFiles))
+	for _, path := range plan.ScannedFiles {
+		fmt.Fprintln(out, "  ", path)
+	}
+	for _, warning := range plan.Warnings {
+		fmt.Fprintln(out, "警告：", warning)
+	}
+	type binding struct {
+		domain string
+		port   int
+	}
+	bound := make(map[binding]string)
+	reserve := func(s model.Site) {
+		for _, d := range s.Domains {
+			bound[binding{strings.ToLower(strings.TrimSpace(d)), s.ListenPort}] = s.Name
+		}
+	}
+	scope := func(id string) string {
+		if id == "" {
+			return "local"
+		}
+		return id
+	}
+	for _, s := range existing {
+		if node == "*" || s.NodeID == "*" || scope(node) == scope(s.NodeID) {
+			reserve(s)
+		}
+	}
+	var ready []model.Site
+	now := time.Now().UTC()
+	for _, c := range plan.Candidates {
+		s := c.Site
+		status := "跳过-不支持"
+		if c.Recommended {
+			for _, d := range s.Domains {
+				if name, ok := bound[binding{strings.ToLower(strings.TrimSpace(d)), s.ListenPort}]; ok {
+					c.Conflicts = append(c.Conflicts, fmt.Sprintf("%s:%d 与站点「%s」冲突", d, s.ListenPort, name))
+				}
+			}
+			s.ID = model.NewID("site")
+			s.CreatedAt, s.UpdatedAt = now, now
+			model.NormalizeSite(&s)
+			if len(c.Conflicts) > 0 {
+				status = "跳过-冲突"
+			} else if err := proxy.ValidateSite(s); err != nil {
+				c.Warnings = append(c.Warnings, err.Error())
+			} else {
+				status = "可导入"
+				ready = append(ready, s)
+				reserve(s)
+			}
+		}
+		badge := "HTTP"
+		if s.TLSEnabled {
+			badge = "TLS/自动证书"
+			if c.CertImported {
+				badge = "TLS/本地证书"
+			}
+		}
+		if s.ForceHTTPS {
+			badge += "/HTTPS 重定向"
+		}
+		var upstreams []string
+		for _, u := range s.Upstreams {
+			upstreams = append(upstreams, u.URL)
+		}
+		if len(upstreams) == 0 {
+			upstreams = append(upstreams, "无")
+		}
+		fmt.Fprintf(out, "[%s] %s 端口 %d [%s] → %s\n", status, strings.Join(s.Domains, ", "), s.ListenPort, badge, strings.Join(upstreams, ", "))
+		for _, warning := range append(c.Warnings, c.Conflicts...) {
+			fmt.Fprintln(out, "  警告：", warning)
+		}
+	}
+	return ready
 }
