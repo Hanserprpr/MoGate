@@ -113,6 +113,49 @@ func TestLocalDiscovery(t *testing.T) {
 	}
 }
 
+func TestLocalIncludeNullDevice(t *testing.T) {
+	if os.DevNull != "/dev/null" {
+		t.Skip("requires Unix device files")
+	}
+	for _, tc := range []struct {
+		target string
+		wantOK bool
+	}{
+		{os.DevNull, true},
+		{"/dev/zero", false},
+		{"missing", false},
+		{".", false},
+	} {
+		t.Run(tc.target, func(t *testing.T) {
+			dir := t.TempDir()
+			enabled := filepath.Join(dir, "sites-enabled")
+			if err := os.Mkdir(enabled, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(tc.target, filepath.Join(enabled, "default")); err != nil {
+				t.Fatal(err)
+			}
+			main := filepath.Join(dir, "nginx.conf")
+			if err := os.WriteFile(main, []byte("http { include sites-enabled/*; }"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			site := "server { listen 80; server_name local.test; location / { proxy_pass http://127.0.0.1:9000; } }"
+			if err := os.WriteFile(filepath.Join(enabled, "site.conf"), []byte(site), 0600); err != nil {
+				t.Fatal(err)
+			}
+			plan, err := ParseLocalNginx([]string{main}, ParseOptions{DefaultEnabled: true})
+			if err != nil || len(plan.Candidates) != 1 {
+				t.Fatal(plan, err)
+			}
+			c := plan.Candidates[0]
+			if c.Recommended != tc.wantOK || c.Site.Enabled != tc.wantOK ||
+				(len(c.Site.ImportReview) == 0) != tc.wantOK || (len(plan.Warnings) == 0) != tc.wantOK {
+				t.Fatalf("recommended=%t enabled=%t review=%v warnings=%v", c.Recommended, c.Site.Enabled, c.Site.ImportReview, plan.Warnings)
+			}
+		})
+	}
+}
+
 func TestIncludeLimits(t *testing.T) {
 	var paths []string
 	for i := range 260 {

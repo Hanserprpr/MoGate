@@ -390,6 +390,13 @@ func ParseLocalNginx(paths []string, opts ParseOptions) (*ImportPlan, error) {
 				return nil, err
 			}
 			if !info.Mode().IsRegular() {
+				// A site disabled by linking to /dev/null contributes no directives.
+				// Verify the device identity without ever opening a special file.
+				if info.Mode()&os.ModeCharDevice != 0 {
+					if null, err := os.Stat(os.DevNull); err == nil && os.SameFile(info, null) {
+						return nil, nil
+					}
+				}
 				return nil, fmt.Errorf("忽略非常规文件")
 			}
 			if info.Size() > 16<<20 {
