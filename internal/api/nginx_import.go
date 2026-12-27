@@ -14,16 +14,64 @@ import (
 	"mogate/internal/storage"
 )
 
-const nginxPreviewPath = "/sites/import/nginx/preview"
+const (
+	nginxPreviewPath   = "/sites/import/nginx/preview"
+	nginxScanLocalPath = "/sites/import/nginx/scan-local"
+)
+
+// localNginxPaths allows tests to substitute a temporary Nginx directory.
+// Production always uses nginximport.DefaultLocalNginxPaths (hardcoded safe dirs).
+var localNginxPaths func() []string
 
 // changesPolicy treats POST /sites/... as a mutation unless it ends in
-// "-preview". Keep this read-only route available on managed nodes too.
+// "-preview". Keep these read-only routes available on managed nodes too.
 func (s *Server) registerNginxPreview() {
-	fn := s.audited("POST "+nginxPreviewPath, protected("POST", nginxPreviewPath, s.previewNginxImport))
-	s.mux.HandleFunc("POST /api/v1"+nginxPreviewPath, func(w http.ResponseWriter, r *http.Request) {
-		data, err := fn(r)
-		respond(w, data, err)
-	})
+	for _, route := range []struct {
+		path string
+		fn   endpoint
+	}{
+		{nginxPreviewPath, s.previewNginxImport},
+		{nginxScanLocalPath, s.scanLocalNginx},
+	} {
+		fn := s.audited("POST "+route.path, protected("POST", route.path, route.fn))
+		s.mux.HandleFunc("POST /api/v1"+route.path, func(w http.ResponseWriter, r *http.Request) {
+			data, err := fn(r)
+			respond(w, data, err)
+		})
+	}
+}
+
+func (s *Server) annotateNginxPlan(r *http.Request, plan *nginximport.ImportPlan, nodeID string) (*nginximport.ImportPlan, error) {
+	sites, err := s.Store.Sites()
+	if err != nil {
+		return nil, err
+	}
+	type binding struct {
+		domain string
+		port   int
+	}
+	existing := map[binding]string{}
+	local := isLocalSite(model.Site{NodeID: nodeID})
+	for _, site := range sites {
+		if site.NodeID != "*" && nodeID != "*" && site.NodeID != nodeID && !(isLocalSite(site) && local) {
+			continue
+		}
+		for _, domain := range site.Domains {
+			existing[binding{strings.ToLower(strings.TrimSpace(domain)), site.ListenPort}] = site.Name
+		}
+	}
+	for i := range plan.Candidates {
+		c := &plan.Candidates[i]
+		for _, domain := range c.Site.Domains {
+			if name, ok := existing[binding{strings.ToLower(domain), c.Site.ListenPort}]; ok {
+				c.Conflicts = append(c.Conflicts, fmt.Sprintf("域名 %s 与已有站点「%s」的监听端口 %d 冲突", domain, name, c.Site.ListenPort))
+			}
+		}
+		if currentUser(r).Role == "operator" && c.Site.Upstream != "" && validateOperatorUpstreams(nil, c.Site) != nil {
+			c.Warnings = append(c.Warnings, "该上游为本机/内网地址，运维员角色无权导入，需由管理员操作")
+		}
+	}
+	return plan, nil
 }
 
 func (s *Server) previewNginxImport(r *http.Request) (any, error) {
@@ -47,36 +95,44 @@ func (s *Server) previewNginxImport(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, bad(err.Error())
 	}
-	sites, err := s.Store.Sites()
+	return s.annotateNginxPlan(r, plan, input.NodeID)
+}
+
+// scanLocalNginx scans only fixed standard Nginx config locations on this host.
+// Strictly admin-only (enforced by rbac.go), accepts NO user path input, and
+// never reads TLS private key files from disk.
+func (s *Server) scanLocalNginx(r *http.Request) (any, error) {
+	var input struct {
+		DefaultMode    string `json:"default_mode"`
+		DefaultEnabled bool   `json:"default_enabled"`
+		NodeID         string `json:"node_id"`
+	}
+	r.Body = http.MaxBytesReader(nil, r.Body, 64<<10)
+	if r.ContentLength != 0 {
+		if err := decode(r, &input); err != nil {
+			return nil, err
+		}
+	}
+	if input.DefaultMode != "" && !model.ValidSiteMode(input.DefaultMode) {
+		return nil, bad("invalid default_mode")
+	}
+	var paths []string
+	if localNginxPaths != nil {
+		paths = localNginxPaths()
+	}
+	plan, err := nginximport.ParseLocalNginx(paths, nginximport.ParseOptions{
+		IncludeCerts:   false,
+		DefaultMode:    input.DefaultMode,
+		DefaultEnabled: input.DefaultEnabled,
+		NodeID:         input.NodeID,
+	})
 	if err != nil {
-		return nil, err
+		return nil, bad(err.Error())
 	}
-	type binding struct {
-		domain string
-		port   int
+	if len(plan.ScannedFiles) == 0 && len(plan.Candidates) == 0 {
+		plan.Warnings = append(plan.Warnings, "未在本机标准目录（/etc/nginx、宝塔、1Panel）找到可读的 Nginx 配置文件，请手动上传 .conf 文件或运行 sudo mogate-ctl import-nginx --path <路径>")
 	}
-	existing := map[binding]string{}
-	local := isLocalSite(model.Site{NodeID: input.NodeID})
-	for _, site := range sites {
-		if site.NodeID != "*" && input.NodeID != "*" && site.NodeID != input.NodeID && !(isLocalSite(site) && local) {
-			continue
-		}
-		for _, domain := range site.Domains {
-			existing[binding{strings.ToLower(strings.TrimSpace(domain)), site.ListenPort}] = site.Name
-		}
-	}
-	for i := range plan.Candidates {
-		c := &plan.Candidates[i]
-		for _, domain := range c.Site.Domains {
-			if name, ok := existing[binding{strings.ToLower(domain), c.Site.ListenPort}]; ok {
-				c.Conflicts = append(c.Conflicts, fmt.Sprintf("域名 %s 与已有站点「%s」的监听端口 %d 冲突", domain, name, c.Site.ListenPort))
-			}
-		}
-		if currentUser(r).Role == "operator" && c.Site.Upstream != "" && validateOperatorUpstreams(nil, c.Site) != nil {
-			c.Warnings = append(c.Warnings, "该上游为本机/内网地址，运维员角色无权导入，需由管理员操作")
-		}
-	}
-	return plan, nil
+	return s.annotateNginxPlan(r, plan, input.NodeID)
 }
 
 func (s *Server) applyNginxImport(r *http.Request) (any, error) {

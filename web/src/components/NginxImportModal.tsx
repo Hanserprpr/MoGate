@@ -1,5 +1,6 @@
-import { Info, Lock, Upload } from 'lucide-react'
+import { Info, Lock, ScanSearch, Upload } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
+import { useAccess } from '../lib/access'
 import { api, ApiError, errorText } from '../lib/api'
 import { upstreamErrors, upstreams } from '../lib/site'
 import { toast } from '../lib/toast'
@@ -92,8 +93,9 @@ export function NginxImportModal({ nodes, onClose, onImported }: Props) {
   const [nodeId, setNodeId] = useState('')
   const [plan, setPlan] = useState<NginxImportPlan | null>(null)
   const [selected, setSelected] = useState(new Set<string>())
-  const [pending, setPending] = useState<'read' | 'preview' | 'apply' | null>(null)
+  const [pending, setPending] = useState<'read' | 'preview' | 'scan' | 'apply' | null>(null)
   const [error, setError] = useState('')
+  const { admin } = useAccess()
   const candidates = plan?.candidates ?? []
   const busy = pending !== null
 
@@ -132,6 +134,14 @@ export function NginxImportModal({ nodes, onClose, onImported }: Props) {
   const preview = () => run('preview', async () => {
     const result = await api.post<NginxImportPlan>('/sites/import/nginx/preview', {
       config, default_mode: mode, default_enabled: enabled, node_id: nodeId,
+    })
+    setSelected(recommendedIds(result.candidates ?? []))
+    setPlan(result)
+  })
+
+  const scanLocal = () => run('scan', async () => {
+    const result = await api.post<NginxImportPlan>('/sites/import/nginx/scan-local', {
+      default_mode: mode, default_enabled: enabled, node_id: nodeId,
     })
     setSelected(recommendedIds(result.candidates ?? []))
     setPlan(result)
@@ -196,7 +206,10 @@ export function NginxImportModal({ nodes, onClose, onImported }: Props) {
                 e.target.value = ''
               }} />
               <Button small icon={Upload} loading={pending === 'read'} onClick={() => fileInput.current?.click()}>上传配置文件</Button>
-              <span className="text-xs text-ink-3">支持多选 .conf、.nginx、.txt，内容将追加到下方</span>
+              {admin && (
+                <Button small variant="primary" icon={ScanSearch} loading={pending === 'scan'} onClick={scanLocal}>扫描本机 Nginx</Button>
+              )}
+              <span className="text-xs text-ink-3">支持多选 .conf、.nginx、.txt 或一键扫描本机标准目录</span>
             </div>
             <textarea ref={editor} aria-label="Nginx 配置" className="input resize-y font-mono! md:text-[13px]! leading-5" rows={10}
               spellCheck={false} placeholder={example} value={config} onChange={(e) => setConfig(e.target.value)} />
@@ -226,7 +239,7 @@ export function NginxImportModal({ nodes, onClose, onImported }: Props) {
           </div>
           <div className="flex gap-2 rounded-control bg-subtle p-3 text-[13px] text-ink-2">
             <Info size={15} aria-hidden className="mt-0.5 shrink-0" />
-            <p>如需直接扫描本机 <code>/etc/nginx</code>、宝塔或 1Panel 配置并自动读取证书，可在服务器执行 <code>sudo mogate-ctl import-nginx</code>。</p>
+            <p>「扫描本机 Nginx」自动读取本机 <code>/etc/nginx</code>、宝塔与 1Panel 配置；HTTPS 站点默认切换为自动证书（ACME）。如需连本地 SSL 私钥文件一起导入，请在服务器执行 <code>sudo mogate-ctl import-nginx --certs</code>。</p>
           </div>
         </fieldset>
       )}

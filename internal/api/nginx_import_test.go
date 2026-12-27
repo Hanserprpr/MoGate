@@ -4,10 +4,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"mogate/internal/model"
+	"mogate/internal/nginximport"
 )
 
 const nginxApplyPath = "/sites/import/nginx/apply"
@@ -117,4 +120,49 @@ func TestNginxImportBatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	conn.Close()
+}
+
+func TestNginxScanLocal(t *testing.T) {
+	f := setup(t)
+	dir := t.TempDir()
+	conf := filepath.Join(dir, "site.conf")
+	const sample = `
+server {
+	listen 443 ssl;
+	server_name local.example.com;
+	ssl_certificate /etc/letsencrypt/live/local.example.com/fullchain.pem;
+	ssl_certificate_key /etc/letsencrypt/live/local.example.com/privkey.pem;
+	location / {
+		proxy_pass http://127.0.0.1:3000;
+	}
+}
+`
+	if err := os.WriteFile(conf, []byte(sample), 0644); err != nil {
+		t.Fatal(err)
+	}
+	prev := localNginxPaths
+	localNginxPaths = func() []string { return []string{conf} }
+	defer func() { localNginxPaths = prev }()
+
+	raw := f.call("POST", nginxScanLocalPath, `{"default_mode":"observe","default_enabled":false}`, 200)
+	var plan nginximport.ImportPlan
+	body, _ := json.Marshal(raw)
+	if err := json.Unmarshal(body, &plan); err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.ScannedFiles) != 1 || len(plan.Candidates) != 1 {
+		t.Fatalf("unexpected scan plan: %+v", plan)
+	}
+	got := plan.Candidates[0]
+	if !got.Recommended || got.CertImported || got.Site.KeyPEM != "" || !got.Site.TLSEnabled || !got.Site.AutoTLS || got.Site.Upstream != "http://127.0.0.1:3000" {
+		t.Fatalf("unexpected candidate: %+v", got)
+	}
+
+	for _, role := range []string{"operator", "auditor"} {
+		f.call("POST", "/system/users", fmt.Sprintf(`{"username":%q,"role":%q,"password":"test-password"}`, role, role), 200)
+	}
+	for _, role := range []string{"operator", "auditor"} {
+		f.token = f.call("POST", "/auth/login", fmt.Sprintf(`{"username":%q,"password":"test-password"}`, role), 200)["token"].(string)
+		f.call("POST", nginxScanLocalPath, `{}`, 403)
+	}
 }
