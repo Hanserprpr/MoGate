@@ -182,6 +182,15 @@ func (v *vhosts) match(host string) *route {
 }
 
 func ValidateSite(site model.Site) error {
+	if site.HasPanelHTTP() {
+		plain, err := site.HTTPView()
+		if err != nil {
+			return err
+		}
+		if _, err = compile(plain, nil); err != nil {
+			return fmt.Errorf("HTTP 80: %w", err)
+		}
+	}
 	if site.Stream != nil {
 		_, err := validateStreamSite(site)
 		return err
@@ -192,6 +201,20 @@ func ValidateSite(site model.Site) error {
 
 func compile(site model.Site, tr http.RoundTripper) (*route, error) {
 	model.NormalizeSite(&site)
+	// Keep the default pool's headers and timeouts local to "/" as in
+	// the imported config. Never propagate them to OAuth or static files.
+	if site.Web != nil && site.Web.DefaultProxy != nil {
+		if len(site.Upstreams) == 0 {
+			return nil, errors.New("默认代理策略需要默认上游")
+		}
+		for _, r := range site.Routes {
+			if r.Path == "/" && !r.Regex && !r.Exact && len(r.When) == 0 {
+				return nil, errors.New("路径 / 已覆盖默认上游")
+			}
+		}
+		site.Routes = append(site.Routes, model.PathRoute{Path: "/", Priority: true, Upstreams: site.Upstreams, Policy: site.Web.DefaultProxy})
+		site.Upstreams, site.Upstream = nil, ""
+	}
 	if err := validateGateway(site); err != nil {
 		return nil, err
 	}
@@ -472,7 +495,20 @@ func (m *Manager) reloadLocked(sites []model.Site, settings model.Settings, data
 	next := make(routingTable)
 	streams := make(map[streamKey]*streamRule)
 	var rpcTransport *http.Transport
-	for _, site := range sites {
+	views := sites
+	for _, s := range sites {
+		if s.Enabled && s.HasPanelHTTP() {
+			plain, err := s.HTTPView()
+			if err != nil {
+				return fmt.Errorf("site %s: %w", s.ID, err)
+			}
+			if len(views) == len(sites) {
+				views = slices.Clone(sites)
+			}
+			views = append(views, plain)
+		}
+	}
+	for _, site := range views {
 		if !site.Enabled {
 			continue
 		}

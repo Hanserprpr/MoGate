@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 
+	"mogate/internal/engine"
 	"mogate/internal/model"
 )
 
@@ -305,6 +306,16 @@ func (r *route) plan(s *requestState) error {
 		}
 		s.location = t
 		s.policy = r.policy
+		// Match at the old regex precedence, before static file resolution or
+		// internal fallbacks. Keep the local deny even if detection is bypassed.
+		if r.site.Web != nil && r.site.Web.PanelGuard && (t == nil || !t.Exact && !t.Priority) {
+			if v := engine.PanelPath(s.effective.Path); v.Action != "" {
+				s.panelDeny = v
+				s.code = v.StatusCode
+				s.location = nil
+				return nil
+			}
+		}
 		if t == nil {
 			return nil
 		}

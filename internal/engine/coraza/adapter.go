@@ -298,7 +298,7 @@ func (s *state) inspect(verify *fpVerifier, document *DocumentChecks, rules *com
 	// Phase 2 also evaluates the total inbound score on bodyless requests.
 	in, err := tx.ProcessRequestBody()
 	if in != nil {
-		if err == nil && !body.recheck && s.discourseSite != "" && s.discourseSite == site.ID &&
+		if err == nil && !site.MergedPlain && !body.recheck && s.discourseSite != "" && s.discourseSite == site.ID &&
 			in.RuleID == 949110 && in.Status == http.StatusForbidden && except == nil && len(ids) == 0 &&
 			s.reviewDiscourse(tx, rules, site, r, ip, body.data) {
 			return model.Verdict{}

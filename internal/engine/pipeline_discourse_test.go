@@ -70,6 +70,9 @@ func TestDiscourse(t *testing.T) {
 	code := "~~~python\nfor i in range(5):\n    print(i)\n~~~"
 	field := "raw=" + url.QueryEscape(code)
 	inspect("another", "POST", "/posts.json", form, field, true)
+	site.MergedPlain = true
+	inspect(site.ID, "POST", "/posts.json", form, field, true)
+	site.MergedPlain = false
 	inspect(site.ID, "POST", "/posts.json", form, field+"&_method=PUT", true)
 	inspect(site.ID, "POST", "/posts.json", js, encode(map[string]any{"raw": code, "_method": "PUT"}), true)
 	inspect(site.ID, "POST", "/posts.json", js, encode(map[string]any{"raw": code, "title": "<script>console.log(1)</script>"}), true)

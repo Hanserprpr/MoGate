@@ -110,6 +110,9 @@ func bindingDomain(d string) string {
 }
 
 func (set *ListenerSet) Add(site Site) {
+	if site.HasPanelHTTP() {
+		set.Add(Site{Name: site.Name, NodeID: site.NodeID, Domains: site.Domains, ListenPort: 80, ListenAddresses: canonicalAddresses(site.Web.PanelHTTP.Addresses)})
+	}
 	if set.owners == nil {
 		set.owners = make(map[socket]map[string]*bindings)
 	}
@@ -149,6 +152,11 @@ func (set *ListenerSet) Add(site Site) {
 }
 
 func (set *ListenerSet) Conflict(site Site) string {
+	if site.HasPanelHTTP() {
+		if msg := set.Conflict(Site{Name: site.Name, NodeID: site.NodeID, Domains: site.Domains, ListenPort: 80, ListenAddresses: canonicalAddresses(site.Web.PanelHTTP.Addresses)}); msg != "" {
+			return msg
+		}
+	}
 	for _, l := range listeners(site) {
 		for _, key := range l.keys(site.NodeID, false) {
 			for _, addr := range site.BindAddresses() {

@@ -30,6 +30,12 @@ import (
 )
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "merge-panel" {
+		if err := mergePanel(os.Args[2:], os.Stdout); err != nil && !errors.Is(err, flag.ErrHelp) {
+			log.Fatal(err)
+		}
+		return
+	}
 	cfg, err := config.Parse(os.Args[1:])
 	if errors.Is(err, flag.ErrHelp) {
 		return

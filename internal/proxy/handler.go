@@ -22,6 +22,7 @@ import (
 
 type requestKey struct{}
 type requestState struct {
+	panelDeny      model.Verdict
 	panel          bool
 	proxyChain     string
 	originResponse bool
@@ -250,6 +251,9 @@ func (m *Manager) serve(key endpoint, w http.ResponseWriter, r *http.Request) {
 		if site.BotChallenge.Enabled && site.BotChallenge.AlwaysOn && verdict.Action != "block" && verdict.Action != "challenge" && !challenge.Passed(r, site, ip) {
 			verdict = model.Verdict{Engine: "challenge", AttackType: "Bot", Action: "challenge", RuleID: site.BotChallenge.Mode + "-always", RuleMsg: "浏览器人机验证", StatusCode: http.StatusTooManyRequests}
 		}
+	}
+	if state.panelDeny.Action != "" && site.Mode != "bypass" && (verdict.Action == "" || verdict.Action == "allow" || verdict.Action == "observe") {
+		verdict = state.panelDeny
 	}
 	// Terminate local exercises here, including bypass, allow and observe.
 	// A disabled rule must never turn an exercise into a probe of the origin.

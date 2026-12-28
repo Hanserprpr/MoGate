@@ -836,3 +836,9 @@ AttackEvent 详情（额外字段）：
 站点 web 增加可选布尔字段 `baota_compat` 和 `redirect_497`，默认关闭。字段行为见 WEB_GATEWAY.md。
 `web.baota_redirect_first` 自 v1.5.11 起可选，默认关闭。要求开启宝塔兼容、监听 HTTP 80 并配置无条件的 `^~ /` 同域 301。主控与目标节点都需升级。此设置不修改自定义规则及其例外范围。
 全局自定义规则可传 `excluded_bindings`，每项包括 `site_id` 和 `domain`。仅在选中的站点 ID、显式绑定及请求域名都相符时跳过本条规则。请求携带端口时必须与该站监听端口一致。禁止通配符，最多 256 项，空数组清除。仅向持有对应站点的受管节点下发相关例外，旧节点需先升级。SecLang 仅预览条件，绑定范围由网关执行。
+
+### 宝塔站点双入口（v1.5.14）
+
+- `web.panel_http` 可选。仅供启用 `baota_compat` 的 HTTPS 443 站点使用。非空 `addresses` 单独指定 HTTP 80 监听地址。与 `force_https`、`redirect_port` 和访客双向认证互斥。`redirect_root=true` 保留宝塔优先 301 与验证目录、OAuth 发现路径，否则共享业务路由。删除此字段会移除附加的 80 监听。
+- `web.panel_guard` 默认关闭，按导入模板的正则优先级启用站点级敏感文件防护。`web.default_proxy` 是默认上游的专用 HTTPPolicy，启用后按宝塔优先前缀根代理处理，仅在存在默认上游时有效。
+- 主控和节点均需支持此版本。按 [合并说明](WEB_GATEWAY.md) 预览并执行，旧版节点无法解释附加入口。

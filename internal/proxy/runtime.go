@@ -110,6 +110,21 @@ func (m *Manager) runtimeListeners(s model.Site, out *RuntimeStatus) *route {
 			out.addHTTP(key, "http", m.listeners[key], r != nil && v != nil && v.byName[r.site.Domains[0]] == r)
 		}
 	}
+	if s.HasPanelHTTP() {
+		for _, host := range s.Web.PanelHTTP.Addresses {
+			if len(out.Listeners) >= runtimeLimit {
+				out.Limited = true
+				break
+			}
+			key := endpoint{host, 80}
+			v := table[key]
+			var r *route
+			if s.Enabled && v != nil && !v.tlsEnabled && len(s.Domains) > 0 {
+				r = v.byName[hostName(s.Domains[0])]
+			}
+			out.addHTTP(key, "http", m.listeners[key], r != nil && r.site.MergedPlain && r.site.ID == s.ID)
+		}
+	}
 	return active
 }
 

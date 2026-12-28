@@ -320,6 +320,9 @@ export function WebFields({ value, patch, error }: GroupProps<WebConfig> & { err
     <>
       {error && <p className="text-sm text-danger-text" tabIndex={-1} aria-invalid role="alert">{error}</p>}
       <PolicyFields value={value} patch={patch} />
+      {value.default_proxy && <Disclosure title="默认上游专用设置" active hint="保留原根路径的请求头和回源参数。单独分流的业务路径不继承这些设置。">
+        <PolicyFields local value={value.default_proxy} patch={(change) => patch({ default_proxy: { ...value.default_proxy, ...change } })} />
+      </Disclosure>}
       <FieldGroup title="日志与扩展" className="gap-0!">
         <Disclosure title="站点真实 IP" active={!!ip} hint="默认使用全局设置。覆盖后，只接受本站可信代理发送的地址。">
           <Switch showLabel label="覆盖全局设置" checked={!!ip} onChange={(on) => patch({ real_ip: on ? { header: 'X-Real-IP', trusted_proxies: [] } : undefined })} />
@@ -368,6 +371,17 @@ export function GatewayTLSFields({ value: w, patch, tls, forceHTTPS, inspect, er
     <FieldGroup title="协议与双向认证" className="gap-1!">
       <Switch label="兼容宝塔 Nginx" showLabel checked={!!w.baota_compat} onChange={(baota_compat) => patch({ baota_compat, baota_redirect_first: undefined })} />
       <p className="text-xs text-ink-3">仅对本站生效。按宝塔模板转发来源端口和协议，允许显式配置的 /.well-known/ 目录提供验证文件。HTTPS 端口收到同域明文请求时会跳转到 HTTPS。</p>
+      {w.panel_http && <div className="my-2 rounded-lg bg-subtle p-3 text-sm">
+        <p className="font-medium">HTTP 80 与 HTTPS 443 已合并</p>
+        <p className="num mt-1 break-all text-xs text-ink-2">HTTP 80 · {w.panel_http.addresses.join('、')}</p>
+        <p className="mt-1 text-xs leading-5 text-ink-2">{w.panel_http.redirect_root
+          ? '普通 HTTP 请求优先 301 跳转。保留验证目录和已配置的 OAuth 发现路径。'
+          : 'HTTP 与 HTTPS 共用业务路径和默认上游。HTTP 入口可直接提供内容。'} 停用站点将同时停止两个入口。</p>
+      </div>}
+      {(w.baota_compat || w.panel_guard) && <>
+        <Switch label="WAF 敏感文件与目录保护" showLabel checked={!!w.panel_guard} onChange={(panel_guard) => patch({ panel_guard })} />
+        <p className="text-xs text-ink-3">按宝塔正则顺序检查验证目录的危险后缀、敏感文件和开发目录。精确路径和优先前缀仍先匹配。</p>
+      </>}
       {w.baota_compat && (panelRedirect || w.baota_redirect_first) && <>
         <Switch label="在防护检查前跳转到 HTTPS" showLabel checked={!!w.baota_redirect_first}
           onChange={(baota_redirect_first) => patch({ baota_redirect_first })} />

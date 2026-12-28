@@ -181,6 +181,9 @@ func (t routingTable) poolFor(s model.Site) *upstreamPool {
 func (m *Manager) UpstreamStats(s model.Site) []model.Upstream {
 	model.NormalizeSite(&s)
 	p := m.routes.Load().poolFor(s)
+	if s.Web != nil && s.Web.DefaultProxy != nil {
+		p = m.routes.Load().pathPoolFor(s, model.PathRoute{Path: "/", Upstreams: s.Upstreams})
+	}
 	if p == nil {
 		return s.Upstreams
 	}

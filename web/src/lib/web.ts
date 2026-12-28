@@ -69,6 +69,9 @@ export interface HTTPPolicy {
 }
 
 export interface WebConfig extends HTTPPolicy {
+  panel_http?: { addresses: string[]; redirect_root?: boolean }
+  panel_guard?: boolean
+  default_proxy?: HTTPPolicy
   real_ip?: { header: string; trusted_proxies: string[] | null; recursive?: boolean }
   baota_compat?: boolean
   baota_redirect_first?: boolean
@@ -181,6 +184,9 @@ export function webInput(w?: WebConfig): WebConfig | undefined {
   const tls = w.origin_tls
   const cleaned: WebConfig = {
     ...policyInput(w),
+    panel_http: w.panel_http,
+    panel_guard: w.panel_guard || undefined,
+    default_proxy: w.default_proxy ? policyInput(w.default_proxy) ?? {} : undefined,
     baota_compat: w.baota_compat || undefined,
     baota_redirect_first: w.baota_compat && w.baota_redirect_first || undefined,
     redirect_497: w.redirect_497 || undefined,
@@ -225,5 +231,5 @@ export function webError(w?: WebConfig): string | false {
   if (w?.real_ip && !w.real_ip.header.trim()) return '请填写真实 IP 请求头名称'
   if (w?.real_ip?.trusted_proxies?.some((ip) => !validIpCidr(ip, true))) return '可信代理请使用 CIDR 格式，例如 192.0.2.10/32'
   if (w?.maps?.some((m) => !m.name || !m.source)) return '请补全变量名和来源'
-  return policyError(w)
+  return policyError(w) || policyError(w?.default_proxy)
 }

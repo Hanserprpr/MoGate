@@ -18,7 +18,10 @@ type SiteRealIP struct {
 
 // Web settings travel with the site in backups and managed-node snapshots.
 type WebConfig struct {
-	RealIP *SiteRealIP `json:"real_ip,omitempty"`
+	PanelHTTP    *PanelHTTP  `json:"panel_http,omitempty"`
+	PanelGuard   bool        `json:"panel_guard,omitempty"`
+	DefaultProxy *HTTPPolicy `json:"default_proxy,omitempty"`
+	RealIP       *SiteRealIP `json:"real_ip,omitempty"`
 	HTTPPolicy
 	BaotaCompat        bool             `json:"baota_compat,omitempty"`
 	BaotaRedirectFirst bool             `json:"baota_redirect_first,omitempty"`
@@ -263,6 +266,8 @@ func (s *WebConfig) Clone() *WebConfig {
 	}
 	c := *s
 	c.HTTPPolicy = *s.HTTPPolicy.Clone()
+	c.PanelHTTP = s.PanelHTTP.Clone()
+	c.DefaultProxy = s.DefaultProxy.Clone()
 	c.Maps = slices.Clone(s.Maps)
 	for i := range c.Maps {
 		c.Maps[i].Cases = slices.Clone(c.Maps[i].Cases)

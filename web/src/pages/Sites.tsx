@@ -112,7 +112,7 @@ function matchesSite(site: Site, term: string) {
   if (!term) return true
   const contains = (value: string) => value?.toLowerCase().includes(term)
   const matchesOrigin = (node: Upstream) => contains(node.url)
-  return contains(site.name) || String(site.listen_port).includes(term)
+  return contains(site.name) || String(site.listen_port).includes(term) || (!!site.web?.panel_http && '80'.includes(term))
     || site.domains?.some(contains) || site.listen_addresses?.some(contains)
     || upstreams(site).some(matchesOrigin)
     || site.routes?.some(route => contains(route.path) || route.upstreams?.some(matchesOrigin))
@@ -182,7 +182,7 @@ export default function Sites() {
   const remove = async (s: Site) => {
     const ok = await confirmAction({
       title: `删除${s.stream ? "四层转发" : "站点"}「${s.name}」？`,
-      body: s.stream ? `端口 ${s.listen_port} 的转发将停止，当前连接会断开。此操作无法撤销。` : `端口 ${s.listen_port} 上的 ${(s.domains ?? []).join('、')} 将停止服务，访问会失败。历史攻击日志会保留。此操作无法撤销。`,
+      body: s.stream ? `端口 ${s.listen_port} 的转发将停止，当前连接会断开。此操作无法撤销。` : `端口 ${s.web?.panel_http ? '80 和 443' : s.listen_port} 上的 ${(s.domains ?? []).join('、')} 将停止服务，访问会失败。历史攻击日志会保留。此操作无法撤销。`,
       action: s.stream ? '删除转发' : '删除站点',
       danger: true,
     })
@@ -587,7 +587,7 @@ function Flow({ site: s }: { site: Site }) {
   return (
     <div className="text-[13px]">
       <div className="flex items-center gap-2">
-        <span className="num shrink-0 rounded-md bg-subtle px-2 py-0.5 font-medium">:{s.listen_port}</span>
+        <span className="num shrink-0 rounded-md bg-subtle px-2 py-0.5 font-medium">{s.web?.panel_http ? ':80 / :443' : `:${s.listen_port}`}</span>
         <ArrowRight size={14} className="shrink-0 text-ink-3" role="img" aria-label="转发到" />
         <span className="flex min-w-0 items-center gap-1.5">
           <Server size={14} className="shrink-0 text-ink-2" aria-hidden />
@@ -627,7 +627,7 @@ function NodeSummary({ site: s }: { site: Site }) {
   return (
     <span className="flex min-w-0 flex-wrap items-center gap-1.5 text-xs text-ink-2" title={[...(s.routes ?? []).map(routeLabel), ...nodes.map((n) => nodeTitle(n, check))].join('\n')}>
       <span className="num [overflow-wrap:anywhere]">
-        :{s.listen_port} → {routeSummary(s) || nodes[0]?.url}
+        {s.web?.panel_http ? ':80 / :443' : `:${s.listen_port}`} → {routeSummary(s) || nodes[0]?.url}
       </span>
       {nodes.map((n) => (
         <NodeDot key={n.url} node={n} check={check} />
@@ -868,7 +868,9 @@ function validateSite(f: SiteDraft, keySaved = false): Errors {
     listen_addresses: (f.listen_addresses?.length ?? 0) > 32 ? '最多填写 32 个监听地址' :
       f.listen_addresses?.some((a) => a.includes('/') || !validIpCidr(a)) && '请填写不带端口和网段前缀的 IPv4 或 IPv6 地址',
     web: webError(f.web),
-    gateway_tls: f.web?.redirect_port && (!force_https || !f.tls_enabled || f.web.redirect_port === f.listen_port || !inRange(f.web.redirect_port, 1, 65535))
+    gateway_tls: f.web?.panel_http && (!f.web.baota_compat || !f.tls_enabled || f.listen_port !== 443 || f.web.redirect_port || force_https || f.web.client_ca_pem)
+      ? '已合并 HTTP 80，请保留宝塔兼容和 HTTPS 443，关闭额外跳转和访客证书验证'
+      : f.web?.redirect_port && (!force_https || !f.tls_enabled || f.web.redirect_port === f.listen_port || !inRange(f.web.redirect_port, 1, 65535))
       ? '额外监听需开启 HTTPS 和强制跳转，端口须与站点主端口不同'
       : !!f.web?.client_ca_pem && !f.tls_enabled && '请开启 HTTPS，或清空访客证书验证中的 CA',
     https_port: force_https && !inRange(https_port, 1, 65535) && '端口应为 1 到 65535 的整数',

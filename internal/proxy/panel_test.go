@@ -208,3 +208,85 @@ func TestPanelSingleEdgeIsolation(t *testing.T) {
 	check(s, "192.0.2.33, broken", "127.0.0.1|127.0.0.1")
 	check(other, "192.0.2.33", "127.0.0.1|127.0.0.1")
 }
+
+func TestPanelCombinedRoutes(t *testing.T) {
+	m, _ := setup(t)
+	up := localOrigin(t, func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, r.Header.Get("X-Default")+"|"+r.URL.RequestURI())
+	})
+	dir := t.TempDir()
+	asset(t, dir, ".well-known/acme-challenge/x", "proof")
+	asset(t, dir, "legal/index.html", "terms")
+	pair, _ := makeCachedPair(t, "app.local", time.Now().Add(time.Hour))
+	s := model.Site{ID: "secure", Domains: []string{"app.local"}, Enabled: true, Mode: "protect", TLSEnabled: true, ListenPort: 443, ListenAddresses: []string{"127.0.0.1"}, CertPEM: string(pair), KeyPEM: string(pair), Upstreams: []model.Upstream{{URL: up}},
+		Web:    &model.WebConfig{BaotaCompat: true, PanelGuard: true, HTTP2: true, PanelHTTP: &model.PanelHTTP{Addresses: []string{"127.0.0.1", "::1"}, RedirectRoot: true}, DefaultProxy: &model.HTTPPolicy{RequestHeaders: []model.HeaderRule{{Name: "X-Default", Value: "yes"}}}},
+		Routes: []model.PathRoute{{Path: "/.well-known/oauth-authorization-server", Exact: true, Upstreams: []model.Upstream{{URL: up}}}, {Path: "/.well-known/oauth-protected-resource/mcp", Exact: true, Upstreams: []model.Upstream{{URL: up}}}, {Path: "/.well-known", Root: dir}, {Path: "/legal/", Priority: true, Root: dir, Index: "index.html"}}}
+	install := func() {
+		t.Helper()
+		if err := ValidateSite(s); err != nil {
+			t.Fatal(err)
+		}
+		plain, err := s.HTTPView()
+		if err != nil || !plain.MergedPlain || plain.TLSEnabled || plain.KeyPEM != "" || plain.Web.HTTP2 {
+			t.Fatal("plain", err)
+		}
+		table := routingTable{}
+		for _, site := range []model.Site{plain, s} {
+			r, err := compile(site, m.transport)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.configureTransports(m, nil, false)
+			if err = table.add(r); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if len(table) != 3 || table[endpoint{"::1", 443}] != nil {
+			t.Fatal("changed bind scope")
+		}
+		m.routes.Store(&table)
+	}
+	check := func(port int, path string, code int, want string) {
+		t.Helper()
+		scheme := "http"
+		if port == 443 {
+			scheme = "https"
+		}
+		req := httptest.NewRequest("GET", scheme+"://app.local"+path, nil)
+		req.RequestURI = path
+		w := httptest.NewRecorder()
+		m.serve(endpoint{"127.0.0.1", port}, w, req)
+		if w.Code != code || code == 301 && w.Header().Get("Location") != "https://app.local"+path || want != "" && w.Body.String() != want {
+			t.Fatalf("%d %s got %d %s %.80s", port, path, w.Code, w.Header().Get("Location"), w.Body.String())
+		}
+	}
+	install()
+	check(80, "/x%20y?q=3", 301, "")
+	check(443, "/x?q=3", 200, "yes|/x?q=3")
+	for _, port := range []int{80, 443} {
+		check(port, "/.well-known/acme-challenge/x", 200, "proof")
+		check(port, "/.well-known/example.zip", 403, "")
+		for _, p := range []string{"/.well-known/oauth-authorization-server", "/.well-known/oauth-protected-resource/mcp"} {
+			check(port, p, 200, "|"+p)
+		}
+	}
+	s.Web.PanelHTTP.RedirectRoot = false
+	install()
+	check(80, "/x?q=3", 200, "yes|/x?q=3")
+	check(80, "/legal/index.html", 200, "terms")
+	s.Upstreams = nil
+	s.Web.DefaultProxy = nil
+	s.Routes = []model.PathRoute{{Path: "/", Root: dir}}
+	asset(t, dir, "README.md", "private")
+	asset(t, dir, "guide.txt", "guide")
+	install()
+	check(80, "/guide.txt", 200, "guide")
+	check(443, "/README.md", 404, "")
+	s.Web.PanelGuard = false
+	install()
+	check(443, "/README.md", 200, "private")
+	s.ForceHTTPS = true
+	if ValidateSite(s) == nil {
+		t.Fatal("conflicting redirect allowed")
+	}
+}

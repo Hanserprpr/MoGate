@@ -23,7 +23,7 @@ func codeFinding(id string) bool {
 
 func (a Discourse) Detect(site model.Site, r *http.Request, ip string, except func(string) bool) model.Verdict {
 	v := a.Adapter.Detect(site, r, ip, except)
-	if v.Action != "block" || a.SiteID == "" || site.ID != a.SiteID || except != nil || !codeFinding(v.RuleID) || r.Body == nil {
+	if site.MergedPlain || v.Action != "block" || a.SiteID == "" || site.ID != a.SiteID || except != nil || !codeFinding(v.RuleID) || r.Body == nil {
 		return v
 	}
 	data, err := capture(r)

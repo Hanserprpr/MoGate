@@ -8,7 +8,7 @@ import (
 )
 
 // Version is reported by both the management console and fleet agents.
-const Version = "1.5.13"
+const Version = "1.5.14"
 
 func NewID(prefix string) string { return prefix + "-" + uuid.NewString() }
 
@@ -105,6 +105,7 @@ func DefaultDynamicEncrypt() DynamicEncryptConfig {
 }
 
 type Site struct {
+	MergedPlain      bool                  `json:"-"` // Runtime only. HTTPS-scoped editor exceptions must not follow the HTTP view.
 	ImportReview     []string              `json:"import_review,omitempty"`
 	Web              *WebConfig            `json:"web,omitempty"`
 	Stream           *StreamConfig         `json:"stream,omitempty"`

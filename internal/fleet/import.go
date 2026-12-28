@@ -33,6 +33,9 @@ func previewBindings(sites []model.Site) []importBinding {
 		if s.Web != nil && s.Web.RedirectPort != 0 {
 			b.Web = &model.WebConfig{RedirectPort: s.Web.RedirectPort}
 		}
+		if s.HasPanelHTTP() {
+			b.Web = &model.WebConfig{PanelHTTP: s.Web.PanelHTTP.Clone()}
+		}
 		if s.Stream != nil {
 			b.Stream = &model.StreamConfig{Protocol: s.Stream.Protocol}
 		}
