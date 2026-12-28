@@ -169,6 +169,9 @@ func validateFeatures(site model.Site) error {
 	if site.HealthCheck.IntervalSec < 1 || site.HealthCheck.TimeoutSec < 1 || site.HealthCheck.Path == "" {
 		return bad("invalid health_check configuration")
 	}
+	if site.Stream != nil && site.SmartBan {
+		return bad("四层透传不支持智能封禁")
+	}
 	if !site.VibeGuard.Valid() {
 		return bad("invalid vibe_guard configuration")
 	}

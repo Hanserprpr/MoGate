@@ -37,6 +37,12 @@ func (s *Server) metrics(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "metrics unavailable", 503)
 		return
 	}
+	active, err := s.activeSmart("local")
+	if err != nil {
+		http.Error(w, "metrics unavailable", 503)
+		return
+	}
+	bans += len(active)
 	requests, blocked := s.Hub.Counters()
 	health := s.Hub.Health(0)
 	var rows []string

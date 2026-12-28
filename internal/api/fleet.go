@@ -228,6 +228,7 @@ func (s *Server) deleteFleetNode(r *http.Request) (any, error) {
 		return nil, err
 	}
 	delete(s.fleetBans.reports, id)
+	delete(s.fleetBans.networks, id)
 	s.runtimeReports.forget(id)
 	_, _, err := s.refreshFleetBans()
 	return struct{}{}, err
@@ -334,10 +335,11 @@ func (s *Server) registerFleetNode(r *http.Request) (any, error) {
 // Hold mu through publication so an older heartbeat cannot overwrite a newer
 // ban set or restore a deleted node's report. Published slices are immutable.
 type fleetBanRegistry struct {
-	mu      sync.Mutex
-	reports map[string][]model.FleetBan
-	cleared map[string]time.Time
-	hash    string
+	mu       sync.Mutex
+	networks map[string]networkReport
+	reports  map[string][]model.FleetBan
+	cleared  map[string]time.Time
+	hash     string
 }
 
 func fleetAddress(raw string) string {
@@ -537,6 +539,12 @@ func (s *Server) fleetHeartbeat(r *http.Request, node model.FleetNode) (any, err
 		SyncRequired:    current.SyncRequested || hb.AppliedRevision != updated.DesiredRevision,
 		BansHash:        hash, GlobalBansChanged: hb.KnownBansHash != hash,
 	}
+	if hb.Smart != nil {
+		resp.Smart, err = s.syncSmart(node.ID, hb.Smart, now)
+		if err != nil {
+			return nil, err
+		}
+	}
 	resp.RuntimeQueries = s.runtimeQueries(node.ID, hb.RuntimeCapable, now)
 	if resp.GlobalBansChanged {
 		resp.GlobalBans = merged
@@ -596,7 +604,7 @@ func (s *Server) fleetSnapshot(_ *http.Request, node model.FleetNode) (any, erro
 		}
 	}
 	for _, rule := range p.IPRules {
-		if !owned[rule.SiteID] && rule.ListType != "blacklist" {
+		if !owned[rule.SiteID] && (rule.ListType != "blacklist" || rule.Source == "smartban") {
 			continue
 		}
 		if !owned[rule.SiteID] || rule.SiteID == "*" {

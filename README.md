@@ -28,6 +28,7 @@
   - **SHA-256 PoW 浏览器无感算力验证**：12–22 bit 难度可调，支持全站五秒盾模式或 CC/规则联动触发。
   - **等候室限流（Waiting Room）**：按站点限制最大同时活跃人数，超限进入动态排队页自动轮询放行。
   - **页面动态加密（Dynamic Protection）**：每次请求随机密钥加密 HTML/JS 响应体，防静态爬虫抓取源码。
+  - **智能封禁**。在「策略与规则 → 智能封禁」选择 HTTP 站点并启用。按站点和来源 IP 分级临时封禁，保留近 30 天的处罚记录。永久封禁和网段封禁建议均需管理员确认。启用前请核对可信代理和真实客户端 IP，避免将共享出口当成单一访客。详见[计分、复核和接口变更](docs/API_SPEC.md#智能封禁)。
   - **Vibe Guard（AI 编程项目一键加固）**：一键封禁遗忘的调试/文档端点（`/swagger`、`/openapi.json`、`/debug/pprof`、`/metrics`）、封禁 SourceMap 与开发残留（`*.js.map`、`/.cursor/`、`docker-compose.yml`）、拦截 GraphQL Introspection、治理 AI 训练爬虫（GPTBot / ClaudeBot / Bytespider，保留 SEO）、以及反 AI Agent 高频试探自动熔断与生产隐匿规则响应头。
   - **响应防敏感信息泄漏（DLP）**：支持手机号、身份证、Luhn 银行卡、邮箱、OpenAI / Anthropic / Gemini / Supabase / Stripe / GitHub / AWS 密钥与报错堆栈自动脱敏或阻断；支持**仅检测 4xx/5xx 异常响应**与**路径排除**，完美兼容 `new-api` 等正常下发令牌的站点。
 - **反向代理与运维**：

@@ -134,7 +134,7 @@ func TestChallengeDataPlane(t *testing.T) {
 	f.visit("/rate", ip, "", nil, 429)
 	f.visit("/rate", "1.1.1.1", "", nil, 200)
 	f.visit("/rate", ip, "", pass, 200)
-	f.call("POST", "/rules/ip", `{"list_type":"blacklist","ip_cidr":"8.8.8.8"}`, 200)
+	f.call("POST", "/rules/ip", `{"confirm_permanent":true,"list_type":"blacklist","ip_cidr":"8.8.8.8"}`, 200)
 	f.visit("/shop", ip, "", pass, 403)
 }
 

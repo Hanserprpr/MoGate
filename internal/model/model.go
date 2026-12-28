@@ -8,7 +8,7 @@ import (
 )
 
 // Version is reported by both the management console and fleet agents.
-const Version = "1.5.5"
+const Version = "1.5.6"
 
 func NewID(prefix string) string { return prefix + "-" + uuid.NewString() }
 
@@ -127,6 +127,7 @@ type Site struct {
 	Geo              GeoRuleConfig         `json:"geo"`
 	BotChallenge     BotChallengeConfig    `json:"bot_challenge"`
 	DLP              DLPConfig             `json:"dlp"`
+	SmartBan         bool                  `json:"smart_ban,omitempty"`
 	VibeGuard        VibeGuardConfig       `json:"vibe_guard"`
 	Maintenance      MaintenanceConfig     `json:"maintenance"`
 	AutoTLS          bool                  `json:"auto_tls"`
@@ -200,8 +201,9 @@ type WhitelistRequest struct {
 }
 
 type BanRequest struct {
-	DurationSeconds int    `json:"duration_seconds"`
-	Reason          string `json:"reason"`
+	ConfirmPermanent bool   `json:"confirm_permanent,omitempty"`
+	DurationSeconds  int    `json:"duration_seconds"`
+	Reason           string `json:"reason"`
 }
 
 type IPRule struct {

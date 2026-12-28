@@ -1167,6 +1167,7 @@ function SiteForm({ initialSite, onClose, onSaved }: { initialSite: Site | NewSi
               <Button variant="primary" icon={ShieldCheck} onClick={() => set(vibePreset(f.vibe_guard, f.dlp))}>
                 一键开启 Vibe 推荐加固
               </Button>
+              {site?.smart_ban && <p className="text-sm text-warn-text">智能封禁已接管自动封禁。下方的自动熔断设置仅在停用智能封禁后生效。</p>}
               {f.vibe_guard.enabled && <VibeGuardFields value={f.vibe_guard} errors={err} onChange={(patch) => set({ vibe_guard: { ...f.vibe_guard, ...patch } })} />}
             </Section>
             <Section

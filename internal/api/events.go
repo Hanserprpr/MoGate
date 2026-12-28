@@ -72,6 +72,11 @@ func (s *Server) ban(r *http.Request) (any, error) {
 	if err := decode(r, &req); err != nil {
 		return nil, err
 	}
+	if req.DurationSeconds == 0 {
+		if err := confirmPermanent(r, req.ConfirmPermanent); err != nil {
+			return nil, err
+		}
+	}
 	if req.DurationSeconds < 0 {
 		return nil, bad("duration_seconds must be nonnegative")
 	}

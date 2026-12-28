@@ -213,7 +213,7 @@ func TestFleetSnapshotOwnershipAndApply(t *testing.T) {
 	}
 	hub.call("PUT", "/system/settings", `{"block_page_title":"from hub","max_conns_per_ip":741,"prometheus_token":"hub-private"}`, 200)
 	for _, kind := range []string{"blacklist", "whitelist"} {
-		hub.call("POST", "/rules/ip", fmt.Sprintf(`{"list_type":%q,"ip_cidr":"198.51.100.6","site_id":%q}`, kind, id), 200)
+		hub.call("POST", "/rules/ip", fmt.Sprintf(`{"confirm_permanent":true,"list_type":%q,"ip_cidr":"198.51.100.6","site_id":%q}`, kind, id), 200)
 	}
 	hub.call("POST", "/rules/ip", `{"list_type":"whitelist","ip_cidr":"192.0.2.88"}`, 200)
 	hub.call("POST", "/rules/custom", fmt.Sprintf(`{"name":"edge-only","site_id":%q,"conditions":[{"field":"uri","operator":"prefix","value":"/edge"}]}`, id), 200)
@@ -523,7 +523,7 @@ func TestFleetDynamicBans(t *testing.T) {
 	if got := inspect("198.51.100.99"); got.Action != "allow" {
 		t.Fatal(got)
 	}
-	rule := f.call("POST", "/rules/ip", `{"ip_cidr":"192.0.2.10/32","list_type":"blacklist"}`, 200)
+	rule := f.call("POST", "/rules/ip", `{"confirm_permanent":true,"ip_cidr":"192.0.2.10/32","list_type":"blacklist"}`, 200)
 	f.call("DELETE", "/rules/ip/"+rule["id"].(string), "", 200)
 	heartbeat(f, a, report)
 	if got := inspect(ip); got.Action == "block" {

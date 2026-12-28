@@ -155,6 +155,9 @@ func (s *Server) audited(pattern string, fn endpoint) endpoint {
 			case siteBatchResult:
 				batchIDs = v.ids
 				entry.Detail = pattern + " " + v.operation + " updated=" + strconv.Itoa(v.Updated)
+			case model.SmartBan:
+				entry.Target = v.IP
+				entry.Detail = pattern + " " + v.SiteID
 			case model.IPRule:
 				entry.Target = v.IPCIDR
 				entry.Detail = pattern + " " + v.ID + " " + v.ListType

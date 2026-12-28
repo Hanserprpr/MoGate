@@ -270,12 +270,13 @@ AttackEvent 详情（额外字段）：
   - Req: `{ "scope": "rule_path"|"ip"|"path", "note": "误报加白" }`
   - Res `data`: `{ "rule_id": "...", "message": "已加白并热重载生效" }`
 - `POST /api/v1/events/:id/ban-ip`
-  - Req: `{ "duration_seconds": 3600, "reason": "恶意SQL注入扫描" }` (`0` 表示永久)
+  - Req: `{ "duration_seconds": 3600, "reason": "恶意SQL注入扫描" }` (`0` 表示永久，仅管理员可用且必须传 `confirm_permanent: true`)
 
 ## 5. 策略与规则 (`/api/v1/rules`)
 - **IP 黑白名单**：
   - `GET /api/v1/rules/ip?list_type=` -> `{ "items": IPRule[] }`
-  - `POST /api/v1/rules/ip` -> Req: `{ "ip_cidr": "1.2.3.4/32", "list_type": "blacklist"|"whitelist", "duration_seconds": 0, "reason": "..." }`
+  - `POST /api/v1/rules/ip` -> Req: `{ "ip_cidr": "1.2.3.4/32", "list_type": "blacklist"|"whitelist", "duration_seconds": 3600, "reason": "..." }`
+  - **兼容性变更**。创建黑名单时，省略时长或传 0 均视为永久。仅管理员可操作，且需额外传 `"confirm_permanent": true`。运维员必须指定正数秒。白名单接口不变。
   - `DELETE /api/v1/rules/ip/:id`
 - **Coraza / OWASP CRS 规则分类**：
   - `GET /api/v1/rules/coraza/groups` -> `{ "paranoia_level": 1, "anomaly_threshold": 5, "groups": [{ "id": "sqli", "name": "SQL 注入防护", "crs_file": "REQUEST-942", "enabled": true, "rule_count": 56, "hits_24h": 124 }] }`
@@ -771,3 +772,29 @@ AttackEvent 详情（额外字段）：
 `POST /api/v1/emergency/disable` 无需请求体。服务从 SQLite 的 `emergency_state` 逐站恢复 `mode`、`engines`、`bot_challenge`、`waiting_room` 和 `geo`，只按记录的 ID 删除临时 CC 规则，然后清空紧急状态。其他字段在防护期间的修改会保留。成功后写入 `emergency.disable` 审计记录，返回 13.1 的未开启状态。重复解除也返回未开启状态。
 
 每次切换都用一个 SQLite 事务处理站点、规则和快照。代理和检测管线准备成功后才提交并热加载。准备或写入失败时保留切换前的状态，重启后仍可恢复。紧急防护期间请先恢复常态再删除受保护站点或导入配置。
+
+## 智能封禁
+
+管理员在「策略与规则 → 智能封禁」选择站点，或用 `PUT /api/v1/sites/:id` 提交 `{"smart_ban":true}`。默认关闭，已有站点保持原策略。仅用于 HTTP 防护。开启后接管该站点的 Vibe Guard 自动熔断，保留其检测功能和原有配置。停用时恢复旧设置，历史、未到期的记录和手动规则不删除。停用期间暂停执行智能封禁，重新开启时仍在有效期内的记录会继续生效。
+
+### 计分和时长
+
+按站点与规范化后的单个 IP 计分。实际阻断的明确攻击（如 SQL 注入、远程命令执行）记 1 分，扫描和敏感文件探测记 0.5 分。白名单优先。普通 404、单纯爬虫标识、普通限流、仅观察、本机自检和封禁期间的重复访问不升级。首次 5 分钟滑动窗口累计 5 分仍由原检测规则阻断当次请求，后续请求按临时封禁处理。每次封禁后清空短期计分。多档同时满足时使用最长时长。
+
+| 包含本次的触发次数 | 自动封禁 | 人工操作 |
+| --- | --- | --- |
+| 首次 | 15 分钟 | 可提前解除 |
+| 24 小时内 2 次 | 2 小时 | 可提前解除 |
+| 24 小时内至少 3 次 | 24 小时 | 可提前解除 |
+| 7 天内至少 5 次 | 7 天 | 可提前解除 |
+| 30 天内至少 10 次 | 30 天 | 建议管理员复核是否永久封禁 |
+
+按 IPv4 /24、IPv6 /64 分组。近 10 分钟 5 个不同地址触发封禁标为可疑，达到 10 个时只对近 5 分钟有计分的地址限速，每个地址每自然分钟最多 10 次后续请求。达到 20 个、节点至少 20 次计分请求且其占比严格超过 90% 时，建议管理员临时封禁网段 30 分钟。比例按该节点最近 10 个分钟桶（含当前分钟）中进入智能封禁阶段且未被智能封禁或限速的请求计算。近 30 天至少两个 UTC 自然日各有 5 个不同地址触发时列入多日复核。没有自动整段封禁或自动永久封禁。
+
+### 接口与权限
+
+- `GET /api/v1/rules/smart-bans` 返回 `items`、`networks`、`recurring`、`managed`。三种角色可读。每条 IP 记录包含 `site_id`、`ip`、`reason`、`history`（近 30 天最近 10 次触发时间）、`changed`（版本时间）、`until`（0 表示临时规则已解除）。时间均为 Unix 毫秒。`override` 可为 `whitelist`、`blacklist` 或 `permanent`。网段记录含 `site_id`、`prefix`、`node_id`、`addresses`、`requests`、`malicious`、`review`。本机省略节点 ID。
+- `POST /api/v1/rules/smart-bans/release` 允许管理员和运维员提交 `{"site_id":"site-1","address":"192.0.2.1","changed":1790000000000}`。使用列表最新版本，返回已解除的临时记录，保留累进历史。
+- `POST /api/v1/rules/smart-bans/confirm` 仅管理员可用。将上例追加 `"confirm":"192.0.2.1"` 可确认达到阈值的单 IP 永久封禁。临时记录与站点永久黑名单在同一事务内切换。网段使用 `{"site_id":"site-1","address":"192.0.2.0/24","confirm":"192.0.2.0/24"}`，远端建议另带原 `node_id`。后端复核资格，网段时长固定为 1800 秒。成功返回 `IPRule`，通过 IP 黑名单移除。复核冲突或版本过期返回 409，刷新后重试。
+- 写操作沿用操作审计和主控权限限制。启用前先升级主控和相关节点，再核对代理信任范围。Fleet 心跳按站点归属分页同步临时决定与解除记录，每页最多 512 条。主控依据收到的触发事件独立计算时长，不接受节点发起的永久规则。节点断线时继续使用本地策略，恢复后逐页收敛。短期分数和流量分母在各节点内存中独立计算。此协议不通过独立 Redis 集群传输。
+- 本地 SQLite 启动时自动创建 `smart_bans` 及索引。启动和决定写入时清理超过 30 天的旧记录。单进程的短期计分、网段和封禁历史各最多 16,384 项。达到容量后保留已有记录，不再为新来源分配相应状态，原检测规则仍然工作。配置备份含开关及已确认的 IP 规则，不含运行时计分和处罚历史。

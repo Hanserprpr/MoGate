@@ -1,6 +1,6 @@
 import { Ban, Check, Server, ShieldPlus, Terminal } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
-import { WriteOnly } from '../lib/access'
+import { useAccess, WriteOnly } from '../lib/access'
 import { api } from '../lib/api'
 import { highlight, rawRequest, toCurl } from '../lib/forensic'
 import { dateTime, dec1 } from '../lib/format'
@@ -21,6 +21,7 @@ export function ForensicDrawer({ id, nodeName, onClose, onChanged }: {
   onClose: () => void
   onChanged?: () => void
 }) {
+  const { admin } = useAccess()
   const q = useQuery<AttackEventDetail>(`/events/${encodeURIComponent(id)}`)
   const { pending, run } = useAction()
   const [whitelisting, setWhitelisting] = useState(false)
@@ -39,7 +40,7 @@ export function ForensicDrawer({ id, nodeName, onClose, onChanged }: {
     if (!confirmed) return
     const ok = await run(
       'ban',
-      () => api.post(`/events/${encodeURIComponent(id)}/ban-ip`, { duration_seconds: seconds, reason: `攻击日志封禁：${attackLabel(e.attack_type)}` }),
+      () => api.post(`/events/${encodeURIComponent(id)}/ban-ip`, { duration_seconds: seconds, confirm_permanent: seconds === 0, reason: `攻击日志封禁：${attackLabel(e.attack_type)}` }),
       `已封禁 ${e.client_ip}（${label}）`,
     )
     if (ok) {
@@ -69,7 +70,7 @@ export function ForensicDrawer({ id, nodeName, onClose, onChanged }: {
               </Button>
               <Menu
                 heading="选择封禁时长"
-                items={BAN_OPTIONS.map((o) => ({ label: o.label, onSelect: () => ban(o.seconds, o.label) }))}
+                items={BAN_OPTIONS.filter((o) => o.seconds || admin).map((o) => ({ label: o.label, onSelect: () => ban(o.seconds, o.label) }))}
                 trigger={(p) => (
                   <Button variant="danger" icon={bannedFor ? Check : Ban} loading={pending === 'ban'} {...p}>
                     {bannedFor ? `已封禁 ${bannedFor}` : '一键封禁 IP'}

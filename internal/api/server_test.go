@@ -174,7 +174,7 @@ func TestLiveActionsAndSelfTest(t *testing.T) {
 	if body := f.probe("/catalog?item=5", 200); !strings.Contains(body, `"path":"/catalog"`) || !strings.Contains(body, `"item":["5"]`) {
 		t.Fatal(body)
 	}
-	f.call("POST", "/rules/ip", `{"ip_cidr":"bad","list_type":"blacklist"}`, 400)
+	f.call("POST", "/rules/ip", `{"confirm_permanent":true,"ip_cidr":"bad","list_type":"blacklist"}`, 400)
 	rule := f.call("POST", "/rules/custom", `{"name":"local test","site_id":"site-1","conditions":[{"field":"uri","operator":"prefix","value":"/__mogate_selftest__"}]}`, 200)
 	id := rule["id"].(string)
 	test := func() map[string]any {

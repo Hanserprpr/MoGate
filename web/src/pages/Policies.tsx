@@ -1,5 +1,5 @@
 import { useSearchParams } from 'react-router-dom'
-import { Braces, EarthLock, FileLock2, Gauge, ListFilter, LockKeyhole, ShieldCheck, SlidersHorizontal, Users } from 'lucide-react'
+import { Ban, Braces, EarthLock, FileLock2, Gauge, ListFilter, LockKeyhole, ShieldCheck, SlidersHorizontal, Users } from 'lucide-react'
 import { cx, Tabs } from '../components/ui'
 import { APIShieldTab } from './policies/APIShieldTab'
 import { PresetsPatchesTab } from './policies/PresetsPatchesTab'
@@ -9,6 +9,7 @@ import { CustomTab } from './policies/CustomTab'
 import { DLPTab } from './policies/DLPTab'
 import { DynamicEncryptTab } from './policies/DynamicEncryptTab'
 import { GeoTab } from './policies/GeoTab'
+import { SmartBanTab } from './policies/SmartBanTab'
 import { IPTab } from './policies/IPTab'
 import { WaitingRoomTab } from './policies/WaitingRoomTab'
 
@@ -18,6 +19,7 @@ const GROUPS = [
     items: [
       { value: 'web', label: 'Web 攻击防护', icon: ShieldCheck, Panel: CorazaTab },
       { value: 'ip', label: 'IP 与黑名单订阅', icon: ListFilter, Panel: IPTab },
+      { value: 'smart-ban', label: '智能封禁', icon: Ban, Panel: SmartBanTab },
       { value: 'geo', label: '地区封禁（GeoIP）', icon: EarthLock, Panel: GeoTab },
     ],
   },

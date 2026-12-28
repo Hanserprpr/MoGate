@@ -31,7 +31,7 @@ func TestPrometheusScrape(t *testing.T) {
 	scrape("Bearer wrong", 401)
 	f.s.Record("site-1", true, time.Millisecond)
 	f.s.Publish(model.AttackEvent{Engine: "example", Action: "blocked", AttackType: "a\"\nb"})
-	f.call("POST", "/rules/ip", `{"ip_cidr":"192.0.2.42","list_type":"blacklist"}`, 200)
+	f.call("POST", "/rules/ip", `{"confirm_permanent":true,"ip_cidr":"192.0.2.42","list_type":"blacklist"}`, 200)
 	body := scrape("Bearer s3cret", 200)
 	for _, line := range []string{"requests_total 1", `blocked_total{engine="example",attack_type="a\"\nb"} 1`, "active_bans 1", "sites_total 1", "process_rss_bytes ", "goroutines ", "uptime_seconds "} {
 		if !strings.Contains(body, "mogate_"+line) {

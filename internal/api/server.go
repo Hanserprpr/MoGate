@@ -129,6 +129,9 @@ func New(t *Telemetry, p *engine.Pipeline, m *proxy.Manager, secret string) (*Se
 		}
 	}
 	t.feedback = p.Feedback
+	if err := p.Smart.Open(t.Store); err != nil {
+		return nil, err
+	}
 	p.SetOnDynamicBan(s.onDynamicBan)
 	p.Start(context.Background(), t.Publish)
 	if err := s.loadFeeds(); err != nil {
@@ -365,6 +368,9 @@ func (s *Server) routes() {
 	route("GET /api-shield/endpoints", s.endpoints)
 	route("GET /api-shield/schemas/{id}", s.schema)
 	route("PUT /api-shield/schemas/{id}", s.schema)
+	route("GET /rules/smart-bans", s.smartBans)
+	route("POST /rules/smart-bans/release", s.releaseSmartBan)
+	route("POST /rules/smart-bans/confirm", s.confirmSmartBan)
 	route("GET /rules/ip", s.ipRules)
 	route("POST /rules/ip", s.createIP)
 	route("DELETE /rules/ip/{id}", s.deleteFleetIP)
@@ -450,6 +456,19 @@ func (s *Server) overview(r *http.Request) (any, error) {
 	}
 	nodeID := r.URL.Query().Get("node_id")
 	overview, err := s.Store.OverviewForNode(time.Now().Add(-span), nodeID)
+	if err != nil {
+		return nil, err
+	}
+	active, err := s.activeSmart(nodeID)
+	if err != nil {
+		return nil, err
+	}
+	overview.KPI.ActiveBans += int64(len(active))
+	for i, ip := range overview.TopIPs {
+		if !ip.Banned {
+			overview.TopIPs[i].Banned = slices.ContainsFunc(active, func(b model.SmartBan) bool { return b.IP == ip.IP })
+		}
+	}
 	if nodeID != "" && nodeID != "local" {
 		return overview, err
 	}
@@ -540,6 +559,9 @@ func (s *Server) changeSite(r *http.Request) (any, error) {
 			}{Site: &edited, AuthGate: authGateInput{AuthGateConfig: old.AuthGate}}
 			if err := decode(r, &input); err != nil {
 				return nil, err
+			}
+			if edited.SmartBan != old.SmartBan && currentUser(r).Role != "admin" {
+				return nil, &clientError{403, "仅管理员可修改智能封禁"}
 			}
 			if input.Web != nil {
 				edited.Web = input.Web

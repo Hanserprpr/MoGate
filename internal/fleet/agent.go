@@ -25,6 +25,9 @@ type AgentOptions struct {
 	HeartbeatInterval  time.Duration
 	EventFlushInterval time.Duration
 	Metrics            func() (cpu, rssMB, qps, blockedPS float64, activeSites int, dlp model.DLPStats)
+	SmartPage          func(string, map[string]bool) *model.SmartPage
+	SmartNetworks      func() []model.SmartNetwork
+	MergeSmart         func([]model.SmartBan, map[string]bool) error
 	DynamicBans        func() []model.FleetBan
 	ApplyGlobalBans    func([]model.FleetBan) error
 	ApplySnapshot      func(model.FleetSnapshot) error
@@ -46,10 +49,11 @@ type Agent struct {
 	wg     sync.WaitGroup
 
 	// Only the heartbeat goroutine owns the acknowledged Hub state.
-	appliedRevision int64
-	lastError       string
-	knownBansHash   string
-	retrySnapshot   bool
+	appliedRevision   int64
+	lastError         string
+	knownBansHash     string
+	smartOut, smartIn string
+	retrySnapshot     bool
 }
 
 func NewAgent(opts AgentOptions) (*Agent, error) {
@@ -182,6 +186,15 @@ func (a *Agent) heartbeat(ctx context.Context) error {
 	if a.opts.DynamicBans != nil {
 		req.DynamicBans = a.opts.DynamicBans()
 	}
+	var next string
+	if a.opts.SmartPage != nil {
+		req.Smart = a.opts.SmartPage(a.smartOut, nil)
+		next, req.Smart.Cursor = req.Smart.Cursor, a.smartIn
+		if a.opts.SmartNetworks != nil {
+			nets := a.opts.SmartNetworks()
+			req.Smart.Networks = nets[:min(512, len(nets))]
+		}
+	}
 	var resp model.FleetHeartbeatResponse
 	if err := request(ctx, a.client, a.opts.Config, "heartbeat", req, &resp); err != nil {
 		return err
@@ -194,6 +207,13 @@ func (a *Agent) heartbeat(ctx context.Context) error {
 			banErr = fmt.Errorf("apply global bans: %w", err)
 		} else {
 			a.knownBansHash = resp.BansHash
+		}
+	}
+	if resp.Smart != nil && a.opts.MergeSmart != nil {
+		if err := a.opts.MergeSmart(resp.Smart.Items, nil); err != nil {
+			banErr = errors.Join(banErr, err)
+		} else {
+			a.smartOut, a.smartIn = next, resp.Smart.Cursor
 		}
 	}
 	syncNeeded := resp.SyncRequired || resp.DesiredRevision != a.appliedRevision || a.retrySnapshot

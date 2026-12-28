@@ -6,7 +6,7 @@ import { FormDialog } from '../../components/FormDialog'
 import { siteName, SiteSelect, useSites } from '../../components/SiteSelect'
 import { Async, Badge, Button, Empty, Field, IconButton, NumberInput, Segmented, SkeletonRows, type Tone } from '../../components/ui'
 import { FeedsTab } from './FeedsTab'
-import { WriteOnly } from '../../lib/access'
+import { useAccess, WriteOnly } from '../../lib/access'
 import { api } from '../../lib/api'
 import { collect, inRange, validIpCidr } from '../../lib/form'
 import { dateTime, duration, toDate } from '../../lib/format'
@@ -17,6 +17,7 @@ type ListType = IPRule['list_type']
 const NAMES: Record<ListType, string> = { blacklist: '黑名单', whitelist: '白名单' }
 
 const SOURCES: Record<string, { label: string; tone: Tone }> = {
+  smartban: { label: '智能封禁复核', tone: 'warn' },
   manual: { label: '手动', tone: 'neutral' },
   event: { label: '日志', tone: 'cyber' },
   crowdsec: { label: 'CrowdSec', tone: 'accent' },
@@ -190,13 +191,15 @@ const DURATIONS: [string, string][] = [
 ]
 
 function AddIP({ list, site, onClose, onSaved }: { list: ListType; site: string; onClose: () => void; onSaved: () => void }) {
-  const [initial] = useState({ ip: '', list, site_id: site, duration: list === 'blacklist' ? '86400' : '0', hours: 48, reason: '' })
+  const { admin } = useAccess()
+  const [initial] = useState({ confirmed: '', ip: '', list, site_id: site, duration: list === 'blacklist' ? '86400' : '0', hours: 48, reason: '' })
   return (
     <FormDialog
       title={`添加到${NAMES[list]}`}
       initial={initial}
       validate={(f) =>
         collect({
+          confirmed: f.duration === '0' && f.list === 'blacklist' && (!admin || f.confirmed !== f.ip.trim()) && '请再次输入完整地址确认永久封禁',
           ip: !validIpCidr(f.ip.trim()) && '请填写有效的 IP 或 CIDR，例如 203.0.113.7 或 203.0.113.0/24',
           hours: f.duration === 'custom' && !inRange(f.hours, 1, 87600) && '请填写 1 到 87600 的整数',
         })
@@ -206,6 +209,7 @@ function AddIP({ list, site, onClose, onSaved }: { list: ListType; site: string;
           ip_cidr: f.ip.trim(),
           list_type: f.list,
           site_id: f.site_id,
+          confirm_permanent: f.list === 'blacklist' && f.duration === '0' && f.confirmed === f.ip.trim(),
           duration_seconds: f.duration === 'custom' ? f.hours * 3600 : Number(f.duration),
           reason: f.reason.trim(),
         })
@@ -226,7 +230,7 @@ function AddIP({ list, site, onClose, onSaved }: { list: ListType; site: string;
           <div className="grid gap-4 sm:grid-cols-2">
             <Field label="有效期">
               <select className="input" value={f.duration} onChange={(e) => set({ duration: e.target.value })}>
-                {DURATIONS.map(([v, l]) => (
+                {DURATIONS.filter(([v]) => v !== '0' || admin || list === 'whitelist').map(([v, l]) => (
                   <option key={v} value={v}>
                     {l}
                   </option>
@@ -239,6 +243,11 @@ function AddIP({ list, site, onClose, onSaved }: { list: ListType; site: string;
               </Field>
             )}
           </div>
+          {f.duration === '0' && f.list === 'blacklist' && (
+            <Field label="确认永久封禁" required error={err.confirmed} hint="请再次输入完整 IP 或网段。封禁将持续到手动移除。">
+              <input className="input num" value={f.confirmed} onChange={(e) => set({ confirmed: e.target.value })} />
+            </Field>
+          )}
           <Field label="备注">
             <input className="input" maxLength={200} value={f.reason} onChange={(e) => set({ reason: e.target.value })} />
           </Field>

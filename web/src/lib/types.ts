@@ -347,6 +347,7 @@ export interface SemanticEditor {
 }
 
 export interface Site {
+  smart_ban?: boolean
   traffic_state?: TrafficState
   listen_addresses?: string[]
   import_review?: string[]

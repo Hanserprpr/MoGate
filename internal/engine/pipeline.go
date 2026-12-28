@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"net/netip"
 	"slices"
 	"strconv"
 	"sync/atomic"
@@ -21,6 +22,7 @@ import (
 	"mogate/internal/engine/openappsec"
 	"mogate/internal/engine/ratelimit"
 	"mogate/internal/engine/semantic"
+	"mogate/internal/engine/smartban"
 	"mogate/internal/engine/vibeguard"
 	"mogate/internal/model"
 )
@@ -54,6 +56,7 @@ type Pipeline struct {
 	fleetBans ipfilter.Filter
 	inventory apishield.Registry
 	current   atomic.Pointer[snapshot]
+	Smart     *smartban.Guard
 	vibe      *vibeguard.Guard
 	limiter   *ratelimit.Limiter
 	bouncer   crowdsec.Bouncer
@@ -62,7 +65,7 @@ type Pipeline struct {
 }
 
 func New() *Pipeline {
-	p := &Pipeline{limiter: ratelimit.New(), vibe: vibeguard.New()}
+	p := &Pipeline{limiter: ratelimit.New(), vibe: vibeguard.New(), Smart: smartban.New()}
 	p.bouncer.Cache = &crowdsec.Cache{}
 	p.current.Store(&snapshot{})
 	return p
@@ -84,14 +87,14 @@ func (p *Pipeline) Close() {
 }
 
 func Validate(policy model.Policy) error {
-	_, err := compile(policy, nil, nil, nil, nil, nil)
+	_, err := compile(policy, nil, nil, nil, nil, nil, nil)
 	return err
 }
 
 // Prepare performs all fallible work before the caller persists a policy.
 // The returned function publishes exactly the snapshot that was validated.
 func (p *Pipeline) Prepare(policy model.Policy) (func(), error) {
-	next, err := compile(policy, p.limiter, &p.bouncer, &p.feeds, &p.fleetBans, p.vibe)
+	next, err := compile(policy, p.limiter, &p.bouncer, &p.feeds, &p.fleetBans, p.vibe, p.Smart)
 	if err != nil {
 		return nil, err
 	}
@@ -147,7 +150,7 @@ func (p *Pipeline) Reload(policy model.Policy) error {
 	return nil
 }
 
-func compile(policy model.Policy, l *ratelimit.Limiter, b *crowdsec.Bouncer, feeds, fleetBans *ipfilter.Filter, v *vibeguard.Guard) (*snapshot, error) {
+func compile(policy model.Policy, l *ratelimit.Limiter, b *crowdsec.Bouncer, feeds, fleetBans *ipfilter.Filter, v *vibeguard.Guard, smart *smartban.Guard) (*snapshot, error) {
 	for _, site := range policy.Sites {
 		if err := model.ValidateSemanticEditors(site.SemanticEditors); err != nil {
 			return nil, fmt.Errorf("site %s: %w", site.ID, err)
@@ -177,7 +180,7 @@ func compile(policy model.Policy, l *ratelimit.Limiter, b *crowdsec.Bouncer, fee
 	s := &snapshot{exceptions: make(map[route]map[ruleRef]bool)}
 	s.stages = []stage{
 		{"ipfilter", f}, {"ipfilter", feeds}, {"ipfilter", fleetBans},
-		{"geo", geoDetector{policy.Geo}}, {"crowdsec", b},
+		{"smartban", smart}, {"geo", geoDetector{policy.Geo}}, {"crowdsec", b},
 	}
 	if policy.CrowdSec.LogFeedbackEnabled {
 		s.feedbackPath = policy.CrowdSec.LogFilePath
@@ -262,7 +265,7 @@ func compile(policy model.Policy, l *ratelimit.Limiter, b *crowdsec.Bouncer, fee
 	return s, nil
 }
 
-func (p *Pipeline) Inspect(site model.Site, r *http.Request, ip string) model.Verdict {
+func (p *Pipeline) Inspect(site model.Site, r *http.Request, ip string) (verdict model.Verdict) {
 	if site.Mode == "bypass" {
 		return model.Verdict{}
 	}
@@ -277,12 +280,26 @@ func (p *Pipeline) Inspect(site model.Site, r *http.Request, ip string) model.Ve
 	if ids[ruleRef{}] {
 		return model.Verdict{Action: "allow"}
 	}
+	smart := site.SmartBan && site.Mode == "protect"
+	if site.SmartBan {
+		site.VibeGuard.AdaptiveBan = false
+	}
+	if smart && r.URL.Path == "/__mogate_selftest__" && r.Header.Get("X-MoGate-Self-Test") != "" {
+		addr, _ := netip.ParseAddr(ip)
+		smart = !addr.IsLoopback()
+	}
 	var observation model.Verdict
 	for _, d := range s.stages {
 		var except func(string) bool
 		if ids != nil {
 			// Older, unqualified exceptions predate numeric LAPI and CRS IDs.
 			except = func(id string) bool { return ids[ruleRef{d.name, id}] || ids[ruleRef{id: id}] }
+		}
+		if d.name == "smartban" {
+			if !smart {
+				continue
+			}
+			defer func() { p.Smart.Record(site.ID, ip, verdict) }()
 		}
 		view := r
 		grpc := site.WSGRPCInspect && (d.name == "coraza" || d.name == "semantic") && IsGRPC(r)
@@ -407,7 +424,7 @@ func (s *snapshot) configureCluster(c *cluster.Adapter) {
 		if cc, ok := d.Detector.(*ratelimit.Detector); ok {
 			d.Detector = cc.WithCluster(c)
 		}
-		if d.name == "geo" && c != nil {
+		if d.name == "smartban" && c != nil {
 			out = append(out, stage{"ipfilter", c})
 		}
 		out = append(out, d)

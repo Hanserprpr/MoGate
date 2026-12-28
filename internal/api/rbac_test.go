@@ -55,7 +55,11 @@ func TestUsersAndRoleBoundaries(t *testing.T) {
 	f.call("GET", "/engines", "", 200)
 	f.call("POST", "/engines/test", `{"site_id":"site-1","vectors":["sqli"]}`, 200)
 	f.call("PATCH", "/sites/site-1/mode", `{"mode":"observe"}`, 200)
-	f.call("POST", "/rules/ip", `{"list_type":"blacklist","ip_cidr":"192.0.2.17"}`, 200)
+	f.call("POST", "/rules/ip", `{"list_type":"blacklist","ip_cidr":"192.0.2.17"}`, 403)
+	f.call("POST", "/rules/ip", `{"list_type":"blacklist","ip_cidr":"192.0.2.17","duration_seconds":300}`, 200)
+	f.call("POST", "/rules/smart-bans/confirm", "{}", 403)
+	f.call("POST", "/events/test/ban-ip", `{"duration_seconds":0}`, 403)
+	f.call("PUT", "/sites/site-1", `{"smart_ban":true}`, 403)
 	op := f.token
 	f.token = login("auditor")
 	f.call("GET", "/events", "", 200)

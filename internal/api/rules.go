@@ -110,10 +110,29 @@ func (s *Server) ipRules(r *http.Request) (any, error) {
 	return items(rules, err)
 }
 
+func confirmPermanent(r *http.Request, confirmed bool) error {
+	if currentUser(r).Role != "admin" {
+		return &clientError{403, "仅管理员可永久封禁"}
+	}
+	if !confirmed {
+		return bad("永久封禁需要显式确认 confirm_permanent")
+	}
+	return nil
+}
+
 func (s *Server) createIP(r *http.Request) (any, error) {
-	var rule model.IPRule
-	if err := decode(r, &rule); err != nil {
+	var input struct {
+		model.IPRule
+		ConfirmPermanent bool `json:"confirm_permanent"`
+	}
+	if err := decode(r, &input); err != nil {
 		return nil, err
+	}
+	rule := input.IPRule
+	if rule.ListType == "blacklist" && rule.DurationSeconds == 0 {
+		if err := confirmPermanent(r, input.ConfirmPermanent); err != nil {
+			return nil, err
+		}
 	}
 	return s.addIP(rule, "manual")
 }

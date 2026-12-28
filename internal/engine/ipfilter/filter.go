@@ -157,3 +157,9 @@ func (f *Filter) Detect(site model.Site, _ *http.Request, ip string, except func
 	}
 	return model.Verdict{Engine: "ipfilter", AttackType: "IP", RuleID: r.ID, RuleMsg: r.Reason, MatchedPayload: ip, Action: "block", StatusCode: 403}
 }
+
+// MatchSite checks the same site and global precedence used by Detect.
+func (f *Filter) MatchSite(siteID, ip string) (model.IPRule, bool) {
+	r, ok := f.lookup(siteID, ip, nil)
+	return cloneRule(r), ok
+}

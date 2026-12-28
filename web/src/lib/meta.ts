@@ -46,6 +46,7 @@ export const ENGINES: Record<string, EngineMeta> = {
   custom: { label: '自定义规则', short: '自定义', icon: SlidersHorizontal, color: '--engine-custom' },
   geo: { label: '地区封禁', short: '地区封禁', icon: EarthLock, color: '--engine-geo' },
   challenge: { label: '人机验证', short: '人机验证', icon: Bot, color: '--engine-pow' },
+  smartban: { label: '智能封禁', short: '智能封禁', icon: ShieldPlus, color: '--engine-vibeguard' },
   vibeguard: { label: 'Vibe 加固', short: 'Vibe 加固', icon: ShieldPlus, color: '--engine-vibeguard' },
   dlp: { label: '数据防泄漏', short: '防泄漏', icon: ScanEye, color: '--engine-dlp' },
 }

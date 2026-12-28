@@ -77,6 +77,7 @@ type FleetRuntimeQuery struct {
 }
 
 type FleetHeartbeatRequest struct {
+	Smart           *SmartPage `json:"smart,omitempty"`
 	RuntimeCapable  bool       `json:"runtime_capable,omitempty"`
 	Version         string     `json:"version"`
 	EngineVersion   string     `json:"engine_version"`
@@ -94,6 +95,7 @@ type FleetHeartbeatRequest struct {
 }
 
 type FleetHeartbeatResponse struct {
+	Smart             *SmartPage          `json:"smart,omitempty"`
 	TrafficEnabled    bool                `json:"traffic_enabled,omitempty"`
 	RuntimeQueries    []FleetRuntimeQuery `json:"runtime_queries,omitempty"`
 	DesiredRevision   int64               `json:"desired_revision"`

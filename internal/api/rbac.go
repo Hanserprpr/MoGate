@@ -41,7 +41,7 @@ func authorized(role, method, path string) bool {
 	if role == "auditor" {
 		return false
 	}
-	if path == "/rules/coraza/settings" {
+	if path == "/rules/coraza/settings" || path == "/rules/smart-bans/confirm" {
 		return false
 	}
 	if method == "POST" && path == "/engines/test" {

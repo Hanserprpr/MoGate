@@ -144,6 +144,9 @@ func run(ctx context.Context, cfg config.Config) (result error) {
 			},
 			TrafficPage:     store.LocalTrafficPage,
 			DynamicBans:     pipeline.DynamicBans,
+			SmartPage:       pipeline.Smart.Page,
+			SmartNetworks:   pipeline.Smart.Networks,
+			MergeSmart:      pipeline.Smart.Merge,
 			ApplyGlobalBans: pipeline.SetFleetBans,
 			ApplySnapshot:   func(snap model.FleetSnapshot) error { return control.ApplyFleetSnapshot(snap) },
 			RuntimeReport: func(ctx context.Context, query model.FleetRuntimeQuery) (any, error) {

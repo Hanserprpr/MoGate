@@ -44,7 +44,7 @@ func TestBackupReplaceMergeReloadAndAudit(t *testing.T) {
 			t.Fatalf("missing %s in backup", k)
 		}
 	}
-	f.call("POST", "/rules/ip", `{"site_id":"site-1","list_type":"blacklist","ip_cidr":"127.0.0.1"}`, 200)
+	f.call("POST", "/rules/ip", `{"confirm_permanent":true,"site_id":"site-1","list_type":"blacklist","ip_cidr":"127.0.0.1"}`, 200)
 	f.call("POST", "/rules/custom", `{"name":"test custom","conditions":[{"field":"uri","operator":"prefix","value":"/restricted"}]}`, 200)
 	f.call("POST", "/rules/cc", `{"name":"test cc","path_pattern":"/checkout","window_seconds":45,"max_requests":10}`, 200)
 	f.call("PUT", "/rules/geo", `{"enabled":true,"mode":"blacklist","countries":["JP"],"action":"observe"}`, 200)
@@ -62,7 +62,7 @@ func TestBackupReplaceMergeReloadAndAudit(t *testing.T) {
 	}
 	extra := freePort(t)
 	f.call("POST", "/sites", fmt.Sprintf(`{"name":"extra","listen_port":%d,"domains":["extra.local"],"upstream":"%s"}`, extra, f.url), 200)
-	f.call("POST", "/rules/ip", `{"list_type":"blacklist","ip_cidr":"192.0.2.1"}`, 200)
+	f.call("POST", "/rules/ip", `{"confirm_permanent":true,"list_type":"blacklist","ip_cidr":"192.0.2.1"}`, 200)
 	for range 2 {
 		result := f.restore(blocked, "merge", 200)
 		if result["imported_sites"] != float64(1) || result["imported_rules"].(float64) < 3 || result["message"] == "" {

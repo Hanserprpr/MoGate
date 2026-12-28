@@ -3,12 +3,12 @@ import { useId } from 'react'
 const W = 120
 const H = 36
 
-/** 迷你趋势线；数值全为零时画在底部，不制造起伏 */
+/** 对数缩放避免尖峰压平低流量时段的波动，零值仍落在基线。 */
 export function Sparkline({ values, color }: { values: number[]; color: string }) {
   const id = useId()
   if (values.length < 2) return null
-  const max = Math.max(...values, 1)
-  const pts = values.map((v, i) => [(i / (values.length - 1)) * W, H - 2 - (v / max) * (H - 6)] as const)
+  const logMax = Math.log1p(Math.max(...values, 1))
+  const pts = values.map((v, i) => [(i / (values.length - 1)) * W, H - 2 - (Math.log1p(v) / logMax) * (H - 6)] as const)
   const line = pts.map(([x, y], i) => `${i ? 'L' : 'M'}${x.toFixed(1)} ${y.toFixed(1)}`).join('')
   return (
     <svg viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" className="h-9 w-full" fill="none" aria-hidden>
