@@ -11,7 +11,32 @@ import (
 	"os"
 	"slices"
 	"strings"
+
+	"mogate/internal/model"
 )
+
+// A panel server rewrite may finish the request before origin verification.
+// Only a terminal redirect can take this path. Never forward content here.
+func panelRedirectRoute(t model.PathRoute) bool {
+	return t.Path == "/" && t.Priority && !t.Regex && !t.Exact && len(t.When) == 0 &&
+		t.Redirect != nil && t.Redirect.Code == http.StatusMovedPermanently &&
+		t.Redirect.Location == "https://$host$request_uri"
+}
+
+func (r *route) panelRedirectFirst(s *requestState) bool {
+	w, req, t := r.site.Web, s.request, s.location
+	if w == nil || !w.BaotaRedirectFirst || req.TLS != nil || t == nil ||
+		!panelRedirectRoute(t.PathRoute) || s.code != http.StatusMovedPermanently ||
+		s.policy.Auth != nil || strings.Contains(req.URL.Path, "/.well-known/") ||
+		strings.HasPrefix(req.URL.Path, "/__mogate_") {
+		return false
+	}
+	// A single listener can select its only site even for an unrelated Host.
+	host, port, explicit := strings.Cut(req.Host, ":")
+	host = strings.ToLower(host)
+	return (!explicit || port == "80") && host != "" && strings.Trim(host, "abcdefghijklmnopqrstuvwxyz0123456789.-") == "" &&
+		slices.Contains(r.site.Domains, host) && s.redirect == "https://"+host+req.URL.RequestURI()
+}
 
 // The TLS reader can consume part of a plain request. Replay those bytes
 // under the handshake deadline and never redirect by default-vhost fallback.

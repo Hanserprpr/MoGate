@@ -336,15 +336,21 @@ export function WebFields({ value, patch, error }: GroupProps<WebConfig> & { err
   )
 }
 
-export function GatewayTLSFields({ value: w, patch, tls, forceHTTPS, inspect, error }: GroupProps<WebConfig> & {
-  tls: boolean; forceHTTPS: boolean; inspect: boolean; error?: string
+export function GatewayTLSFields({ value: w, patch, tls, forceHTTPS, inspect, error, panelRedirect }: GroupProps<WebConfig> & {
+  tls: boolean; forceHTTPS: boolean; inspect: boolean; error?: string; panelRedirect?: boolean
 }) {
   const origin = w.origin_tls ?? {}
   const set = (delta: Partial<typeof origin>) => patch({ origin_tls: { ...origin, ...delta } })
   return (
     <FieldGroup title="协议与双向认证" className="gap-1!">
-      <Switch label="兼容宝塔 Nginx" showLabel checked={!!w.baota_compat} onChange={(baota_compat) => patch({ baota_compat })} />
+      <Switch label="兼容宝塔 Nginx" showLabel checked={!!w.baota_compat} onChange={(baota_compat) => patch({ baota_compat, baota_redirect_first: undefined })} />
       <p className="text-xs text-ink-3">仅对本站生效。按宝塔模板转发来源端口和协议，允许显式配置的 /.well-known/ 目录提供验证文件。HTTPS 端口收到同域明文请求时会跳转到 HTTPS。</p>
+      {w.baota_compat && (panelRedirect || w.baota_redirect_first) && <>
+        <Switch label="在防护检查前跳转到 HTTPS" showLabel checked={!!w.baota_redirect_first}
+          onChange={(baota_redirect_first) => patch({ baota_redirect_first })} />
+        <p className="text-xs text-ink-3">仅对本站 HTTP 80 的同域 301 生效。普通请求先跳转，不回源。/.well-known/ 和 HTTPS 请求仍执行防护检查。</p>
+        {!panelRedirect && <p role="alert" className="text-xs text-danger-text">请关闭跳转优先，或恢复 HTTP 80 和 ^~ / 的同域 301 规则。</p>}
+      </>}
       {tls && !w.baota_compat && <Switch label="兼容 Nginx 497 同域 HTTPS 跳转" showLabel checked={!!w.redirect_497} onChange={(redirect_497) => patch({ redirect_497 })} />}
       <Switch label="启用 HTTP/2 与明文 h2c" showLabel checked={!!w.http2 || inspect} disabled={inspect} onChange={(http2) => patch({ http2 })} />
       {inspect && <p className="text-xs text-ink-3">WebSocket / gRPC 深度检测已开启，自动启用 HTTP/2。</p>}

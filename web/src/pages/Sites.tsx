@@ -1111,6 +1111,9 @@ function SiteForm({ initialSite, onClose, onSaved }: { initialSite: Site | NewSi
               <TlsSection settings={settings} f={f} set={set} err={err} site={site} />
               <ProtocolFields tls={f.tls_enabled} value={f.gateway} errors={err} onChange={(patch) => set({ gateway: { ...f.gateway, ...patch } })} />
               {admin && <GatewayTLSFields value={f.web ?? {}} patch={(change) => set({ web: { ...f.web, ...change } })}
+                panelRedirect={!f.tls_enabled && f.listen_port === 80 && f.routes.some((r) =>
+                  r.path === '/' && r.priority && !r.regex && !r.exact && !r.when?.length &&
+                  r.redirect?.code === 301 && r.redirect.location === 'https://$host$request_uri')}
                 tls={f.tls_enabled} forceHTTPS={f.gateway.force_https} inspect={f.gateway.ws_grpc_inspect} error={err.gateway_tls} />}
             </fieldset>
             <div className="space-y-2">

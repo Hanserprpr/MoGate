@@ -199,6 +199,12 @@ func (m *Manager) serve(key endpoint, w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Invalid request path or variables", 400)
 		return
 	}
+	if target.panelRedirectFirst(state) {
+		out := &contentWriter{ResponseWriter: w, route: target, state: state}
+		defer out.close()
+		http.Redirect(out, r, state.redirect, state.code)
+		return
+	}
 	if state.effective.Path != r.URL.Path {
 		if strings.HasPrefix(state.effective.Path, "/__mogate_") {
 			http.NotFound(w, r)

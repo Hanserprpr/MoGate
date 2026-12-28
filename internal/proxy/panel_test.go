@@ -100,3 +100,111 @@ func TestPanelOAuthAndVerificationPrecedence(t *testing.T) {
 		t.Fatal(h)
 	}
 }
+
+func TestPanelRedirectFirst(t *testing.T) {
+	m, _ := setup(t)
+	rule := model.CustomRule{ID: "verify", Enabled: true, Action: "block", Logic: "AND", Conditions: []model.Condition{{Field: "header", Key: "X-Origin-Verify", Operator: "neq", Value: "fixture"}}}
+	if err := m.pipeline.Reload(model.Policy{CustomRules: []model.CustomRule{rule}}); err != nil {
+		t.Fatal(err)
+	}
+	up := localOrigin(t, func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(204) })
+	s := model.Site{ID: "sample", Name: "Sample", ListenPort: 80, Domains: []string{"forum.example"}, Enabled: true, Mode: "protect", Web: &model.WebConfig{BaotaCompat: true, BaotaRedirectFirst: true}, Routes: []model.PathRoute{
+		{Path: "/.well-known/oauth-authorization-server", Exact: true, Upstreams: []model.Upstream{{URL: up}}},
+		{Path: "/.well-known/oauth-protected-resource/mcp", Exact: true, Upstreams: []model.Upstream{{URL: up}}},
+		{Path: "/.well-known/", Root: t.TempDir()},
+		{Path: "/other", Exact: true, Upstreams: []model.Upstream{{URL: up}}},
+		{Path: "/", Priority: true, Redirect: &model.Redirect{Code: 301, Location: "https://$host$request_uri"}},
+	}}
+	// Exercise the real handler without binding port 80.
+	install := func(s model.Site) endpoint {
+		t.Helper()
+		route, err := compile(s, m.transport)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tab := routingTable{}
+		k := endpoint{"127.0.0.1", 80}
+		if err := tab.addHost(route, k, false); err != nil {
+			t.Fatal(err)
+		}
+		m.routes.Store(&tab)
+		return k
+	}
+	k := install(s)
+	check := func(host, path, token string, want int) {
+		t.Helper()
+		req := httptest.NewRequest("GET", path, nil)
+		req.Host = host
+		if token != "" {
+			req.Header.Set("X-Origin-Verify", token)
+		}
+		w := httptest.NewRecorder()
+		m.serve(k, w, req)
+		if w.Code != want {
+			t.Fatalf("%s %s got %d want %d", host, path, w.Code, want)
+		}
+		if want == 301 && w.Header().Get("Location") != "https://forum.example"+path {
+			t.Fatal(w.Header())
+		}
+	}
+	for _, token := range []string{"", "wrong", "fixture"} {
+		check("FORUM.example:80", "/a%20b?next=1&b=2", token, 301)
+	}
+	for _, p := range []string{"/.well-known/oauth-authorization-server", "/.well-known/oauth-protected-resource/mcp", "/other"} {
+		check("forum.example", p, "", 403)
+		check("forum.example", p, "fixture", 204)
+	}
+	for _, p := range []string{"/.well-known/acme-challenge/token", "/x/.well-known/a", "/__mogate_selftest__"} {
+		check("forum.example", p, "", 403)
+	}
+	for _, h := range []string{"other.example", "forum.example:81", "forum.example.invalid"} {
+		check(h, "/", "", 403)
+	}
+	s.Web.BaotaRedirectFirst = false
+	install(s)
+	check("forum.example", "/", "", 403)
+	check("forum.example", "/", "fixture", 301)
+	s.Web.BaotaRedirectFirst = true
+	for _, modify := range []func(*model.Site){
+		func(s *model.Site) { s.ListenPort = 8080 },
+		func(s *model.Site) { s.Web.BaotaCompat = false },
+		func(s *model.Site) { s.TLSEnabled = true },
+		func(s *model.Site) { s.Routes[4].Redirect.Location = "https://other.example/" },
+		func(s *model.Site) { s.Routes[4].Redirect.Code = 302 },
+	} {
+		bad := s
+		bad.Web = new(*s.Web)
+		bad.Routes = append([]model.PathRoute(nil), s.Routes...)
+		bad.Routes[4].Redirect = new(*s.Routes[4].Redirect)
+		modify(&bad)
+		if ValidateSite(bad) == nil {
+			t.Fatal("accepted incompatible early redirect")
+		}
+	}
+}
+
+func TestPanelSingleEdgeIsolation(t *testing.T) {
+	m, _ := setup(t)
+	up := localOrigin(t, func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, r.Header.Get("X-Real-IP"), "|", r.Header.Get("X-Forwarded-For"))
+	})
+	s := siteFor(t, up)
+	s.Web = &model.WebConfig{BaotaCompat: true, RealIP: &model.SiteRealIP{Header: "X-Forwarded-For", TrustedProxies: []string{"127.0.0.1/32"}}}
+	other := s
+	other.ID = "other"
+	other.Domains = []string{"other.local"}
+	other.Web = &model.WebConfig{BaotaCompat: true}
+	load(t, m, s, other)
+	check := func(site model.Site, chain, want string) {
+		t.Helper()
+		_, b := fetchPath(t, site, "GET", "/", 200, "X-Forwarded-For", chain)
+		if b != want {
+			t.Fatalf("%s got %q want %q", site.ID, b, want)
+		}
+	}
+	check(s, "192.0.2.33, 203.0.113.7", "203.0.113.7|203.0.113.7, 127.0.0.1")
+	check(s, "192.0.2.33, 2001:db8::9", "2001:db8::9|2001:db8::9, 127.0.0.1")
+	check(s, "192.0.2.33, 127.0.0.1", "127.0.0.1|127.0.0.1")
+	check(s, "192.0.2.33, broken", "127.0.0.1|127.0.0.1")
+	check(other, "192.0.2.33", "127.0.0.1|127.0.0.1")
+}

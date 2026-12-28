@@ -71,6 +71,7 @@ export interface HTTPPolicy {
 export interface WebConfig extends HTTPPolicy {
   real_ip?: { header: string; trusted_proxies: string[] | null; recursive?: boolean }
   baota_compat?: boolean
+  baota_redirect_first?: boolean
   redirect_497?: boolean
   http2?: boolean
   redirect_port?: number
@@ -181,6 +182,7 @@ export function webInput(w?: WebConfig): WebConfig | undefined {
   const cleaned: WebConfig = {
     ...policyInput(w),
     baota_compat: w.baota_compat || undefined,
+    baota_redirect_first: w.baota_compat && w.baota_redirect_first || undefined,
     redirect_497: w.redirect_497 || undefined,
     http2: w.http2 || undefined,
     redirect_port: w.redirect_port || undefined,

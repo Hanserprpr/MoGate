@@ -20,16 +20,17 @@ type SiteRealIP struct {
 type WebConfig struct {
 	RealIP *SiteRealIP `json:"real_ip,omitempty"`
 	HTTPPolicy
-	BaotaCompat  bool             `json:"baota_compat,omitempty"`
-	Redirect497  bool             `json:"redirect_497,omitempty"`
-	HTTP2        bool             `json:"http2,omitempty"`
-	RedirectPort int              `json:"redirect_port,omitempty"`
-	RedirectCode int              `json:"redirect_code,omitempty"`
-	Maps         []VariableMap    `json:"maps,omitempty"`
-	ClientCAPEM  string           `json:"client_ca_pem,omitempty"`
-	OriginTLS    OriginTLS        `json:"origin_tls,omitzero"`
-	AccessLog    *AccessLogConfig `json:"access_log,omitempty"`
-	Modules      []string         `json:"modules,omitempty"`
+	BaotaCompat        bool             `json:"baota_compat,omitempty"`
+	BaotaRedirectFirst bool             `json:"baota_redirect_first,omitempty"`
+	Redirect497        bool             `json:"redirect_497,omitempty"`
+	HTTP2              bool             `json:"http2,omitempty"`
+	RedirectPort       int              `json:"redirect_port,omitempty"`
+	RedirectCode       int              `json:"redirect_code,omitempty"`
+	Maps               []VariableMap    `json:"maps,omitempty"`
+	ClientCAPEM        string           `json:"client_ca_pem,omitempty"`
+	OriginTLS          OriginTLS        `json:"origin_tls,omitzero"`
+	AccessLog          *AccessLogConfig `json:"access_log,omitempty"`
+	Modules            []string         `json:"modules,omitempty"`
 }
 
 type OriginTLS struct {

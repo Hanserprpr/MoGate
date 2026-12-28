@@ -37,6 +37,10 @@ func (r *route) compilePaths() error {
 		web = *s.Web
 		r.advanced = true
 	}
+	if web.BaotaRedirectFirst && (!web.BaotaCompat || s.TLSEnabled || s.ListenPort != 80 ||
+		!slices.ContainsFunc(s.Routes, panelRedirectRoute)) {
+		return fmt.Errorf("宝塔跳转优先需要 HTTP 80、宝塔兼容模式和 ^~ / 的同域 301 跳转")
+	}
 	compiledMaps, mapNames, err := compileMaps(web.Maps)
 	if err != nil {
 		return err
