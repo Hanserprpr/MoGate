@@ -67,12 +67,13 @@ var via = "1.1 " + model.NewID("mogate")
 type routingTable map[endpoint]*vhosts
 
 type vhosts struct {
-	acmeHosts  map[string]bool
-	byName     map[string]*route
-	only       *route
-	tlsEnabled bool
-	h3Enabled  bool
-	inspectRPC bool
+	acmeHosts   map[string]bool
+	byName      map[string]*route
+	only        *route
+	tlsEnabled  bool
+	h3Enabled   bool
+	inspectRPC  bool
+	redirect497 bool
 }
 
 type route struct {
@@ -416,6 +417,9 @@ func (t routingTable) addHost(r *route, key endpoint, tlsEnabled bool) error {
 	if port != r.site.ListenPort {
 		v.only = nil
 	}
+	if w := r.site.Web; tlsEnabled && w != nil && (w.Redirect497 || w.BaotaCompat) {
+		v.redirect497 = true
+	}
 	v.h3Enabled = v.h3Enabled || tlsEnabled && r.site.HTTP3Enabled
 	v.inspectRPC = v.inspectRPC || r.site.HTTP2Enabled()
 	for _, name := range r.site.Domains {
@@ -721,7 +725,7 @@ func (l *listener) acceptLoop() {
 			if v.inspectRPC {
 				protos = []string{"h2", "http/1.1", acme.ALPNProto}
 			}
-			tc := tls.Server(&helloConn{Conn: c}, l.manager.tlsConfig(func() *vhosts { return v }, false, protos))
+			tc := tls.Server(&helloConn{Conn: c, detectPlain: v.redirect497}, l.manager.tlsConfig(func() *vhosts { return v }, false, protos))
 			go l.negotiate(ctx, tc)
 		} else {
 			l.deliver(newFramingConn(c), nil)
@@ -740,6 +744,10 @@ func (l *listener) negotiate(ctx context.Context, tc *tls.Conn) {
 		if e, ok := err.(tls.RecordHeaderError); ok && e.Conn != nil {
 			switch string(e.RecordHeader[:]) {
 			case "GET /", "HEAD ", "POST ", "PUT /", "OPTIO":
+				if l.redirectPlain(e.Conn) {
+					tc.Close()
+					return
+				}
 				fmt.Fprint(e.Conn, "HTTP/1.0 400 Bad Request\r\n\r\nClient sent an HTTP request to an HTTPS server.\n")
 			}
 		}

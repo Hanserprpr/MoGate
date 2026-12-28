@@ -360,6 +360,12 @@ func (r *route) plan(s *requestState) error {
 }
 
 func (r *route) forward(w http.ResponseWriter, req *http.Request, s *requestState) {
+	// A rewrite-phase denial ends the request before auth subrequests,
+	// CORS preflight, and any fixed body defined by the selected location.
+	if s.earlyStatus {
+		http.Error(w, http.StatusText(s.code), s.code)
+		return
+	}
 	if !r.authorize(w, req, s) {
 		return
 	}

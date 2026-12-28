@@ -272,6 +272,13 @@ func (s *Server) saveCustom(p model.Policy, rule model.CustomRule, idx int) (any
 	if err := engine.ValidateCustom(rule); err != nil {
 		return nil, bad(err.Error())
 	}
+	for _, b := range rule.ExcludedBindings {
+		if !slices.ContainsFunc(p.Sites, func(site model.Site) bool {
+			return site.ID == b.SiteID && site.Stream == nil && slices.Contains(site.Domains, b.Domain)
+		}) {
+			return nil, bad("排除项与当前站点绑定不符，请刷新后重新选择")
+		}
+	}
 	rule.GeneratedSecLang = engine.SecLang(rule)
 	if idx < 0 {
 		p.CustomRules = append(p.CustomRules, rule)

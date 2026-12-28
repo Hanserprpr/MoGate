@@ -115,8 +115,31 @@ func (s *requestState) headers(h http.Header, req *http.Request, rules []model.H
 
 func (s *requestState) applyRequestHeaders(req *http.Request) error {
 	s.vars.proxyHost = req.URL.Host
+	if s.panel {
+		req.Header.Del("X-Real-Port")
+	}
 	if err := s.headers(req.Header, req, s.policy.RequestHeaders); err != nil {
 		return err
+	}
+	if s.panel {
+		// Read only configured rules. Never infer TLS from a client-supplied
+		// X-Forwarded-Ssl, or forward a client-supplied source port.
+		req.Header.Set("X-Forwarded-Host", s.vars.value("host"))
+		req.Header.Set("X-Forwarded-For", s.proxyChain)
+
+		for _, rule := range s.policy.RequestHeaders {
+			if rule.Op != "" && rule.Op != "set" {
+				continue
+			}
+			if strings.EqualFold(rule.Name, "REMOTE-HOST") && rule.Value == "$remote_addr" && req.Header.Get("X-Real-Port") == "" {
+				if port := s.vars.value("remote_port"); port != "" {
+					req.Header.Set("X-Real-Port", port)
+				}
+			}
+			if strings.EqualFold(rule.Name, "X-Forwarded-Ssl") && rule.Value == "on" {
+				req.Header.Set("X-Forwarded-Proto", "https")
+			}
+		}
 	}
 	// Never trust a caller's own identity headers if an auth service was
 	// expected to supply them, even when it didn't return a value.

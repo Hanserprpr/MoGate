@@ -8,7 +8,7 @@ import (
 )
 
 // Version is reported by both the management console and fleet agents.
-const Version = "1.5.9"
+const Version = "1.5.10"
 
 func NewID(prefix string) string { return prefix + "-" + uuid.NewString() }
 
@@ -234,17 +234,23 @@ type Condition struct {
 	Value    string `json:"value"`
 }
 
+type RuleBinding struct {
+	SiteID string `json:"site_id"`
+	Domain string `json:"domain"`
+}
+
 type CustomRule struct {
-	ID               string      `json:"id"`
-	Name             string      `json:"name"`
-	Enabled          bool        `json:"enabled"`
-	Priority         int         `json:"priority"`
-	SiteID           string      `json:"site_id"`
-	Logic            string      `json:"logic"`
-	Conditions       []Condition `json:"conditions"`
-	Action           string      `json:"action"`
-	StatusCode       int         `json:"status_code"`
-	GeneratedSecLang string      `json:"generated_seclang"`
+	ExcludedBindings []RuleBinding `json:"excluded_bindings,omitempty"`
+	ID               string        `json:"id"`
+	Name             string        `json:"name"`
+	Enabled          bool          `json:"enabled"`
+	Priority         int           `json:"priority"`
+	SiteID           string        `json:"site_id"`
+	Logic            string        `json:"logic"`
+	Conditions       []Condition   `json:"conditions"`
+	Action           string        `json:"action"`
+	StatusCode       int           `json:"status_code"`
+	GeneratedSecLang string        `json:"generated_seclang"`
 }
 
 type CCRule struct {

@@ -24,6 +24,8 @@ import (
 // A hello may span several records and a single Read may span record boundaries.
 type helloConn struct {
 	net.Conn
+	detectPlain        bool
+	plain              []byte
 	fp                 engine.TLSFingerprint
 	header             [5]byte
 	headerN, remaining int
@@ -45,6 +47,18 @@ func fingerprintContext(ctx context.Context, c net.Conn) context.Context {
 
 func (c *helloConn) Read(p []byte) (int, error) {
 	n, err := c.Conn.Read(p)
+	// crypto/tls can read past the record header. Keep the initial bytes
+	// only for possible HTTP requests, never a second copy of ClientHello.
+	if c.detectPlain && n > 0 {
+		if len(c.plain) == 0 && (p[0] < 'A' || p[0] > 'Z') {
+			c.detectPlain = false
+		} else {
+			c.plain = append(c.plain, p[:n]...)
+			if len(c.plain) >= 5 {
+				c.detectPlain = false
+			}
+		}
+	}
 	if !c.done && c.capture(p[:n]) {
 		c.data = nil
 		c.done = true

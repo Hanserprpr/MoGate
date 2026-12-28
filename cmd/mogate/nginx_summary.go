@@ -83,9 +83,14 @@ func (s *nginxSummary) site(out io.Writer, c nginximport.ImportCandidate, status
 		fmt.Fprint(out, "  ", strings.Join(site.ListenAddresses, ", "))
 	}
 	if len(c.Conflicts) > 0 || status == "跳过-不支持" || !c.Recommended {
+		sources := map[string]bool{}
 		for _, r := range c.Report {
 			if r.Directive == "listen" {
-				fmt.Fprintf(out, "  %s:%d", r.File, r.Line)
+				source := fmt.Sprintf("%s:%d", r.File, r.Line)
+				if !sources[source] {
+					fmt.Fprint(out, "  ", source)
+					sources[source] = true
+				}
 			}
 		}
 	}

@@ -716,6 +716,11 @@ func (s *Server) fleetSnapshot(_ *http.Request, node model.FleetNode) (any, erro
 		snap.IPRules = append(snap.IPRules, rule)
 	}
 	snap.CustomRules = slices.DeleteFunc(p.CustomRules, func(v model.CustomRule) bool { return !owned[v.SiteID] })
+	// Older agents must receive an unchanged rule when none of the
+	// exclusions belongs to them, including in the snapshot digest.
+	for i, rule := range snap.CustomRules {
+		snap.CustomRules[i].ExcludedBindings = slices.DeleteFunc(slices.Clone(rule.ExcludedBindings), func(b model.RuleBinding) bool { return !owned[b.SiteID] })
+	}
 	snap.CCRules = slices.DeleteFunc(p.CCRules, func(v model.CCRule) bool { return !owned[v.SiteID] })
 	snap.Presets = slices.DeleteFunc(p.Presets, func(v model.Preset) bool { return !owned[v.SiteID] })
 	snap.Schemas = slices.DeleteFunc(p.Schemas, func(v model.APISchema) bool { return !owned[v.SiteID] })

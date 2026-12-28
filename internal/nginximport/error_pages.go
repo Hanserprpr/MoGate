@@ -20,6 +20,11 @@ func (v *content) importErrors(c *ImportCandidate, parent content, scope content
 		v.web.InterceptErrors = "off"
 	}
 	for i, d := range v.errorDirectives {
+		if scope == serverScope && c.Site.TLSEnabled && d.body == nil && len(d.args) == 2 && d.arg(0) == "497" && d.arg(1) == sameHostHTTPS {
+			v.web.Redirect497 = true
+			c.Report[v.errorRows[i]] = report(d, label, "converted", "TLS 端口的明文请求仅对本站明确绑定的域名返回 302")
+			continue
+		}
 		pages, err := errorPages(d, v.root)
 		if err == nil && len(v.web.ErrorPages)+len(pages) > 32 {
 			err = fmt.Errorf("最多允许 32 个错误页")

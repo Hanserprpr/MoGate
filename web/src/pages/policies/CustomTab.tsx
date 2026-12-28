@@ -120,7 +120,7 @@ export function CustomTab() {
                                 </span>
                               ))}
                             </td>
-                            <td>{siteName(sites, r.site_id)}</td>
+                            <td>{siteName(sites, r.site_id)}{!!r.excluded_bindings?.length && <div className="text-xs text-ink-3">已排除 {r.excluded_bindings.length} 个绑定</div>}</td>
                             <td>
                               <Badge tone={a.tone}>{a.label}</Badge>
                             </td>
@@ -174,10 +174,11 @@ function validateRule(f: Draft): Errors {
 }
 
 function RuleForm({ rule, onClose, onSaved }: { rule: CustomRule | null; onClose: () => void; onSaved: () => void }) {
+  const bindings = (useSites().data?.items ?? []).flatMap(s => (s.domains ?? []).filter(domain => /^[a-z0-9.-]+$/.test(domain)).map(domain => ({site_id: s.id, domain, port: s.listen_port, name: s.name})))
   const [initial] = useState<Draft>(() => {
     if (!rule) return { name: '', enabled: true, priority: 100, site_id: '', logic: 'AND', conditions: [BLANK], action: 'block', status_code: 403 }
     const { name, enabled, priority, site_id, logic, action, status_code } = rule
-    return { name, enabled, priority, site_id, logic, action, status_code: status_code || 403, conditions: rule.conditions?.length ? rule.conditions.map((c) => ({ ...BLANK, ...c })) : [BLANK] }
+    return { excluded_bindings: rule.excluded_bindings ?? [], name, enabled, priority, site_id, logic, action, status_code: status_code || 403, conditions: rule.conditions?.length ? rule.conditions.map((c) => ({ ...BLANK, ...c })) : [BLANK] }
   })
   const generated = rule?.id.startsWith('whitelist-')
   return (
@@ -212,13 +213,32 @@ function RuleForm({ rule, onClose, onSaved }: { rule: CustomRule | null; onClose
                   <input className="input" maxLength={80} value={f.name} onChange={(e) => set({ name: e.target.value })} />
                 </Field>
                 <Field label="生效站点">
-                  <SiteSelect value={f.site_id} onValue={(site_id) => set({ site_id })} />
+                  <SiteSelect value={f.site_id} onValue={(site_id) => set({ site_id, excluded_bindings: [] })} />
                 </Field>
                 <Field label="优先级" required error={err.priority} hint="数字小的先匹配">
                   <NumberInput value={f.priority} onValue={(priority) => set({ priority })} />
                 </Field>
               </FieldGroup>
 
+              {!generated && (!f.site_id || f.site_id === '*') && (
+                <details>
+                  <summary className="cursor-pointer text-sm">排除站点域名（{f.excluded_bindings?.length ?? 0}）</summary>
+                  <p className="my-2 text-xs text-ink-3">仅当请求域名与指定站点的绑定完全一致时跳过本规则。其他规则继续生效。</p>
+                  <div className="grid max-h-56 gap-2 overflow-auto">
+                    {bindings.map(({site_id,domain,port,name}) => {
+                      const selected = f.excluded_bindings ?? []
+                      const rest = selected.filter(b => b.site_id !== site_id || b.domain !== domain)
+                      return <label key={site_id + '/' + domain} className="flex items-center gap-2 text-sm">
+                        <input type="checkbox" aria-label={domain + ':' + port + ' ' + name} checked={rest.length !== selected.length}
+                          onChange={e => set({excluded_bindings: e.target.checked ? [...rest,{site_id,domain}] : rest})} />
+                        {domain}:{port} · {name}
+                      </label>
+                    })}
+                    {f.excluded_bindings?.map(b => bindings.some(v => v.site_id === b.site_id && v.domain === b.domain) ? null :
+                      <Button small key={b.site_id + '/' + b.domain} onClick={() => set({excluded_bindings: f.excluded_bindings?.filter(v => v !== b)})}>移除失效绑定 {b.domain}</Button>)}
+                  </div>
+                </details>
+              )}
               <FieldGroup title="匹配条件">
                 <div>
                   <Segmented<Draft['logic']>

@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"mogate/internal/model"
+	"mogate/internal/nginximport"
 )
 
 const fleetImportPath = "/fleet/import-nginx"
@@ -182,5 +183,68 @@ func TestFleetImportNginxConcurrent(t *testing.T) {
 	}
 	if count != 1 {
 		t.Fatal("expected exactly one import", count)
+	}
+}
+
+func TestFleetImportPanelDraft(t *testing.T) {
+	f := setup(t)
+	edge := joinPeer(f, "panel")
+	plan, err := nginximport.ParseConfig(strings.Repeat("lua_shared_dict zone 1m;\n", 20)+`
+ set_real_ip_from 0.0.0.0/0;
+ server {
+   listen 80; listen 443 ssl; listen 443 quic; http3 on;
+   server_name panel.example.test;
+   if ($server_port !~ 443) { rewrite ^(/.*)$ https://$host$1 permanent; }
+   error_page 497 https://$host$request_uri;
+   location /.well-known {allow all;}
+   if ($uri ~ "^/\.well-known/.*\.(php|js)$") {return 403;}
+   location / {proxy_pass http://127.0.0.1:9001;}
+ }`, nginximport.ParseOptions{NodeID: edge.NodeID, DefaultEnabled: true})
+	if err != nil || len(plan.Candidates) != 1 || !plan.Candidates[0].Supported {
+		t.Fatal(err, plan)
+	}
+	site := plan.Candidates[0].Site
+	batch := model.FleetImportRequest{Sites: []model.Site{site}}
+	if response := fleetCall[model.FleetImportResponse](f, edge, "POST", fleetImportPath, batch, 200); response.Imported != 1 {
+		t.Fatal(response)
+	}
+	snapshot := fleetCall[model.FleetSnapshot](f, edge, "GET", "/fleet/snapshot", nil, 200)
+	if len(snapshot.Sites) != 1 {
+		t.Fatal(len(snapshot.Sites))
+	}
+	saved := snapshot.Sites[0]
+	if saved.Enabled || !saved.ForceHTTPS || !saved.HTTP3Enabled || saved.Web == nil || !saved.Web.Redirect497 || saved.Web.RedirectPort != 80 || len(saved.Web.Rewrites) != 1 || saved.Web.Rewrites[0].Code != 403 || saved.Upstream != "http://127.0.0.1:9001" || len(saved.Routes) != 1 || saved.Routes[0].Status != 404 {
+		t.Fatal(saved)
+	}
+	for _, detail := range []string{"set_real_ip_from", "lua_shared_dict", "404"} {
+		if !strings.Contains(strings.Join(saved.ImportReview, " "), detail) {
+			t.Fatal(saved.ImportReview)
+		}
+	}
+}
+
+func TestFleetRuleExclusionOwnership(t *testing.T) {
+	f := setup(t)
+	edge, other := joinPeer(f, "owner"), joinPeer(f, "nonowner")
+	site := model.Site{NodeID: edge.NodeID, Name: "test", Domains: []string{"app.test"}, ListenPort: 80, Upstream: "http://127.0.0.1:9100", Mode: "protect", Web: &model.WebConfig{BaotaCompat: true}}
+	fleetCall[model.FleetImportResponse](f, edge, "POST", fleetImportPath, model.FleetImportRequest{Sites: []model.Site{site}}, 200)
+	snapshot := fleetCall[model.FleetSnapshot](f, edge, "GET", "/fleet/snapshot", nil, 200)
+	if len(snapshot.Sites) != 1 || snapshot.Sites[0].Enabled || !snapshot.Sites[0].Web.BaotaCompat {
+		t.Fatal("staging did not preserve opt-in")
+	}
+	r := model.CustomRule{ID: "global", Name: "test", Logic: "AND", Action: "block", Enabled: true, Conditions: []model.Condition{{Field: "method", Operator: "eq", Value: "POST"}}, ExcludedBindings: []model.RuleBinding{{SiteID: snapshot.Sites[0].ID, Domain: "app.test"}}}
+	data, err := json.Marshal(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := f.call("POST", "/rules/custom", string(data), 200)["id"].(string)
+	r.ID = id
+	f.call("PUT", "/rules/custom/"+id, strings.Replace(string(data), "app.test", "unbound.test", 1), 400)
+	for _, peer := range []fleetPeer{other, edge} {
+		s := fleetCall[model.FleetSnapshot](f, peer, "GET", "/fleet/snapshot", nil, 200)
+		i := slices.IndexFunc(s.CustomRules, func(v model.CustomRule) bool { return v.ID == r.ID })
+		if i < 0 || !s.CustomRules[i].Enabled || (len(s.CustomRules[i].ExcludedBindings) == 1) != (peer.NodeID == edge.NodeID) {
+			t.Fatal("scope mismatch")
+		}
 	}
 }

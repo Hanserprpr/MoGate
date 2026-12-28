@@ -240,6 +240,9 @@ func (p *parser) parse(config, file string, depth int) ([]directive, error) {
 		return nil, fmt.Errorf("配置展开超过 16 MiB 或 4096 次引用限制")
 	}
 	l := lexer{text: strings.TrimPrefix(config, "\ufeff"), line: 1}
+	if panelVerificationFile(file, l.text) {
+		return []directive{{name: "set_by_lua_block", generated: true, file: file, line: 1}}, nil
+	}
 	nodes, err := l.block(file, 0, false)
 	if err != nil {
 		return nil, fmt.Errorf("%s:%d: %w", file, l.line, err)
@@ -262,6 +265,9 @@ func (p *parser) expand(nodes []directive, depth int) []directive {
 	out := make([]directive, 0, len(nodes))
 	for _, d := range nodes {
 		if d.name != "include" {
+			if (d.name == "ssl_certificate" || d.name == "ssl_certificate_key") && d.arg(0) != "" {
+				d.args[0] = p.resolve(d.file, d.arg(0))
+			}
 			if len(d.body) > 0 {
 				d.body = p.expand(d.body, depth)
 			}
@@ -440,7 +446,12 @@ func ParseLocalNginx(paths []string, opts ParseOptions) (*ImportPlan, error) {
 			if info, err := os.Stat(path); err == nil && !info.Mode().IsRegular() {
 				continue
 			}
+			base := p.opts.BaseDir
+			if base == "" {
+				p.opts.BaseDir = configPrefix(path)
+			}
 			sub, err := p.read(path, 0)
+			p.opts.BaseDir = base
 			if err != nil {
 				lastErr = err
 				p.plan.Warnings = append(p.plan.Warnings, err.Error())
@@ -575,7 +586,13 @@ func (p *parser) convert(nodes []directive) (*ImportPlan, error) {
 			case "stream":
 				streams = append(streams, d)
 			case "server":
-				servers = append(servers, serverBlock{d, defaults})
+				if parts := splitPanel(d); len(parts) > 0 {
+					for _, part := range parts {
+						servers = append(servers, serverBlock{part, defaults})
+					}
+				} else {
+					servers = append(servers, serverBlock{d, defaults})
+				}
 			case "upstream":
 				p.pools[strings.ToLower(d.arg(0))] = parsePool(d)
 			}
@@ -672,15 +689,28 @@ func (p *parser) convert(nodes []directive) (*ImportPlan, error) {
 // values, certificate material or the full conversion report into a site.
 func reviewNotes(c *ImportCandidate) []string {
 	var notes []string
-	for _, row := range c.Report {
-		if row.Status != "skipped" && !(row.Status == "changed" && strings.Contains(row.Detail, "手动核对")) {
-			continue
+	// A panel may declare dozens of shared Lua dictionaries. Preserve the
+	// site-specific decisions and proxy trust warnings in limited draft space.
+	seen := map[string]bool{}
+	for _, shared := range []bool{false, true} {
+		for _, row := range c.Report {
+			if (row.Scope == "http" && row.Directive != "set_real_ip_from") != shared {
+				continue
+			}
+			if row.Status != "skipped" && !(row.Status == "changed" && strings.Contains(row.Detail, "手动核对")) {
+				continue
+			}
+			if shared && seen[row.Detail] {
+				continue
+			}
+			if len(notes) == 16 {
+				return append(notes, "还有其他指令需要核对，请查看完整导入预览")
+			}
+			notes = append(notes, fmt.Sprintf("%s:%d %s · %s", filepath.Base(row.File), row.Line, row.Directive, row.Detail))
+			if shared {
+				seen[row.Detail] = true
+			}
 		}
-		if len(notes) == 16 {
-			notes = append(notes, "还有其他指令需要核对，请查看完整导入预览")
-			break
-		}
-		notes = append(notes, fmt.Sprintf("%s:%d %s · %s", filepath.Base(row.File), row.Line, row.Directive, row.Detail))
 	}
 	if len(notes) == 0 {
 		notes = append(notes, "请对照导入预览核对监听、路径和上游配置")
@@ -711,9 +741,9 @@ func (p *parser) server(block directive, defaults content) (ImportCandidate, boo
 	for _, d := range block.body {
 		switch d.name {
 		case "ssl_certificate":
-			cert = p.resolve(d.file, d.arg(0))
+			cert = d.arg(0)
 		case "ssl_certificate_key":
-			key = p.resolve(d.file, d.arg(0))
+			key = d.arg(0)
 		case "server_name":
 			hasServerName = true
 			for _, name := range d.args {
@@ -797,13 +827,38 @@ func (p *parser) server(block directive, defaults content) (ImportCandidate, boo
 			redirectAddresses = addresses
 		}
 	}
+	var panelCode int
+	if s.TLSEnabled && s.ListenPort == 443 {
+		http := ports[80]
+		merge := http != nil && len(http.plain) > 0 && slices.Equal(http.plain, s.ListenAddresses)
+		block.body, panelCode = c.panelHTTPS(block.body, merge)
+	}
 	redirect, redirectOnly := p.convertRoutes(&c, block.body, defaults)
-	if len(ports) == 2 && redirect && s.TLSEnabled && httpPort != 0 && httpPort != s.ListenPort && s.Web != nil && slices.Equal(redirectAddresses, s.ListenAddresses) {
+	if panelCode != 0 {
+		if s.Web == nil {
+			s.Web = new(model.WebConfig)
+		}
+		s.Web.RedirectPort, s.Web.RedirectCode = 80, panelCode
+		c.RedirectMerged, redirect = true, true
+	} else if len(ports) == 2 && redirect && s.TLSEnabled && httpPort != 0 && httpPort != s.ListenPort && s.Web != nil && slices.Equal(redirectAddresses, s.ListenAddresses) {
 		s.Web.RedirectPort = httpPort
 		c.RedirectMerged = true
-	} else if len(ports) > 1 {
-		c.manual = true
-		warn(fmt.Sprintf("存在多个监听端口，仅导入端口 %d，请手动核对", s.ListenPort))
+	}
+	if len(ports) > 1 {
+		var omitted []int
+		for port := range ports {
+			if port != s.ListenPort && !(c.RedirectMerged && port == s.Web.RedirectPort) {
+				omitted = append(omitted, port)
+			}
+		}
+		if len(omitted) > 0 {
+			slices.Sort(omitted)
+			var names []string
+			for _, port := range omitted {
+				names = append(names, strconv.Itoa(port))
+			}
+			c.review(block, "server", "存在多个监听端口，未导入端口 "+strings.Join(names, "、")+"，请手动核对")
+		}
 	}
 	if s.TLSEnabled {
 		s.HTTPSPort = s.ListenPort

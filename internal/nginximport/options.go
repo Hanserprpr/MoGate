@@ -76,6 +76,9 @@ func (v *content) options(d directive, scope contentScope) (string, string) {
 		if len(d.args) < 2 {
 			return invalid()
 		}
+		if key == "add_header" && strings.EqualFold(arg, "Alt-Svc") && strings.HasPrefix(h.Value, "h3=") {
+			return "changed", "由 HTTP/3 监听自动生成 Alt-Svc，请核对有效期"
+		}
 		if key == "add_header" {
 			h.Op = "add"
 			cfg.ResponseHeaders = append(cfg.ResponseHeaders, h)
@@ -92,7 +95,12 @@ func (v *content) options(d directive, scope contentScope) (string, string) {
 				return "unsupported", "不能改写由墨关管理的 Forwarded 标头"
 			}
 			return "converted", "回源前自动移除 Forwarded 标头"
-		case "x-forwarded-for", "x-forwarded-proto", "x-forwarded-host", "x-real-ip", "connection", "upgrade":
+		case "x-forwarded-proto":
+			if h.Value == "https" {
+				break
+			}
+			return "changed", "墨关自动维护请求协议"
+		case "x-forwarded-for", "x-forwarded-host", "x-real-ip", "connection", "upgrade":
 			return "changed", "墨关自动维护真实 IP、转发链和协议升级标头，不直接采用自定义值"
 		}
 		if h.Value == "" {
@@ -243,7 +251,7 @@ func (v *content) options(d directive, scope contentScope) (string, string) {
 			return "changed", "该日志模板包含未支持的变量或转义方式，如有引用将仅保留结构化日志"
 		}
 	case "access_log":
-		if scope == locationScope && arg == "off" && len(d.args) == 1 {
+		if scope == locationScope && (arg == "off" || arg == "/dev/null") && len(d.args) == 1 {
 			cfg.AccessLogOff = true
 			break
 		}
@@ -290,6 +298,11 @@ func (v *content) options(d directive, scope contentScope) (string, string) {
 		}
 		cfg.Maps = append(cfg.Maps, m)
 		return "changed", "map 按配置顺序匹配，正则使用 RE2"
+	case "ssl_session_tickets", "ssl_early_data", "quic_retry", "quic_gso":
+		if len(d.args) != 1 || (arg != "on" && arg != "off") {
+			return invalid()
+		}
+		return "changed", key + " 使用墨关的传输层默认设置"
 	case "types_hash_max_size", "types_hash_bucket_size", "proxy_cache_path", "types", "sendfile", "tcp_nopush", "tcp_nodelay", "keepalive_timeout", "server_tokens", "error_log", "resolver", "ssl_protocols", "ssl_ciphers", "ssl_session_cache", "ssl_session_timeout", "ssl_prefer_server_ciphers":
 		return "changed", key + " 采用墨关默认行为，请核对原设置"
 	default:

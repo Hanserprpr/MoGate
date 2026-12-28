@@ -54,6 +54,14 @@ func ValidateCustom(r model.CustomRule) error {
 
 func compileRule(r model.CustomRule) (customRule, error) {
 	out := customRule{CustomRule: r}
+	if len(r.ExcludedBindings) > 256 || len(r.ExcludedBindings) > 0 && (r.SiteID != "" && r.SiteID != "*" || strings.HasPrefix(r.ID, "whitelist-")) {
+		return out, fmt.Errorf("仅全局自定义规则支持排除站点域名，最多 256 个")
+	}
+	for _, b := range r.ExcludedBindings {
+		if b.SiteID == "" || b.SiteID == "*" || b.Domain == "" || len(b.Domain) > 253 || strings.Trim(b.Domain, "abcdefghijklmnopqrstuvwxyz0123456789.-") != "" {
+			return out, fmt.Errorf("排除项必须指定站点和精确域名")
+		}
+	}
 	if r.Logic != "AND" && r.Logic != "OR" {
 		return out, fmt.Errorf("invalid custom rule logic %q", r.Logic)
 	}
@@ -259,10 +267,28 @@ func (c condition) matches(f *fields) bool {
 	return negative
 }
 
+// Host alone is insufficient: a single-site listener can accept unknown hosts.
+// Match the actual selected site, its explicit binding and the authority.
+func (r customRule) excluded(site model.Site, req *http.Request) bool {
+	if len(r.ExcludedBindings) == 0 {
+		return false
+	}
+	host, port, explicit := strings.Cut(req.Host, ":")
+	if explicit && port != strconv.Itoa(site.ListenPort) {
+		return false
+	}
+	for _, b := range r.ExcludedBindings {
+		if site.ID == b.SiteID && strings.EqualFold(host, b.Domain) && slices.Contains(site.Domains, b.Domain) {
+			return true
+		}
+	}
+	return false
+}
+
 func (d customDetector) Detect(site model.Site, req *http.Request, ip string, except func(string) bool) model.Verdict {
 	f := fields{r: req, ip: ip}
 	for _, r := range d {
-		if r.SiteID != "" && r.SiteID != "*" && r.SiteID != site.ID || except != nil && except(r.ID) {
+		if r.SiteID != "" && r.SiteID != "*" && r.SiteID != site.ID || except != nil && except(r.ID) || r.excluded(site, req) {
 			continue
 		}
 		matched := false

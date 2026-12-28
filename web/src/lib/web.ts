@@ -70,6 +70,8 @@ export interface HTTPPolicy {
 
 export interface WebConfig extends HTTPPolicy {
   real_ip?: { header: string; trusted_proxies: string[] | null; recursive?: boolean }
+  baota_compat?: boolean
+  redirect_497?: boolean
   http2?: boolean
   redirect_port?: number
   redirect_code?: number
@@ -178,6 +180,8 @@ export function webInput(w?: WebConfig): WebConfig | undefined {
   const tls = w.origin_tls
   const cleaned: WebConfig = {
     ...policyInput(w),
+    baota_compat: w.baota_compat || undefined,
+    redirect_497: w.redirect_497 || undefined,
     http2: w.http2 || undefined,
     redirect_port: w.redirect_port || undefined,
     redirect_code: w.redirect_code || undefined,
@@ -191,10 +195,15 @@ export function webInput(w?: WebConfig): WebConfig | undefined {
   return Object.values(cleaned).some(Boolean) ? cleaned : undefined
 }
 
+export function isStatusReturn(rule: Rewrite) {
+  return rule.nginx_return && (rule.code === 403 || rule.code === 404)
+}
+
 export function policyError(p?: HTTPPolicy): string | false {
   if (!p) return false
   if ([...p.request_headers ?? [], ...p.response_headers ?? []].some((h) => !h.name.trim())) return '请填写请求头和响应头名称'
-  if (p.rewrites?.some((r) => (!r.pattern && !r.set?.length && !r.nginx_return) || (!r.replacement && !r.set?.length) || r.set?.some((a) => !a.name) || r.when?.some((c) => !c.source))) return '请补全重写表达式、目标和匹配条件'
+  if (p.rewrites?.some((r) => isStatusReturn(r) && !r.when?.length)) return '返回 403 或 404 至少需要一个匹配条件'
+  if (p.rewrites?.some((r) => (!r.pattern && !r.set?.length && !r.nginx_return) || (!r.replacement && !r.set?.length && !isStatusReturn(r)) || r.set?.some((a) => !a.name) || r.when?.some((c) => !c.source))) return '请补全重写表达式、目标和匹配条件'
   if (p.error_pages?.some((e) => !Number.isInteger(e.code) || e.code < 400 || e.code > 599 || !(e.named || e.html || (e.root && e.file)))) return '请填写 400 至 599 的错误码及对应的页面内容或文件'
   if (p.cors && (!p.cors.origins?.length || p.cors.credentials && p.cors.origins.includes('*'))) return '请填写允许来源，携带凭据时需逐项列出具体来源'
   if (p.auth && !/^https?:\/\//.test(p.auth.url)) return '请填写外部认证服务的 HTTP(S) 地址'

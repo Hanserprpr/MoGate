@@ -105,6 +105,16 @@ func (r *route) serveStatic(w http.ResponseWriter, req *http.Request, t *pathTar
 	}
 	defer root.Close()
 	uri := req.URL.Path
+	verification := r.verificationFile(t, uri)
+	if verification {
+		root = verificationRoot(root)
+		if root == nil {
+			http.NotFound(w, req)
+			return
+		}
+		defer root.Close()
+		uri = strings.TrimPrefix(uri, "/.well-known")
+	}
 	if t.Alias {
 		uri = strings.TrimPrefix(uri, t.Path)
 	}
@@ -114,6 +124,10 @@ func (r *route) serveStatic(w http.ResponseWriter, req *http.Request, t *pathTar
 	var info fs.FileInfo
 	if !home {
 		f, info, err = openAsset(root, name)
+	}
+	if verification && f == nil {
+		http.NotFound(w, req)
+		return
 	}
 	if home || err == nil && info.IsDir() {
 		if !home && !strings.HasSuffix(req.URL.Path, "/") {

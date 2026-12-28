@@ -503,6 +503,7 @@ export interface RuleCondition {
 }
 
 export interface CustomRule {
+  excluded_bindings?: { site_id: string; domain: string }[]
   id: string
   name: string
   enabled: boolean

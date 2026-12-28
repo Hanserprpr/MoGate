@@ -185,6 +185,7 @@ Site 对象：
 - `listen_addresses` 为纯 IP 字符串数组。HTTP 站点最多 32 个地址，四层转发限 1 个。省略或空数组沿用默认监听范围。显式 IPv6 地址不加方括号。
 - `web.real_ip` 示例为 `{"header":"X-Forwarded-For","trusted_proxies":["192.0.2.10/32"],"recursive":true}`。覆盖范围仅限当前站点。可信网段为空时使用连接来源地址。
 - `rewrites[].set` 为按顺序执行的 `{"name":"dest","value":"/new"}` 数组。仅赋值时留空 `pattern` 和 `replacement`。条件跳转可用 `nginx_return: true`、`code`、`replacement` 和 `drop_query: true`，保留目标模板的查询参数。比较操作新增 `nregex` 和 `niregex`。
+- 条件拒绝可使用 `{"nginx_return":true,"code":403,"pattern":"","replacement":"","when":[{"source":"$uri","op":"eq","value":"/private"}]}`。状态码限 403、404，至少提供一个条件。目标和表达式留空，省略 `drop_query`、`rematch` 和 `ignore_case`。
 - `routes[].policy.access_log_off: true` 关闭选中路径的访问日志。`web.access_log.limit_client_fields: true` 使结构化日志省略自定义模板未引用的访客 IP、查询参数和用户代理。
 
 站点 `web` 和路径 `policy` 的 `error_pages` 可使用 `{"code":502,"named":"@unavailable","status":503}`。目标必须是返回固定 400–599 响应的命名路径。路径的 `status_body` 和 `status_content_type` 指定固定正文和媒体类型。设置 `intercept_errors: "off"` 可透传上游业务错误，设置 `replace_error_pages: true` 可在当前路径整体替换上层错误规则。详见[错误响应示例](WEB_GATEWAY.md#错误页压缩和缓存)。
@@ -824,3 +825,8 @@ AttackEvent 详情（额外字段）：
 成功时 `data` 包含 `id`、`token`、`expires_at`、`command`、`hub_url`、`tls_mode` 和 `hub_cert_pin`。最后一项为本次命令实际使用的指纹，标准 HTTPS 模式为空字符串。令牌明文和命令只在创建时返回。请勿记录响应正文。
 
 显式提交的接入设置与令牌在同一事务中保存，供所有主控管理员下次生成命令使用。已接入的节点不受影响。旧客户端省略全部接入设置时继续按请求 Host 和主控当前证书生成命令，不读取或覆盖已保存的默认值。
+
+### 宝塔站点兼容与精确规则例外
+
+站点 web 增加可选布尔字段 `baota_compat` 和 `redirect_497`，默认关闭。字段行为见 WEB_GATEWAY.md。
+全局自定义规则可传 `excluded_bindings`，每项包括 `site_id` 和 `domain`。仅在选中的站点 ID、显式绑定及请求域名都相符时跳过本条规则。请求携带端口时必须与该站监听端口一致。禁止通配符，最多 256 项，空数组清除。仅向持有对应站点的受管节点下发相关例外，旧节点需先升级。SecLang 仅预览条件，绑定范围由网关执行。

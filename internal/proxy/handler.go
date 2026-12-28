@@ -22,7 +22,10 @@ import (
 
 type requestKey struct{}
 type requestState struct {
+	panel          bool
+	proxyChain     string
 	originResponse bool
+	earlyStatus    bool
 	fixedResponse  *pathTarget
 	originID       string
 	location       *pathTarget
@@ -129,6 +132,10 @@ func (m *Manager) serve(key endpoint, w http.ResponseWriter, r *http.Request) {
 	}
 	ip := resolver.Resolve(r)
 	state := &requestState{ip: ip, request: r, start: start, sink: m.sink}
+	if site.Web != nil && site.Web.BaotaCompat {
+		state.panel = true
+		state.proxyChain = resolver.forwardedChain(r, ip)
+	}
 	status := http.StatusOK
 	writer := &statusWriter{ResponseWriter: w, status: &status}
 	w = writer

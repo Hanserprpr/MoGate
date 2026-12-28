@@ -1,12 +1,13 @@
 import { Select } from './Select'
 import { useQuery } from '../lib/hooks'
+import { isStatusReturn } from '../lib/web'
 import type { AppGateway, HeaderRule, HTTPPolicy, ProxyOptions, Rewrite, VariableMap, WebConfig } from '../lib/web'
 import { Amount, Conditions, Disclosure, RedirectCode, Rules, Tokens } from './WebControls'
 import { Field, FieldGroup, NumberInput, Switch } from './ui'
 
 type GroupProps<T> = { value: T; patch: (p: Partial<T>) => void }
 
-const variableHelp = '可使用 $host、$uri、$request_uri、$remote_addr、$request_id、$http_请求头名、$arg_参数名及自定义变量。'
+const variableHelp = '可使用 $host、$uri、$request_uri、$remote_addr、$remote_port、$request_id、$http_请求头名、$arg_参数名及自定义变量。'
 
 function Headers({ label, value, onChange }: { label: string; value?: HeaderRule[]; onChange: (h: HeaderRule[]) => void }) {
   return (
@@ -46,7 +47,9 @@ function Rewrites({ value, patch }: GroupProps<HTTPPolicy>) {
               </div>
             )}
           </Rules>}
-          {r.nginx_return ? (
+          {isStatusReturn(r) ? (
+            <p className="text-xs leading-5 text-ink-2">条件匹配时直接返回 HTTP {r.code}，不转发到上游。</p>
+          ) : r.nginx_return ? (
             <Field label={`返回 ${r.code} 跳转`} hint="仅使用目标模板中的查询参数。">
               <input className="input num" value={r.replacement} onChange={(e) => set({ replacement: e.target.value })} />
             </Field>
@@ -340,6 +343,9 @@ export function GatewayTLSFields({ value: w, patch, tls, forceHTTPS, inspect, er
   const set = (delta: Partial<typeof origin>) => patch({ origin_tls: { ...origin, ...delta } })
   return (
     <FieldGroup title="协议与双向认证" className="gap-1!">
+      <Switch label="兼容宝塔 Nginx" showLabel checked={!!w.baota_compat} onChange={(baota_compat) => patch({ baota_compat })} />
+      <p className="text-xs text-ink-3">仅对本站生效。按宝塔模板转发来源端口和协议，允许显式配置的 /.well-known/ 目录提供验证文件。HTTPS 端口收到同域明文请求时会跳转到 HTTPS。</p>
+      {tls && !w.baota_compat && <Switch label="兼容 Nginx 497 同域 HTTPS 跳转" showLabel checked={!!w.redirect_497} onChange={(redirect_497) => patch({ redirect_497 })} />}
       <Switch label="启用 HTTP/2 与明文 h2c" showLabel checked={!!w.http2 || inspect} disabled={inspect} onChange={(http2) => patch({ http2 })} />
       {inspect && <p className="text-xs text-ink-3">WebSocket / gRPC 深度检测已开启，自动启用 HTTP/2。</p>}
       {forceHTTPS && <RedirectCode value={w.redirect_code || 301} onChange={(redirect_code) => patch({ redirect_code })} />}

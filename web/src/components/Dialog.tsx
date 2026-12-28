@@ -44,11 +44,9 @@ export function Dialog({ title, subtitle, onClose, placement = 'center', width =
     const opener = document.activeElement
     el.showModal()
     dialogStack.set((s) => [...s, el])
-    document.documentElement.style.overflow = 'hidden'
     return () => {
       el.close()
       dialogStack.set((s) => s.filter((d) => d !== el))
-      if (!dialogStack.get().length) document.documentElement.style.overflow = ''
       if (opener instanceof HTMLElement && opener.isConnected) opener.focus()
     }
   }, [])

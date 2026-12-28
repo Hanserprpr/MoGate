@@ -50,6 +50,9 @@ func checkHeaders(rules []model.HeaderRule, request bool, names map[string]bool)
 		return fmt.Errorf("最多 64 条请求头或响应头规则")
 	}
 	for _, h := range rules {
+		if request && strings.EqualFold(h.Name, "X-Forwarded-Proto") && h.Value == "https" && (h.Op == "" || h.Op == "set") {
+			continue
+		}
 		if !validField(h.Name, request) || (strings.EqualFold(h.Name, "Host") && (h.Op == "remove" || h.Op == "add" || h.Value == "")) {
 			return fmt.Errorf("不能改写受保护或无效的标头 %q", h.Name)
 		}

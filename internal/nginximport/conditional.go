@@ -62,7 +62,7 @@ func uniquePrefix(re *syntax.Regexp) bool {
 	return false
 }
 
-func ifConditions(args []string) []model.RouteCondition {
+func conditionArgs(args []string) []string {
 	if len(args) == 0 || !strings.HasPrefix(args[0], "(") || !strings.HasSuffix(args[len(args)-1], ")") {
 		return nil
 	}
@@ -75,6 +75,11 @@ func ifConditions(args []string) []model.RouteCondition {
 	if len(args) > 0 && args[len(args)-1] == "" && len(args) != 3 {
 		args = args[:len(args)-1]
 	}
+	return args
+}
+
+func ifConditions(args []string) []model.RouteCondition {
+	args = conditionArgs(args)
 	if len(args) == 1 && setName.MatchString(args[0]) {
 		return []model.RouteCondition{{Source: args[0], Op: "nregex", Value: "^0?$"}}
 	}
@@ -141,6 +146,10 @@ func (v *content) conditional(d directive) (string, string) {
 				return status, detail
 			case "return":
 				code, _ := strconv.Atoi(child.arg(0))
+				if (code == 403 || code == 404) && len(child.args) == 1 {
+					rule.NginxReturn, rule.Code = true, code
+					continue
+				}
 				if model.ValidRedirect(code) && len(child.args) == 2 {
 					rule.NginxReturn, rule.DropQuery = true, true
 					rule.Code, rule.Replacement = code, child.arg(1)
@@ -148,7 +157,7 @@ func (v *content) conditional(d directive) (string, string) {
 				}
 			}
 		}
-		return "unsupported", "if 仅支持依次赋值和末尾的一条重写或重定向"
+		return "unsupported", "if 仅支持依次赋值，末尾可重写、重定向或返回无正文的 403、404"
 	}
 	v.web.Rewrites = append(v.web.Rewrites, rule)
 	return "converted", ""

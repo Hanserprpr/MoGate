@@ -22,7 +22,11 @@ func (p *compiledPolicy) compileRewrites(names, reserved map[string]bool) error 
 			return err
 		}
 		step := rewriteRule{Rewrite: rule, conditions: conditions}
-		if rule.Code != 0 && !model.ValidRedirect(rule.Code) {
+		if rule.NginxReturn && (rule.Code == 403 || rule.Code == 404) {
+			if len(rule.When) == 0 || rule.Pattern != "" || rule.Replacement != "" || rule.Rematch || rule.IgnoreCase || rule.DropQuery {
+				return fmt.Errorf("返回 403 或 404 需要匹配条件，不能同时设置重写或跳转")
+			}
+		} else if rule.Code != 0 && !model.ValidRedirect(rule.Code) {
 			return fmt.Errorf("重写状态码无效")
 		}
 		if len(rule.Set) > 0 || rule.NginxReturn {
@@ -58,7 +62,7 @@ func (p *compiledPolicy) compileRewrites(names, reserved map[string]bool) error 
 				}
 				local[set.Name], names[set.Name] = true, true
 			}
-			if rule.NginxReturn {
+			if rule.NginxReturn && rule.Code < 400 {
 				if rule.Code == 0 || rule.Pattern != "" || rule.Rematch || rule.IgnoreCase || !rule.DropQuery {
 					return fmt.Errorf("return 需要有效跳转码和独立的地址模板")
 				}
@@ -66,7 +70,7 @@ func (p *compiledPolicy) compileRewrites(names, reserved map[string]bool) error 
 				if err != nil {
 					return err
 				}
-			} else if rule.Pattern == "" && (rule.Replacement != "" || rule.Code != 0 || rule.Rematch || rule.IgnoreCase || rule.DropQuery) {
+			} else if !rule.NginxReturn && rule.Pattern == "" && (rule.Replacement != "" || rule.Code != 0 || rule.Rematch || rule.IgnoreCase || rule.DropQuery) {
 				return fmt.Errorf("单独赋值不能设置重写参数")
 			}
 		}
@@ -120,6 +124,10 @@ func (s *requestState) runAssignments(rule rewriteRule) (bool, error) {
 		v.custom[set.Name] = value
 	}
 	if rule.NginxReturn {
+		if rule.Code >= 400 {
+			s.code, s.earlyStatus = rule.Code, true
+			return true, nil
+		}
 		dest, err := v.expand(rule.Replacement)
 		if err != nil {
 			return false, err

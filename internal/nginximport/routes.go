@@ -118,6 +118,14 @@ func (c *ImportCandidate) readContent(nodes []directive, parent content, scope c
 		}
 		beforeRules := len(v.web.Rewrites)
 		status, detail := v.directive(d, scope)
+		if scope == serverScope && d.name == "http3" && len(d.args) == 1 && d.body == nil {
+			if d.arg(0) == "off" {
+				c.Site.HTTP3Enabled = false
+				status, detail = "converted", "已停用 HTTP/3"
+			} else if d.arg(0) == "on" && c.Site.HTTP3Enabled {
+				status, detail = "converted", "按 QUIC 监听启用 HTTP/3"
+			}
+		}
 		if rules := v.web.Rewrites; len(rules) > beforeRules && len(rules[len(rules)-1].Set) != 0 {
 			if !ownNames {
 				v.assigned = make(map[string]bool, len(parent.assigned)+1)
@@ -176,6 +184,11 @@ func (c *ImportCandidate) readContent(nodes []directive, parent content, scope c
 func (v *content) directive(d directive, scope contentScope) (string, string) {
 	arg := d.arg(0)
 	switch d.name {
+	case "set_by_lua_block":
+		if d.generated && scope == serverScope {
+			return "skipped", "宝塔证书验证 Lua 未迁移，请手动核对 ACME 或本地证书"
+		}
+		return "unsupported", "无法自动迁移自定义 Lua 变量"
 	case "set_real_ip_from", "real_ip_header", "real_ip_recursive":
 		return v.realIPDirective(d, scope)
 	case "listen", "server_name":
@@ -481,7 +494,14 @@ func (p *parser) convertRoutes(c *ImportCandidate, nodes []directive, defaults c
 			hasDefault = true
 		}
 		before, rejected := len(c.Warnings), c.rejections
-		local := c.readContent(d.body, base, locationScope, label)
+		body := c.certificateLocation(r, d.body, base, label)
+		local := c.readContent(body, base, locationScope, label)
+		if len(body) < len(d.body) && local.root != "" {
+			if c.Site.Web == nil {
+				c.Site.Web = new(model.WebConfig)
+			}
+			c.Site.Web.BaotaCompat = true
+		}
 		p.addRoute(c, r, local, true)
 		status, detail := "converted", ""
 		if len(c.Warnings) > before {

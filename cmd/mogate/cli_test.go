@@ -567,6 +567,9 @@ func TestCLIReviewableNginxDrafts(t *testing.T) {
 		return out.String()
 	}
 	preview := run("-nginx-dry-run")
+	if strings.Count(preview, path+":5") != 1 {
+		t.Fatal("same-line listen directives should have one source reference", preview)
+	}
 	if strings.Count(preview, "[跳过-需核对]") != 2 || strings.Contains(preview, "[可导入]") {
 		t.Fatal(preview)
 	}

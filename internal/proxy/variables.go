@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -36,7 +37,7 @@ func variableName(s string) string { return strings.Trim(s[1:], "{}") }
 
 func builtinVariable(k string) bool {
 	switch k {
-	case "$", "host", "http_host", "uri", "request_uri", "scheme", "args", "query_string", "is_args", "request_method", "remote_addr", "server_port", "request_id", "proxy_host", "proxy_add_x_forwarded_for":
+	case "$", "host", "http_host", "uri", "request_uri", "scheme", "args", "query_string", "is_args", "request_method", "remote_addr", "remote_port", "server_port", "request_id", "proxy_host", "proxy_add_x_forwarded_for":
 		return true
 	}
 	return strings.HasPrefix(k, "http_") || strings.HasPrefix(k, "arg_")
@@ -92,6 +93,15 @@ func (v *variables) value(k string) string {
 		return req.Method
 	case "remote_addr", "proxy_add_x_forwarded_for":
 		return v.ip
+	case "remote_port":
+		_, port, err := net.SplitHostPort(req.RemoteAddr)
+		if err != nil {
+			return ""
+		}
+		if _, err := strconv.ParseUint(port, 10, 16); err != nil {
+			return ""
+		}
+		return port
 	case "server_port":
 		return strconv.Itoa(v.port)
 	case "proxy_host":

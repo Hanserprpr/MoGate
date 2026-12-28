@@ -20,6 +20,8 @@ type SiteRealIP struct {
 type WebConfig struct {
 	RealIP *SiteRealIP `json:"real_ip,omitempty"`
 	HTTPPolicy
+	BaotaCompat  bool             `json:"baota_compat,omitempty"`
+	Redirect497  bool             `json:"redirect_497,omitempty"`
 	HTTP2        bool             `json:"http2,omitempty"`
 	RedirectPort int              `json:"redirect_port,omitempty"`
 	RedirectCode int              `json:"redirect_code,omitempty"`
@@ -193,7 +195,7 @@ type Rewrite struct {
 	Pattern     string           `json:"pattern"`
 	Replacement string           `json:"replacement"`
 	IgnoreCase  bool             `json:"ignore_case,omitempty"`
-	Code        int              `json:"code,omitempty"` // 0 internal, otherwise HTTP redirect
+	Code        int              `json:"code,omitempty"` // 0 internal, redirect, or conditional Nginx return 403/404
 	DropQuery   bool             `json:"drop_query,omitempty"`
 	Rematch     bool             `json:"rematch,omitempty"`
 	When        []RouteCondition `json:"when,omitempty"`

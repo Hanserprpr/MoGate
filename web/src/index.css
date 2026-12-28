@@ -53,6 +53,10 @@
     line-height: 1.6;
     min-height: 100dvh;
   }
+  /* 与 Radix Select 共用 body 锁滚动，避免 html 和 body 同时锁定时改变吸顶元素的定位参照。 */
+  body:has(dialog.overlay[open]) {
+    overflow: hidden;
+  }
   button:not(:disabled),
   summary,
   select {
