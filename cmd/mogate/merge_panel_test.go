@@ -69,8 +69,23 @@ func TestMergePanel(t *testing.T) {
 		}
 	}
 }
+func TestMergePanelEmptyUpstreams(t *testing.T) {
+	for _, redirect := range []bool{true, false} {
+		a, b := samplePanel(t, redirect)
+		a.Upstreams = []model.Upstream{}
+		if _, err := mergePair(a, b); err != nil {
+			t.Fatalf("explicit empty upstream list (redirect=%v): %v", redirect, err)
+		}
+		a.Upstreams = []model.Upstream{{URL: "http://127.0.0.1:9999"}}
+		if _, err := mergePair(a, b); err == nil {
+			t.Fatal("lost HTTP-only upstream")
+		}
+	}
+}
+
 func TestMergePanelTransaction(t *testing.T) {
 	a, b := samplePanel(t, true)
+	a.Upstreams, b.Upstreams = []model.Upstream{}, []model.Upstream{}
 	dir := t.TempDir()
 	s, err := storage.Open(dir)
 	if err != nil {

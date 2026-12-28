@@ -265,6 +265,11 @@ func mergePair(a, b model.Site) (model.Site, error) {
 	view.ID, view.CreatedAt, view.UpdatedAt = a.ID, a.CreatedAt, a.UpdatedAt
 	view.CertStatus, view.CertIssuer, view.CertExpiresAt, view.CertExpiringSoon = a.CertStatus, a.CertIssuer, a.CertExpiresAt, a.CertExpiringSoon
 	view.MergedPlain = false
+	// A panel import may persist [] while a derived redirect uses nil.
+	// Only canonicalize empty upstream lists, never policy or allowlist fields.
+	if len(view.Upstreams) == 0 && len(a.Upstreams) == 0 {
+		view.Upstreams = a.Upstreams
+	}
 	if !reflect.DeepEqual(view, a) {
 		x, y := reflect.ValueOf(view), reflect.ValueOf(a)
 		for i := 0; i < x.NumField(); i++ {
