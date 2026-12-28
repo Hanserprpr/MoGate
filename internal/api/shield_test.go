@@ -57,9 +57,15 @@ func TestAPIShieldProxy(t *testing.T) {
 
 func TestPresetPatchLifecycle(t *testing.T) {
 	f := setup(t)
-	if got := f.call("GET", "/rules/presets", "", 200)["items"].([]any); len(got) != 6 {
+	if got := f.call("GET", "/rules/presets", "", 200)["items"].([]any); len(got) != 7 {
 		t.Fatal(got)
 	}
+	f.call("PUT", "/rules/presets/discourse", `{"enabled":true}`, 400)
+	f.call("PUT", "/rules/presets/discourse", `{"enabled":true,"site_id":"*"}`, 400)
+	if v := f.call("PUT", "/rules/presets/discourse", `{"enabled":true,"site_id":"site-1"}`, 200); v["site_id"] != "site-1" || v["enabled"] != true {
+		t.Fatal(v)
+	}
+	f.call("PUT", "/rules/presets/discourse", `{"enabled":false}`, 200)
 	const rich = "/wp-admin/edit?content=%3Ciframe%20src%3D%22%2Fvideo%22%3E%3C%2Fiframe%3E"
 	f.probe(rich, 403)
 	f.call("PUT", "/rules/presets/wordpress", `{"enabled":true,"site_id":"site-1"}`, 200)

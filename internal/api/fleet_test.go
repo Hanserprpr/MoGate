@@ -219,6 +219,7 @@ func TestFleetSnapshotOwnershipAndApply(t *testing.T) {
 	}
 	hub.call("POST", "/rules/ip", `{"list_type":"whitelist","ip_cidr":"192.0.2.88"}`, 200)
 	hub.call("POST", "/rules/custom", fmt.Sprintf(`{"name":"edge-only","site_id":%q,"conditions":[{"field":"uri","operator":"prefix","value":"/edge"}]}`, id), 200)
+	hub.call("PUT", "/rules/presets/discourse", fmt.Sprintf(`{"enabled":true,"site_id":%q}`, id), 200)
 	snapshot := func(n fleetPeer) model.FleetSnapshot {
 		t.Helper()
 		snap := fleetCall[model.FleetSnapshot](hub, n, "GET", "/fleet/snapshot", nil, 200)
@@ -237,6 +238,20 @@ func TestFleetSnapshotOwnershipAndApply(t *testing.T) {
 		return snap
 	}
 	sa, sb := snapshot(a), snapshot(b)
+	for _, snap := range []model.FleetSnapshot{sa, sb} {
+		found := false
+		for _, preset := range snap.Presets {
+			if preset.ID == model.DiscoursePreset {
+				if !preset.Enabled || preset.SiteID != id {
+					t.Fatal("incorrect forum binding")
+				}
+				found = true
+			}
+		}
+		if found != (snap.NodeID == a.NodeID) {
+			t.Fatal("incorrect Discourse preset placement")
+		}
+	}
 	if len(sa.Sites) != 2 || len(sb.Sites) != 1 || sb.Sites[0].ID != "site-1" || len(sa.CustomRules) != len(sb.CustomRules)+1 {
 		t.Fatal("wrong site or custom rule scopes")
 	}

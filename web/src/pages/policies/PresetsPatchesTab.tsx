@@ -18,7 +18,7 @@ export function PresetsPatchesTab() {
   return (
     <div className="module-stack">
       <Panel title="常见业务一键防误报预设包" icon={PackageCheck}>
-        <p className="mb-4 text-[13px] text-ink-2">仅为匹配的业务路径排除指定规则。每个预设可应用于一个站点或全部站点，启用后立即生效。</p>
+        <p className="mb-4 text-[13px] text-ink-2">预设仅作用于匹配的业务请求，启用后立即生效。Discourse 需单独选择一个站点。</p>
         <Async q={presets}>
           {(data) =>
             !data?.items?.length ? (
@@ -51,6 +51,7 @@ function PresetCard({ item, sites, onSaved }: { item: RulePreset; sites: Site[];
   const { readOnly } = useAccess()
   const [scope, setScope] = useState(item.site_id ?? '')
   const { pending, run } = useAction()
+  const discourse = item.id === 'discourse'
   const name = item.name || item.id
   const save = async (enabled: boolean, site_id: string) => {
     const body = { enabled, site_id }
@@ -63,7 +64,7 @@ function PresetCard({ item, sites, onSaved }: { item: RulePreset; sites: Site[];
     <article className="flex min-w-0 flex-col gap-3 rounded-card border border-line p-4">
       <header className="flex items-center justify-between gap-2">
         <h3 className="font-semibold break-words">{name}</h3>
-        <Switch label={`启用 ${name} 预设`} checked={!!item.enabled} disabled={readOnly || !!pending || !item.id} onChange={(v) => save(v, scope)} />
+        <Switch label={`启用 ${name} 预设`} checked={!!item.enabled} disabled={readOnly || !!pending || !item.id || (discourse && !scope)} onChange={(v) => save(v, scope)} />
       </header>
       <div className="flex-1 space-y-2 text-[13px] text-ink-2 [overflow-wrap:anywhere]">
         {item.description && <p>{item.description}</p>}
@@ -78,21 +79,22 @@ function PresetCard({ item, sites, onSaved }: { item: RulePreset; sites: Site[];
         <Select
           aria-label={`${name} 生效站点`}
           value={scope}
-          disabled={readOnly || !!pending}
+          disabled={readOnly || !!pending || (discourse && item.enabled)}
           onValue={(next) => {
             if (item.enabled) void save(true, next)
             else setScope(next)
           }}
         >
-          <option value="">全部站点</option>
+          <option value="" disabled={discourse}>{discourse ? '请选择论坛站点' : '全部站点'}</option>
           {scope && !sites.some((s) => s.id === scope) && <option value={scope}>原站点不可用</option>}
           {sites.map((s) => (
             <option key={s.id} value={s.id}>
-              {s.name || s.id}
+              {discourse ? `${s.name || s.id} · ${s.domains?.[0] ?? ''}:${s.listen_port}` : s.name || s.id}
             </option>
           ))}
         </Select>
       </Field>
+      {discourse && item.enabled && <p className="text-xs text-ink-2">如需更换站点，请先关闭此预设。</p>}
     </article>
   )
 }

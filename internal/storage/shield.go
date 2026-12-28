@@ -2,6 +2,7 @@ package storage
 
 import (
 	"database/sql"
+	"slices"
 	"time"
 
 	"mogate/internal/model"
@@ -31,8 +32,21 @@ func migrateProtectionV5(tx *sql.Tx) error {
 	return nil
 }
 
-func (s *Store) Presets() ([]model.Preset, error) { return list[model.Preset](s, "presets") }
-func (s *Store) SavePreset(v model.Preset) error  { return put(s.db, "presets", v.ID, v) }
+// Older databases only seeded the preset catalog at schema creation.
+// Merge missing built-ins as disabled without changing persisted scopes.
+func (s *Store) Presets() ([]model.Preset, error) {
+	items, err := list[model.Preset](s, "presets")
+	if err != nil {
+		return nil, err
+	}
+	for _, def := range model.DefaultPresets() {
+		if !slices.ContainsFunc(items, func(v model.Preset) bool { return v.ID == def.ID }) {
+			items = append(items, def)
+		}
+	}
+	return items, nil
+}
+func (s *Store) SavePreset(v model.Preset) error { return put(s.db, "presets", v.ID, v) }
 func (s *Store) Patches() ([]model.VirtualPatch, error) {
 	return list[model.VirtualPatch](s, "virtual_patches")
 }

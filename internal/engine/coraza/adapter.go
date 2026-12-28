@@ -26,12 +26,13 @@ import (
 )
 
 type state struct {
-	presets  []model.Preset
-	config   model.CorazaConfig
-	groups   []model.CorazaGroup
-	rules    *compiled
-	base     fingerprint
-	variants sync.Map // fingerprint -> *compiled
+	presets       []model.Preset
+	discourseSite string
+	config        model.CorazaConfig
+	groups        []model.CorazaGroup
+	rules         *compiled
+	base          fingerprint
+	variants      sync.Map // fingerprint -> *compiled
 }
 type fpVerifier func(model.Site, *http.Request, []int) bool
 
@@ -80,6 +81,15 @@ func (a *Adapter) ReloadPolicy(policy model.Policy) error {
 		base: fingerprint{limits: defaultLimits(), patches: patches, level: config.ParanoiaLevel, threshold: config.AnomalyThreshold},
 	}
 	for _, preset := range policy.Presets {
+		if preset.ID == model.DiscoursePreset {
+			if preset.Enabled {
+				if preset.SiteID == "" || preset.SiteID == "*" || s.discourseSite != "" {
+					return fmt.Errorf("Discourse requires a single site")
+				}
+				s.discourseSite = preset.SiteID
+			}
+			continue // Never apply path-wide rule exclusions, even on restore.
+		}
 		if preset.Enabled {
 			preset.Paths = slices.Clone(preset.Paths)
 			preset.ExcludedRules = slices.Clone(preset.ExcludedRules)
@@ -288,6 +298,11 @@ func (s *state) inspect(verify *fpVerifier, document *DocumentChecks, rules *com
 	// Phase 2 also evaluates the total inbound score on bodyless requests.
 	in, err := tx.ProcessRequestBody()
 	if in != nil {
+		if err == nil && !body.recheck && s.discourseSite != "" && s.discourseSite == site.ID &&
+			in.RuleID == 949110 && in.Status == http.StatusForbidden && except == nil && len(ids) == 0 &&
+			s.reviewDiscourse(tx, rules, site, r, ip, body.data) {
+			return model.Verdict{}
+		}
 		// A document cannot explain a header interruption, a partial write,
 		// or an incomplete transaction. Only the phase-2 score can qualify.
 		if err == nil && document != nil && in.RuleID == 949110 && in.Status == http.StatusForbidden &&
@@ -334,6 +349,7 @@ var inspecting atomic.Int64
 var errInspectionBusy = errors.New("large request inspection busy")
 
 type capturedBody struct {
+	recheck  bool
 	data     []byte
 	reserved int64
 }

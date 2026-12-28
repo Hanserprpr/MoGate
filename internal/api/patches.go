@@ -42,6 +42,10 @@ func (s *Server) presets(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	if req.ID == model.DiscoursePreset && *req.Enabled && (req.SiteID == "" || req.SiteID == "*" ||
+		!slices.ContainsFunc(p.Sites, func(v model.Site) bool { return v.ID == req.SiteID && v.Stream == nil })) {
+		return nil, bad("Discourse 预设需要指定一个 HTTP 站点")
+	}
 	if req.SiteID != "" && !slices.ContainsFunc(p.Sites, func(v model.Site) bool { return v.ID == req.SiteID }) {
 		return nil, bad("unknown site_id")
 	}

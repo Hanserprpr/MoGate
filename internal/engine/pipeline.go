@@ -261,7 +261,13 @@ func compile(policy model.Policy, l *ratelimit.Limiter, b *crowdsec.Bouncer, fee
 	}
 	s.stages = append(s.stages, stage{"apishield", s.shield})
 	s.coraza = c
-	s.stages = append(s.stages, stage{"custom", custom}, stage{"coraza", c}, stage{"semantic", sem})
+	var semanticStage Detector = sem
+	for _, preset := range policy.Presets {
+		if preset.ID == model.DiscoursePreset && preset.Enabled {
+			semanticStage = semantic.Discourse{Adapter: sem, SiteID: preset.SiteID}
+		}
+	}
+	s.stages = append(s.stages, stage{"custom", custom}, stage{"coraza", c}, stage{"semantic", semanticStage})
 	return s, nil
 }
 
