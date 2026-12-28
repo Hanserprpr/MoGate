@@ -142,7 +142,7 @@ func fleetJoinCommand(host, secret, pin, name, group string) string {
 		`installer=$(curl -q -fsSL --proto '=https' --proto-redir '=https' https://raw.githubusercontent.com/` + repo + `/` + tag + `/deploy/install.sh) || exit 1; ` +
 		`[ -n "$installer" ] || { echo '安装脚本为空' >&2; exit 1; }; ` +
 		`set --; if [ "$(id -u)" != 0 ]; then set -- sudo --; fi; ` +
-		`printf '%s\n' "$installer" | "$@" bash -s -- --non-interactive --repo ` + repo + ` --version ` + tag +
+		`printf '%s\n' "$installer" | "$@" bash -s -- --non-interactive --no-demo-site --repo ` + repo + ` --version ` + tag +
 		`; fi && "$ctl" fleet join --hub ` + shellArg("https://"+host) + " --token " + shellArg(secret)
 	if pin != "" {
 		command += " --pin " + shellArg(pin)

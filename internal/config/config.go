@@ -48,6 +48,7 @@ type AdminCommand struct {
 	Name         string
 	Secret       string
 	FromStdin    bool
+	NoDemoSite   bool
 	HubURL       string
 	CertPin      string
 	NodeName     string
@@ -80,6 +81,7 @@ func Parse(args []string) (Config, error) {
 	f.StringVar(&c.DataDir, "data-dir", "./data", "directory for the SQLite database")
 	f.StringVar(&c.JWTSecret, "jwt-secret", "", "JWT signing secret (generated and persisted if omitted)")
 	initOnly := f.Bool("init-only", false, "initialize storage and print only a newly generated password, then exit")
+	noDemoSite := f.Bool("no-demo-site", false, "skip the demo site when creating a database with -init-only")
 	initIn := f.Bool("init-password-stdin", false, "read the initial admin password from stdin with -init-only")
 	disable2FA := f.Bool("disable-2fa", false, "disable admin TOTP for local recovery and exit")
 	password := f.String("reset-password", "", "reset the admin password and exit")
@@ -158,6 +160,7 @@ func Parse(args []string) (Config, error) {
 			(strings.HasPrefix(name, "oa-") || name == "configure-openappsec") && !*oa ||
 			(name == "fleet-leave" && !*leave) ||
 			(name == "init-password-stdin" && (!*initOnly || !*initIn)) ||
+			(name == "no-demo-site" && !*initOnly) ||
 			(name == "init-only" && !*initOnly) ||
 			(name == "reset-password-stdin" && !*passwordIn) {
 			return c, errors.New("administration flags require the corresponding command")
@@ -186,7 +189,7 @@ func Parse(args []string) (Config, error) {
 		}
 		c.Command = imp
 	case *initOnly:
-		c.Command = AdminCommand{Name: "init-only", FromStdin: *initIn}
+		c.Command = AdminCommand{Name: "init-only", FromStdin: *initIn, NoDemoSite: *noDemoSite}
 	case *disable2FA:
 		c.Command = AdminCommand{Name: "disable-2fa"}
 	case reset:

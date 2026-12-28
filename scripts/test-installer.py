@@ -83,6 +83,39 @@ def test_admin(work):
     """, "test-admin", SCRIPT, work], cwd=work, check=True)
 
 
+def test_node_install(work):
+    # Port checks and initialization use the same switch. No system account or service is touched.
+    subprocess.run(["bash", "-c", r"""
+        source "$1"
+        new=true
+        prefix=/opt/mogate
+        data=/var/lib/mogate
+        existing_admin=""
+        admin=127.0.0.1:9443
+        port=9443
+        tls_flag=""
+        listening() { [[ $1 == 8080 ]]; }
+        runuser() { printf '%s\n' "$@"; }
+        no_demo_site=false
+        if (check_install_ports) 2>/dev/null; then exit 1; fi
+        no_demo_site=true
+        check_install_ports
+        args=$(init_database -init-password-stdin)
+        grep -Fxq -- -no-demo-site <<< "$args"
+        grep -Fxq -- -init-password-stdin <<< "$args"
+        port=8080
+        if (check_install_ports) 2>/dev/null; then exit 1; fi
+        port=9443
+        no_demo_site=false
+        new=false
+        check_install_ports
+        listening() { return 1; }
+        new=true
+        check_install_ports
+        if init_database | grep -Fxq -- -no-demo-site; then exit 1; fi
+    """, "test-node", SCRIPT], cwd=work, check=True)
+
+
 def test_openrc(work):
     # Execute the generated service's environment handling without starting a daemon.
     template = INSTALLER.decode().split("<<'OPENRC'\n", 1)[1].split("\nOPENRC", 1)[0]
@@ -279,5 +312,6 @@ def test_release(work):
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as folder:
         test_admin(Path(folder))
+        test_node_install(Path(folder))
         test_openrc(Path(folder))
         test_release(Path(folder))

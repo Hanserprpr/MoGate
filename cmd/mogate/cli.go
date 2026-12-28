@@ -74,6 +74,7 @@ func runAdmin(cfg config.Config, in io.Reader, out io.Writer) (result error) {
 		if cmd.FromStdin {
 			opts.AdminPassword = cmd.Secret
 		}
+		opts.NoDemoSite = cmd.NoDemoSite
 		opts.DemoUpstream = controlURL(cfg.AdminAddr, cfg.AdminTLS()) + "/internal/echo"
 	}
 	store, err := storage.OpenWithOptions(cfg.DataDir, opts)

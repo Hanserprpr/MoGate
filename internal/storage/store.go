@@ -81,6 +81,7 @@ PRAGMA user_version=1;`
 type InitOptions struct {
 	AdminPassword string
 	DemoUpstream  string
+	NoDemoSite    bool
 }
 
 func Open(dataDir string) (*Store, error) {
@@ -157,7 +158,7 @@ func (s *Store) initialize(dataDir string, opts InitOptions) error {
 		if _, err = tx.Exec(schema); err != nil {
 			return err
 		}
-		if err = seedDefaults(tx, dataDir, opts.DemoUpstream); err != nil {
+		if err = seedDefaults(tx, dataDir, opts); err != nil {
 			return err
 		}
 		s.FirstRun = true
@@ -273,7 +274,7 @@ func (s *Store) seedAdmin(tx *sql.Tx, password string) error {
 	return err
 }
 
-func seedDefaults(tx *sql.Tx, dataDir, upstream string) error {
+func seedDemoSite(tx *sql.Tx, upstream string) error {
 	if upstream == "" {
 		upstream = "http://127.0.0.1:9443/internal/echo"
 	}
@@ -288,8 +289,14 @@ func seedDefaults(tx *sql.Tx, dataDir, upstream string) error {
 	site.Engines.Semantic = true
 	site.Engines.CC = true
 	model.NormalizeSite(&site)
-	if err := put(tx, "sites", site.ID, site); err != nil {
-		return err
+	return put(tx, "sites", site.ID, site)
+}
+
+func seedDefaults(tx *sql.Tx, dataDir string, opts InitOptions) error {
+	if !opts.NoDemoSite {
+		if err := seedDemoSite(tx, opts.DemoUpstream); err != nil {
+			return err
+		}
 	}
 	settings := model.Settings{MaxConnsPerIP: 128,
 		BlockPageTitle: "访问已被 墨关 MoGate 拦截", BlockPageSubtitle: "如有疑问，请联系站点管理员并提供请求 ID。",

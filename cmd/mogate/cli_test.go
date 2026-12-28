@@ -146,12 +146,15 @@ func TestAdminCommand(t *testing.T) {
 }
 
 func TestInitOnly(t *testing.T) {
-	for _, source := range []string{"random", "env", "stdin"} {
+	for _, source := range []string{"random", "env", "stdin", "node"} {
 		t.Run(source, func(t *testing.T) {
 			t.Setenv("MOGATE_ADMIN_PASSWORD", "")
 			dir := t.TempDir()
 			args := []string{"-init-only", "-admin-addr", ":9876", "-data-dir", dir}
 			const custom = " custom * password "
+			if source == "node" {
+				args = append(args, "-no-demo-site")
+			}
 			if source == "env" {
 				t.Setenv("MOGATE_ADMIN_PASSWORD", custom)
 			}
@@ -172,7 +175,7 @@ func TestInitOnly(t *testing.T) {
 			}
 			out := initDB()
 			want := custom
-			if source == "random" {
+			if source == "random" || source == "node" {
 				want = strings.TrimSuffix(out, "\n")
 				if len(want) != 16 || len(out) != 17 {
 					t.Fatal("expected a single password line")
@@ -180,6 +183,8 @@ func TestInitOnly(t *testing.T) {
 			} else if out != "" {
 				t.Fatal("unexpected output for custom password")
 			}
+			// Re-running init with the opposite choice must not add or remove sites.
+			cfg.Command.NoDemoSite = !cfg.Command.NoDemoSite
 			if initDB() != "" {
 				t.Fatal("repeated init printed a password")
 			}
@@ -192,8 +197,17 @@ func TestInitOnly(t *testing.T) {
 			}
 			defer db.Close()
 			admin, err := db.User("admin")
-			if err != nil || admin.MustChangePassword != (source == "random") || bcrypt.CompareHashAndPassword([]byte(admin.PasswordHash), []byte(want)) != nil {
+			if err != nil || admin.MustChangePassword != (source == "random" || source == "node") || bcrypt.CompareHashAndPassword([]byte(admin.PasswordHash), []byte(want)) != nil {
 				t.Fatal("unexpected initialized credentials")
+			}
+			if source == "node" {
+				if sites, err := db.Sites(); err != nil || len(sites) != 0 {
+					t.Fatal("fresh node should not listen on any proxy port", err)
+				}
+				if settings, err := db.Settings(); err != nil || settings.LogRetentionDays != 30 {
+					t.Fatal("missing default settings", err)
+				}
+				return
 			}
 			site, err := db.Site("site-1")
 			if err != nil || site.Upstream != "http://127.0.0.1:9876/internal/echo" {

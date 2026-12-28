@@ -96,6 +96,8 @@ func TestInvalidAdministrationFlags(t *testing.T) {
 		{"-init-only", "-configure-crowdsec"},
 		{"-init-password-stdin"},
 		{"-init-only=false"},
+		{"-no-demo-site"},
+		{"-no-demo-site", "-disable-2fa"},
 		{"-cs-enable=false"},
 		{"-configure-openappsec=false"},
 		{"-oa-clear-token"},

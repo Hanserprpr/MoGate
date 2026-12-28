@@ -220,12 +220,14 @@ main() {
     cert_identity=""
     issuer=https://token.actions.githubusercontent.com
     interactive=true
+    no_demo_site=false
     verify_only=false
     original_args=("$@")
     while (( $# )); do
         case "$1" in
             -h|--help)
-                echo "用法：sudo bash install.sh [--admin-addr 127.0.0.1:9443] [--admin-tls] [--non-interactive]"
+                echo "用法：sudo bash install.sh [--admin-addr 127.0.0.1:9443] [--admin-tls] [--non-interactive] [--no-demo-site]"
+                echo "  --no-demo-site     首次安装时不创建演示站点，不占用演示端口 8080。已有站点不受影响。"
                 echo "      [--repo OWNER/REPO] [--version latest|v1.0.0] [--release-url HTTPS地址] [--verify-only]"
                 echo "      [--sha256 <64-hex>] [--verify-signature] [--allow-unsigned] [--cert-identity-regexp 正则] [--cert-oidc-issuer URL]"
                 echo "  --sha256           指定从可信渠道取得的发布文件 SHA-256。第三方源未安装 cosign 时必填。"
@@ -247,6 +249,7 @@ main() {
             --cert-oidc-issuer) issuer=${2:?--cert-oidc-issuer 需要 URL}; shift ;;
             --cert-oidc-issuer=*) issuer=${1#*=} ;;
             --non-interactive) interactive=false ;;
+            --no-demo-site) no_demo_site=true ;;
             --admin-tls) admin_tls=true ;;
             --repo) repo=${2:?--repo 需要 OWNER/REPO}; shift ;;
             --repo=*) repo=${1#*=} ;;
@@ -378,6 +381,25 @@ check_admin_port() {
     fi
 }
 
+check_install_ports() {
+    check_admin_port
+    if $new && ! $no_demo_site && { [[ $port == 8080 ]] || listening 8080; }; then
+        fail "演示站点需要 8080 端口。保留现有服务时，请加 --no-demo-site 跳过演示站点。"
+    fi
+}
+
+# Initialize as the daemon user, so the database and WAL stay writable.
+init_database() {
+    local args=("$prefix/bin/mogate" -data-dir "$data" -init-only -admin-addr "$admin" "$@")
+    if $no_demo_site; then args+=(-no-demo-site); fi
+    if [[ -n $tls_flag ]]; then args+=(-admin-tls-self-signed); fi
+    if command -v runuser >/dev/null; then
+        runuser -u mogate -- "${args[@]}"
+    else
+        su -s /bin/sh -c 'exec "$@"' mogate sh "${args[@]}"
+    fi
+}
+
 install_service() {
     if command -v systemctl >/dev/null && [[ -d /run/systemd/system ]]; then
         init=systemd
@@ -404,10 +426,7 @@ install_service() {
         if [[ -r /proc/net/tcp6 ]]; then files+=(/proc/net/tcp6); fi
         awk -v port="$(printf '%04X' "$1")" '$4=="0A" && $2 ~ ":" port "$" {found=1} END {exit !found}' "${files[@]}"
     }
-    check_admin_port
-    if $new && { [[ $port == 8080 ]] || listening 8080; }; then
-        fail "首次启动需要 8080 端口用于演示站点，请先释放该端口并避免与控制台冲突。"
-    fi
+    check_install_ports
 
     prepare_release
 
@@ -439,16 +458,6 @@ install_service() {
         if [[ $file == "$src/openappsec/"* && -f $dest ]]; then continue; fi
         install -m 0644 "$file" "$dest"
     done
-    # Initialize as the daemon user, so the database and WAL stay writable.
-    init_database() {
-        local args=("$prefix/bin/mogate" -data-dir "$data" -init-only -admin-addr "$admin" "$@")
-        if [[ -n $tls_flag ]]; then args+=(-admin-tls-self-signed); fi
-        if command -v runuser >/dev/null; then
-            runuser -u mogate -- "${args[@]}"
-        else
-            su -s /bin/sh -c 'exec "$@"' mogate sh "${args[@]}"
-        fi
-    }
     valid_password() {
         local LC_ALL=C
         (( ${#initial_password} >= 8 && ${#initial_password} <= 72 )) &&

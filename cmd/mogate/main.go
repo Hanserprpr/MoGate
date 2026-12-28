@@ -106,7 +106,12 @@ func run(ctx context.Context, cfg config.Config) (result error) {
 		}
 		tlsConfig = &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{cert}}
 	}
+	agentCfg, err := fleet.LoadAgentConfig(cfg.DataDir)
+	if err != nil {
+		return err
+	}
 	store, err := storage.OpenWithOptions(cfg.DataDir, storage.InitOptions{
+		NoDemoSite:    agentCfg != nil,
 		AdminPassword: os.Getenv("MOGATE_ADMIN_PASSWORD"), DemoUpstream: adminURL + "/internal/echo",
 	})
 	if err != nil {
@@ -126,10 +131,6 @@ func run(ctx context.Context, cfg config.Config) (result error) {
 	pipeline := engine.New()
 	defer pipeline.Close()
 	telemetry := &api.Telemetry{Store: store, Hub: h}
-	agentCfg, err := fleet.LoadAgentConfig(cfg.DataDir)
-	if err != nil {
-		return err
-	}
 	var control *api.Server
 	var agent *fleet.Agent
 	if agentCfg != nil {

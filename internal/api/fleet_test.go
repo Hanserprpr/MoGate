@@ -350,7 +350,7 @@ cat installer
 if [ "$MODE" = partial ]; then exit 22; fi
 `)
 			write("installer", `echo install >> actions
-[[ " $* " == *" --non-interactive "* && " $* " == *" --version v$VERSION "* ]] || exit 2
+[[ " $* " == *" --non-interactive "* && " $* " == *" --no-demo-site "* && " $* " == *" --version v$VERSION "* ]] || exit 2
 cp cli mogate-ctl
 if [[ $MODE == failed ]]; then exit 1; fi
 `)

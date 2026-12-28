@@ -217,7 +217,7 @@ function JoinDialog({ onClose, onCreated }: { onClose: () => void; onCreated: ()
           if (created) onCreated()
         }}>
           <fieldset className="space-y-4" disabled={!!pending}>
-            <p className="text-[13px] leading-5 text-ink-2">目标主机需能通过 HTTPS 访问主控。全新主机将自动安装墨关，请确保可访问 GitHub，已安装 Bash、curl、tar，且 9443 和 8080 端口空闲。</p>
+            <p className="text-[13px] leading-5 text-ink-2">目标主机需能通过 HTTPS 访问主控。自动安装需能访问 GitHub，已安装 Bash、curl、tar，并留出管理端口 9443。新节点跳过演示站点，请确认主控分配的业务端口可用。</p>
             <Field label="节点名称提示"><input className="input" name="name_hint" placeholder="选填" /></Field>
             <Field label="分组"><input className="input" name="group" placeholder="选填，例如 hk、us、prod" /></Field>
             <Field label="有效期（分钟）" hint="每条命令仅可接入一台主机，默认 15 分钟内有效。">
