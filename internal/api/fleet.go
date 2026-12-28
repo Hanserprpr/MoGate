@@ -9,11 +9,16 @@ import (
 	"log"
 	"net/http"
 	"net/netip"
+	"net/url"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"golang.org/x/net/idna"
 
 	"mogate/internal/fleet"
 	"mogate/internal/model"
@@ -112,7 +117,18 @@ func (s *Server) fleetNodes(*http.Request) (any, error) {
 }
 
 func (s *Server) fleetTokens(*http.Request) (any, error) {
-	return items(s.Store.FleetJoinTokens())
+	tokens, err := s.Store.FleetJoinTokens()
+	if err != nil {
+		return nil, err
+	}
+	defaults, err := s.Store.FleetJoinDefaults()
+	if err != nil {
+		return nil, err
+	}
+	if defaults.TLSMode == "" {
+		defaults.TLSMode = defaultJoinMode(s.certPin())
+	}
+	return map[string]any{"items": tokens, "join_defaults": defaults}, nil
 }
 
 func fleetHash(raw []byte) string {
@@ -124,6 +140,8 @@ type fleetTokenResponse struct {
 	ID         string    `json:"id"`
 	Token      string    `json:"token"`
 	ExpiresAt  time.Time `json:"expires_at"`
+	HubURL     string    `json:"hub_url"`
+	TLSMode    string    `json:"tls_mode"`
 	HubCertPin string    `json:"hub_cert_pin"`
 	Command    string    `json:"command"`
 }
@@ -132,7 +150,7 @@ func shellArg(v string) string {
 	return "'" + strings.ReplaceAll(v, "'", "'\\''") + "'"
 }
 
-func fleetJoinCommand(host, secret, pin, name, group string) string {
+func fleetJoinCommand(hubURL, secret, pin, name, group string) string {
 	const repo = "Hanserprpr/MoGate"
 	const tag = "v" + model.Version
 	// Fetch the entire tagged installer before running it. Feeding bash via stdin
@@ -143,7 +161,7 @@ func fleetJoinCommand(host, secret, pin, name, group string) string {
 		`[ -n "$installer" ] || { echo '安装脚本为空' >&2; exit 1; }; ` +
 		`set --; if [ "$(id -u)" != 0 ]; then set -- sudo --; fi; ` +
 		`printf '%s\n' "$installer" | "$@" bash -s -- --non-interactive --no-demo-site --repo ` + repo + ` --version ` + tag +
-		`; fi && "$ctl" fleet join --hub ` + shellArg("https://"+host) + " --token " + shellArg(secret)
+		`; fi && "$ctl" fleet join --hub ` + shellArg(hubURL) + " --token " + shellArg(secret)
 	if pin != "" {
 		command += " --pin " + shellArg(pin)
 	}
@@ -156,8 +174,76 @@ func fleetJoinCommand(host, secret, pin, name, group string) string {
 	return command + ")"
 }
 
+func defaultJoinMode(pin string) string {
+	if pin == "" {
+		return "https"
+	}
+	return "hub_pin"
+}
+
+var joinHost = idna.New(idna.MapForLookup(), idna.VerifyDNSLength(true))
+var joinFingerprint = regexp.MustCompile(`(?i)^([a-f0-9]{64}|[a-f0-9]{2}(:[a-f0-9]{2}){31})$`)
+
+// Use an explicit HTTPS origin. A reverse proxy may replace Host, and its
+// forwarding headers are not a trusted source of a registration destination.
+func joinOrigin(raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	u, err := url.Parse(raw)
+	invalid := bad("请填写有效的 HTTPS 主控地址，仅包含域名或 IP 和可选端口")
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil ||
+		strings.ContainsAny(raw, "?#%") || (u.Path != "" && u.Path != "/") || strings.HasSuffix(u.Host, ":") {
+		return "", invalid
+	}
+	host := u.Hostname()
+	if strings.HasPrefix(u.Host, "[") {
+		ip, err := netip.ParseAddr(host)
+		if err != nil || !ip.Is6() {
+			return "", invalid
+		}
+		host = "[" + ip.String() + "]"
+	} else {
+		host, err = joinHost.ToASCII(host)
+		if err != nil || host == "" || host == "." {
+			return "", invalid
+		}
+	}
+	if port := u.Port(); port != "" {
+		n, err := strconv.ParseUint(port, 10, 16)
+		if err != nil || n == 0 {
+			return "", invalid
+		}
+		host += ":" + strconv.Itoa(int(n))
+	}
+	return "https://" + host, nil
+}
+
+func joinPin(cfg *model.FleetJoinDefaults, hubPin string) (string, error) {
+	if cfg.TLSMode != "custom_pin" && cfg.CustomPin != "" {
+		return "", bad("仅自定义证书指纹模式可填写指纹")
+	}
+	switch cfg.TLSMode {
+	case "hub_pin":
+		if hubPin == "" {
+			return "", bad("主控未配置 HTTPS 证书，请选择其他验证方式")
+		}
+		return hubPin, nil
+	case "https":
+		return "", nil
+	case "custom_pin":
+		pin := strings.TrimSpace(cfg.CustomPin)
+		if !joinFingerprint.MatchString(pin) {
+			return "", bad("请填写 64 位十六进制 SHA-256 指纹，可用冒号分隔每个字节")
+		}
+		cfg.CustomPin = strings.ToLower(strings.ReplaceAll(pin, ":", ""))
+		return cfg.CustomPin, nil
+	default:
+		return "", bad("请选择证书验证方式")
+	}
+}
+
 func (s *Server) createFleetToken(r *http.Request) (any, error) {
 	var in struct {
+		model.FleetJoinDefaults
 		NameHint string `json:"name_hint"`
 		Group    string `json:"group"`
 		TTL      int    `json:"ttl_minutes"`
@@ -171,18 +257,35 @@ func (s *Server) createFleetToken(r *http.Request) (any, error) {
 	if in.TTL < 1 || in.TTL > 1440 {
 		return nil, bad("ttl_minutes must be between 1 and 1440")
 	}
+	hubPin := s.certPin()
+	var save *model.FleetJoinDefaults
+	if in.FleetJoinDefaults == (model.FleetJoinDefaults{}) {
+		// Legacy requests have no explicit destination or verification mode.
+		in.HubURL, in.TLSMode = "https://"+r.Host, defaultJoinMode(hubPin)
+	} else {
+		save = &in.FleetJoinDefaults
+	}
+	origin, err := joinOrigin(in.HubURL)
+	if err != nil {
+		return nil, err
+	}
+	in.HubURL = origin
+	pin, err := joinPin(&in.FleetJoinDefaults, hubPin)
+	if err != nil {
+		return nil, err
+	}
 	now, secret := time.Now().UTC(), randomID()
 	tok := model.FleetJoinToken{
 		ID: model.NewID("join"), TokenHash: fleetHash([]byte(secret)), CreatedBy: currentUser(r).Username,
 		NameHint: auditLabel(in.NameHint), Group: auditLabel(in.Group),
 		CreatedAt: now, ExpiresAt: now.Add(time.Duration(in.TTL) * time.Minute),
 	}
-	if err := s.Store.CreateFleetJoinToken(tok); err != nil {
+	if err := s.Store.CreateFleetJoinTokenWithDefaults(tok, save); err != nil {
 		return nil, err
 	}
-	pin := s.certPin()
-	command := fleetJoinCommand(r.Host, secret, pin, tok.NameHint, tok.Group)
-	return fleetTokenResponse{ID: tok.ID, Token: secret, ExpiresAt: tok.ExpiresAt, HubCertPin: pin, Command: command}, nil
+	command := fleetJoinCommand(origin, secret, pin, tok.NameHint, tok.Group)
+	return fleetTokenResponse{ID: tok.ID, Token: secret, ExpiresAt: tok.ExpiresAt,
+		HubURL: origin, TLSMode: in.TLSMode, HubCertPin: pin, Command: command}, nil
 }
 
 func (s *Server) deleteFleetToken(r *http.Request) (any, error) {

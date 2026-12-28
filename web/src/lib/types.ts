@@ -70,7 +70,13 @@ export interface FleetJoinToken {
   created_at: string
 }
 
-export interface FleetJoinCommand {
+export interface FleetJoinDefaults {
+  hub_url: string
+  tls_mode: 'hub_pin' | 'https' | 'custom_pin'
+  custom_pin?: string
+}
+
+export interface FleetJoinCommand extends Pick<FleetJoinDefaults, 'hub_url' | 'tls_mode'> {
   id: string
   token: string
   expires_at: string

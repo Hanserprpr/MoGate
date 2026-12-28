@@ -424,3 +424,27 @@ func TestFleetBanExpiry(t *testing.T) {
 		}
 	})
 }
+
+func TestFleetJoinDefaultsAtomic(t *testing.T) {
+	dir := t.TempDir()
+	s := openStore(t, dir)
+	tok := model.FleetJoinToken{ID: "first", TokenHash: "hash", ExpiresAt: time.Now().Add(time.Minute)}
+	want := model.FleetJoinDefaults{HubURL: "https://proxy.example", TLSMode: "https"}
+	check(t, s.CreateFleetJoinTokenWithDefaults(tok, &want))
+	check(t, s.Close())
+	s = openStore(t, dir)
+	_, err := s.db.Exec(`CREATE TRIGGER reject_defaults BEFORE UPDATE ON system_settings
+ WHEN NEW.id='fleet_join_defaults' BEGIN SELECT RAISE(ABORT,'reject'); END;`)
+	check(t, err)
+	tok.ID, tok.TokenHash = "second", "hash2"
+	if err := s.CreateFleetJoinTokenWithDefaults(tok, &model.FleetJoinDefaults{HubURL: "https://other.example", TLSMode: "hub_pin"}); err == nil {
+		t.Fatal("failed settings write must abort token creation")
+	}
+	got, err := s.FleetJoinDefaults()
+	check(t, err)
+	tokens, err := s.FleetJoinTokens()
+	check(t, err)
+	if got != want || len(tokens) != 1 || tokens[0].ID != "first" {
+		t.Fatal("lost defaults or created an orphan token")
+	}
+}

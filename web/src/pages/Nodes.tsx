@@ -1,16 +1,17 @@
 import { Activity, Ban, KeyRound, Layers, Pencil, Plus, RefreshCw, Server, Trash2, type LucideIcon } from 'lucide-react'
-import { useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Dialog } from '../components/Dialog'
 import { confirmAction } from '../components/Feedback'
 import { FormDialog } from '../components/FormDialog'
 import { useFleet } from '../components/Layout'
-import { Async, Badge, Button, CopyButton, Empty, Field, Panel, SkeletonRows } from '../components/ui'
+import { Select } from '../components/Select'
+import { Async, Badge, Button, CopyButton, Empty, Field, NumberInput, Panel, SkeletonRows } from '../components/ui'
 import { useAccess } from '../lib/access'
 import { api } from '../lib/api'
-import { collect } from '../lib/form'
+import { collect, inRange } from '../lib/form'
 import { dateTime, dec1, int, mb } from '../lib/format'
-import { useAction, useNow, useQuery } from '../lib/hooks'
-import type { Fleet, FleetJoinCommand, FleetJoinToken, FleetNode, FleetSummary } from '../lib/types'
+import { useAction, useForm, useNow, useQuery } from '../lib/hooks'
+import type { Fleet, FleetJoinCommand, FleetJoinDefaults, FleetJoinToken, FleetNode, FleetSummary } from '../lib/types'
 
 const nodePath = (id: string) => `/fleet/nodes/${encodeURIComponent(id)}`
 
@@ -61,7 +62,7 @@ function Hub({ fleet, reload }: { fleet: Fleet; reload: () => void }) {
   const { admin } = useAccess()
   const [joining, setJoining] = useState(false)
   const [editing, setEditing] = useState<FleetNode | null>(null)
-  const tokens = useQuery<{ items: FleetJoinToken[] }>(admin ? '/fleet/tokens' : null, { interval: 30_000 })
+  const tokens = useQuery<{ items: FleetJoinToken[]; join_defaults: FleetJoinDefaults }>(admin ? '/fleet/tokens' : null, { interval: 30_000 })
   const { summary: s, items } = fleet
   return (
     <div className="module-stack">
@@ -78,7 +79,7 @@ function Hub({ fleet, reload }: { fleet: Fleet; reload: () => void }) {
         </Kpi>
       </dl>
       <Panel title="节点列表" icon={Server} bodyClass="divide-y divide-line"
-        actions={admin && <Button variant="primary" icon={Plus} onClick={() => setJoining(true)}>接入新节点</Button>}>
+        actions={admin && <Button variant="primary" icon={Plus} disabled={!tokens.data?.join_defaults} onClick={() => setJoining(true)}>接入新节点</Button>}>
         {items?.length ? items.map((node) => (
           <NodeRow key={node.id} node={node} onEdit={() => setEditing(node)} reload={reload} />
         )) : (
@@ -90,11 +91,20 @@ function Hub({ fleet, reload }: { fleet: Fleet; reload: () => void }) {
       {admin && (
         <Panel title="接入令牌" icon={KeyRound} bodyClass="p-0">
           <Async q={tokens} skeleton={<div className="p-5"><SkeletonRows rows={2} /></div>}>
-            {({ items }) => <Tokens items={items ?? []} reload={tokens.reload} />}
+            {({ items, join_defaults }) => <>
+              {!join_defaults && <p role="alert" className="px-5 py-3 text-sm text-warn-text">请先升级主控以支持接入地址和证书验证设置。</p>}
+              <Tokens items={items ?? []} reload={tokens.reload} />
+            </>}
           </Async>
         </Panel>
       )}
-      {admin && joining && <JoinDialog onClose={() => setJoining(false)} onCreated={tokens.reload} />}
+      {admin && joining && tokens.data?.join_defaults && (
+        <JoinDialog defaults={tokens.data.join_defaults} hasPin={!!fleet.hub_cert_pin} onClose={() => setJoining(false)}
+          onCreated={(defaults) => {
+            tokens.setData((data) => ({ ...data, join_defaults: defaults }))
+            void tokens.reload()
+          }} />
+      )}
       {admin && editing && <EditDialog node={editing} onClose={() => setEditing(null)} onSaved={reload} />}
     </div>
   )
@@ -179,50 +189,109 @@ function EditDialog({ node, onClose, onSaved }: { node: FleetNode; onClose: () =
   )
 }
 
-function JoinDialog({ onClose, onCreated }: { onClose: () => void; onCreated: () => void }) {
-  const { pending, run } = useAction()
-  const [result, setResult] = useState<Pick<FleetJoinCommand, 'command' | 'expires_at' | 'hub_cert_pin'>>()
+const verification = {
+  hub_pin: { label: '固定主控证书指纹', hint: '适合直连主控。节点会核对主控当前的证书指纹。' },
+  https: { label: '标准 HTTPS 验证', hint: '适合使用可信证书的反向代理或 CDN。节点校验证书链和域名，支持证书续期。' },
+  custom_pin: { label: '自定义证书指纹', hint: '适合使用自签名证书的代理。请从可信渠道获取代理对外提供的证书指纹。' },
+}
+
+function validHubOrigin(value: string) {
+  if (!/^https:\/\/[^\s/?#@%\\]+\/?$/i.test(value) || /:\/?$/.test(value)) return false
+  try {
+    const url = new URL(value)
+    return url.port !== '0' && (url.hostname.startsWith('[') ||
+      url.hostname.replace(/\.$/, '').split('.').every((label) => /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/i.test(label)))
+  } catch {
+    return false
+  }
+}
+
+function JoinDialog({ defaults, hasPin, onClose, onCreated }: {
+  defaults: FleetJoinDefaults
+  hasPin: boolean
+  onClose: () => void
+  onCreated: (defaults: FleetJoinDefaults) => void
+}) {
+  const [result, setResult] = useState<Omit<FleetJoinCommand, 'id' | 'token'>>()
+  const receipt = useRef<HTMLParagraphElement>(null)
+  useEffect(() => { if (result) receipt.current?.focus() }, [result])
+  const { f, set, ref, errors, submit, pending } = useForm({
+    hub_url: defaults.hub_url || `https://${window.location.host}`,
+    tls_mode: defaults.tls_mode,
+    custom_pin: defaults.custom_pin ?? '',
+    name_hint: '', group: '', ttl_minutes: 15,
+  }, (v) => {
+    const url = v.hub_url.trim()
+    return collect({
+      hub_url: !validHubOrigin(url) && '请填写 HTTPS 地址，仅包含域名或 IP 和可选端口',
+      tls_mode: v.tls_mode === 'hub_pin' && !hasPin && '主控未配置 HTTPS 证书，请选择其他验证方式',
+      custom_pin: v.tls_mode === 'custom_pin' && !/^(?:[a-f\d]{64}|[a-f\d]{2}(?::[a-f\d]{2}){31})$/i.test(v.custom_pin.trim()) &&
+        '请填写 64 位十六进制指纹，可用冒号分隔每个字节',
+      ttl_minutes: !inRange(v.ttl_minutes, 1, 1440) && '请填写 1 到 1440 之间的整数',
+    })
+  })
   const close = () => { if (!pending) onClose() }
   return (
     <Dialog title="接入新节点" width={result ? '44rem' : '36rem'} onClose={close}
       footer={result ? <Button variant="primary" onClick={close}>完成</Button> : <>
-        <Button onClick={close} disabled={!!pending}>取消</Button>
-        <Button variant="primary" type="submit" form="fleet-join" loading={!!pending}>生成接入命令</Button>
+        <Button onClick={close} disabled={pending}>取消</Button>
+        <Button variant="primary" type="submit" form="fleet-join" loading={pending}>生成接入命令</Button>
       </>}>
       {result ? (
         <div className="space-y-4 text-[13px]">
-          <p role="status" className="rounded-control bg-warn-soft px-3 py-2 text-warn-text">令牌仅显示一次，关闭后无法再次查看。请妥善保管接入命令。</p>
-          <p className="leading-5 text-ink-2">首次接入会从 GitHub 下载并安装与主控同版本的墨关。已安装的主机跳过下载。接入成功后会重启墨关服务。</p>
+          <p role="status" tabIndex={-1} ref={receipt} className="rounded-control bg-warn-soft px-3 py-2 text-warn-text">令牌仅显示一次，关闭后无法再次查看。请妥善保管接入命令。</p>
+          <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2">
+            <dt className="text-ink-2">主控接入地址</dt><dd className="num break-all">{result.hub_url}</dd>
+            <dt className="text-ink-2">证书验证方式</dt><dd>{verification[result.tls_mode].label}</dd>
+            {result.hub_cert_pin && <><dt className="text-ink-2">SHA-256 指纹</dt><dd className="num break-all">{result.hub_cert_pin}</dd></>}
+            <dt className="text-ink-2">过期时间</dt><dd className="num">{dateTime(result.expires_at)}</dd>
+          </dl>
           <div className="flex flex-wrap items-center justify-between gap-2">
             在目标 Linux 主机上以 root 或有 sudo 权限的用户执行
             <CopyButton text={result.command} what="接入命令" label="复制接入命令" />
           </div>
           <pre tabIndex={0} className="num rounded-control bg-code p-3 text-xs leading-5 break-all whitespace-pre-wrap">{result.command}</pre>
-          <p>过期时间 <span className="num">{dateTime(result.expires_at)}</span></p>
-          <p className="text-ink-2">主控证书 SHA-256 指纹<code className="num mt-1 block text-xs break-all">{result.hub_cert_pin || '未提供'}</code></p>
+          <p className="leading-5 text-ink-2">已安装的主机会跳过下载。接入成功后服务会重启，请回到节点列表确认在线和同步状态。</p>
         </div>
       ) : (
-        <form id="fleet-join" onSubmit={async (e) => {
+        <form id="fleet-join" ref={ref} noValidate onSubmit={(e) => {
           e.preventDefault()
-          const f = new FormData(e.currentTarget)
-          const body = {
-            name_hint: String(f.get('name_hint')).trim() || undefined,
-            group: String(f.get('group')).trim() || undefined,
-            ttl_minutes: Number(f.get('ttl_minutes')) || 15,
-          }
-          const created = await run('create', async () => {
-            const { command, expires_at, hub_cert_pin } = await api.post<FleetJoinCommand>('/fleet/tokens', body)
-            setResult({ command, expires_at, hub_cert_pin })
-          })
-          if (created) onCreated()
+          void submit(async (v) => {
+            const { command, expires_at, hub_cert_pin, hub_url, tls_mode } = await api.post<FleetJoinCommand>('/fleet/tokens', {
+              ...v, hub_url: v.hub_url.trim(), custom_pin: v.tls_mode === 'custom_pin' ? v.custom_pin.trim() : undefined,
+              name_hint: v.name_hint.trim(), group: v.group.trim(),
+            })
+            setResult({ command, expires_at, hub_cert_pin, hub_url, tls_mode })
+            onCreated({ hub_url, tls_mode, custom_pin: tls_mode === 'custom_pin' ? hub_cert_pin : undefined })
+          }, '')
         }}>
-          <fieldset className="space-y-4" disabled={!!pending}>
-            <p className="text-[13px] leading-5 text-ink-2">目标主机需能通过 HTTPS 访问主控。自动安装需能访问 GitHub，已安装 Bash、curl、tar，并留出管理端口 9443。新节点跳过演示站点，请确认主控分配的业务端口可用。</p>
-            <Field label="节点名称提示"><input className="input" name="name_hint" placeholder="选填" /></Field>
-            <Field label="分组"><input className="input" name="group" placeholder="选填，例如 hk、us、prod" /></Field>
-            <Field label="有效期（分钟）" hint="每条命令仅可接入一台主机，默认 15 分钟内有效。">
-              <input className="input num" type="number" min={1} step={1} name="ttl_minutes" defaultValue={15} />
+          <fieldset className="min-w-0 space-y-4" disabled={pending}>
+            <Field label="主控接入地址" required error={errors.hub_url} hint="填写节点可访问的 HTTPS 地址，例如 https://hub.example.com:9443">
+              <input className="input num" type="url" autoComplete="off" required spellCheck={false}
+                value={f.hub_url} onChange={(e) => set({ hub_url: e.target.value })} />
             </Field>
+            <Field label="证书验证方式" required error={errors.tls_mode} hint={verification[f.tls_mode].hint}>
+              <Select value={f.tls_mode} disabled={pending} onValue={(mode) => set({ tls_mode: mode as FleetJoinDefaults['tls_mode'] })}>
+                {Object.entries(verification).map(([mode, { label }]) => (
+                  <option key={mode} value={mode} disabled={mode === 'hub_pin' && !hasPin}>{label}{mode === 'hub_pin' && !hasPin && '（主控无证书）'}</option>
+                ))}
+              </Select>
+            </Field>
+            {f.tls_mode === 'custom_pin' && (
+              <Field label="SHA-256 证书指纹" required error={errors.custom_pin} hint="64 位十六进制，支持粘贴冒号分隔的指纹。证书更换后需更新节点指纹。">
+                <textarea className="input num resize-y break-all min-h-[calc(2lh+14px)]! max-sm:min-h-[calc(5lh+14px)]! [field-sizing:content]" rows={2} required spellCheck={false} autoComplete="off"
+                  value={f.custom_pin} onChange={(e) => set({ custom_pin: e.target.value })} />
+              </Field>
+            )}
+            <p className="text-xs leading-5 text-ink-2">生成成功后，所有管理员下次接入时都会默认使用这些设置。已接入的节点不受影响。</p>
+            <div className="grid gap-3 border-t border-line pt-4 sm:grid-cols-2">
+              <Field label="节点名称提示"><input className="input" value={f.name_hint} onChange={(e) => set({ name_hint: e.target.value })} placeholder="选填" /></Field>
+              <Field label="分组"><input className="input" value={f.group} onChange={(e) => set({ group: e.target.value })} placeholder="选填，例如 hk、us、prod" /></Field>
+            </div>
+            <Field label="有效期（分钟）" error={errors.ttl_minutes} hint="每条命令仅可接入一台主机，有效期为 1 到 1440 分钟。">
+              <NumberInput min={1} max={1440} value={f.ttl_minutes} onValue={(ttl_minutes) => set({ ttl_minutes })} />
+            </Field>
+            <p className="text-[13px] leading-5 text-ink-2">自动安装需要访问 GitHub，目标主机需有 Bash、curl、tar，并留出管理端口 9443。新节点跳过演示站点，请确认主控分配的业务端口可用。</p>
           </fieldset>
         </form>
       )}

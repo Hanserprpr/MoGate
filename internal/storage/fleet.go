@@ -27,17 +27,44 @@ func (s *Store) BumpPolicyRevision() (int64, error) {
 	return revision, err
 }
 
+func (s *Store) FleetJoinDefaults() (model.FleetJoinDefaults, error) {
+	var defaults model.FleetJoinDefaults
+	err := s.get("system_settings", "fleet_join_defaults", &defaults)
+	if errors.Is(err, sql.ErrNoRows) {
+		return defaults, nil
+	}
+	return defaults, err
+}
+
 func (s *Store) CreateFleetJoinToken(tok model.FleetJoinToken) error {
+	return s.CreateFleetJoinTokenWithDefaults(tok, nil)
+}
+
+// A nil defaults argument preserves the previous settings for legacy clients.
+func (s *Store) CreateFleetJoinTokenWithDefaults(tok model.FleetJoinToken, defaults *model.FleetJoinDefaults) error {
 	if tok.ID == "" || tok.TokenHash == "" || tok.ExpiresAt.IsZero() || tok.UsedAt != nil || tok.UsedByNode != "" {
 		return errors.New("invalid fleet join token")
 	}
 	if tok.CreatedAt.IsZero() {
 		tok.CreatedAt = time.Now()
 	}
-	_, err := s.db.Exec(`INSERT INTO fleet_join_tokens
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	_, err = tx.Exec(`INSERT INTO fleet_join_tokens
  (id,token_hash,name_hint,group_name,created_by,expires_at,created_at) VALUES(?,?,?,?,?,?,?)`,
 		tok.ID, tok.TokenHash, tok.NameHint, tok.Group, tok.CreatedBy, tok.ExpiresAt.UnixNano(), tok.CreatedAt.UnixNano())
-	return err
+	if err != nil {
+		return err
+	}
+	if defaults != nil {
+		if err := put(tx, "system_settings", "fleet_join_defaults", defaults); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func optionalFleetTime(ns sql.NullInt64) *time.Time {

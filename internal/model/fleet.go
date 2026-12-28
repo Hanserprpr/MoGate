@@ -36,6 +36,14 @@ type FleetNode struct {
 	TokenHash       string     `json:"-"`
 }
 
+// FleetJoinDefaults is local to the Hub. Never persist a token or a copy of
+// the Hub's own certificate here: that certificate may rotate.
+type FleetJoinDefaults struct {
+	HubURL    string `json:"hub_url"`
+	TLSMode   string `json:"tls_mode"`
+	CustomPin string `json:"custom_pin,omitempty"`
+}
+
 // FleetJoinToken authorizes a single registration before ExpiresAt.
 type FleetJoinToken struct {
 	ID         string     `json:"id"`

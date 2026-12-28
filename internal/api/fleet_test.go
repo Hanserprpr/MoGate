@@ -9,6 +9,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -598,5 +600,123 @@ func TestFleetBanLimitsAndConcurrency(t *testing.T) {
 	_, again, err := f.s.refreshFleetBans()
 	if err != nil || hash != again {
 		t.Fatal("unstable capped hash", err)
+	}
+}
+
+func TestFleetJoinDefaults(t *testing.T) {
+	f := setup(t)
+	defaults := func() map[string]any {
+		return f.call("GET", "/fleet/tokens", "", 200)["join_defaults"].(map[string]any)
+	}
+	if defaults()["tls_mode"] != "https" {
+		t.Fatal("Hub without a certificate must use HTTPS validation")
+	}
+	f.call("POST", "/fleet/tokens", `{"hub_url":"https://edge.example","tls_mode":"hub_pin"}`, 400)
+	hubPin := strings.Repeat("ab", 32)
+	f.s.SetHubCertPin(hubPin)
+	if defaults()["tls_mode"] != "hub_pin" {
+		t.Fatal("expected direct Hub pin by default")
+	}
+	for _, raw := range []string{
+		"http://hub", "https://", "https://admin:pass@hub", "https://hub:0", "https://hub:65536",
+		"https://hub:", "https://hub/api", "https://hub/?", "https://hub#", "https://hub%2F",
+		"https://[wrong]", "https://hub..test", "https://hub;echo", "https://hu\nb", "https://hub:1:2",
+	} {
+		if _, err := joinOrigin(raw); err == nil {
+			t.Errorf("accepted invalid URL %q", raw)
+		}
+	}
+	for _, raw := range []string{
+		`{"hub_url":"https://hub","tls_mode":"insecure"}`,
+		`{"hub_url":"https://hub","tls_mode":"custom_pin","custom_pin":"abcd"}`,
+		`{"hub_url":"https://hub","tls_mode":"custom_pin"}`,
+		`{"hub_url":"https://hub","tls_mode":"https","custom_pin":"abc"}`,
+		`{"hub_url":"https://hub"}`, `{"tls_mode":"https"}`,
+		`{"hub_url":"http://hub","tls_mode":"https"}`,
+	} {
+		f.call("POST", "/fleet/tokens", raw, 400)
+	}
+	if len(f.call("GET", "/fleet/tokens", "", 200)["items"].([]any)) != 0 {
+		t.Fatal("invalid settings created a token")
+	}
+	custom := strings.Repeat("CD:", 31) + "CD"
+	want := strings.Repeat("cd", 32)
+	tok := f.call("POST", "/fleet/tokens", fmt.Sprintf(`{"hub_url":"https://Edge.Example:8443/","tls_mode":"custom_pin","custom_pin":%q}`, custom), 200)
+	if tok["hub_cert_pin"] != want || !strings.Contains(tok["command"].(string), "--pin '"+want+"'") ||
+		!strings.Contains(tok["command"].(string), "--hub 'https://edge.example:8443'") {
+		t.Fatal("custom origin or fingerprint not normalized")
+	}
+	legacy := f.call("POST", "/fleet/tokens", "{}", 200)
+	if legacy["hub_cert_pin"] != hubPin || legacy["hub_url"] != "https://example.com" {
+		t.Fatal("legacy command changed")
+	}
+	if got := defaults(); !reflect.DeepEqual(got, map[string]any{"tls_mode": "custom_pin", "hub_url": "https://edge.example:8443", "custom_pin": want}) {
+		t.Fatal("legacy call overwrote defaults or saved unexpected fields")
+	}
+	direct := f.call("POST", "/fleet/tokens", `{"hub_url":"https://[::1]:9443","tls_mode":"hub_pin"}`, 200)
+	if direct["hub_cert_pin"] != hubPin || direct["hub_url"] != "https://[::1]:9443" || defaults()["custom_pin"] != nil {
+		t.Fatal("direct mode retained stale proxy settings")
+	}
+	f.s.SetHubCertPin("")
+	f.call("POST", "/fleet/tokens", `{"hub_url":"https://[::1]:9443","tls_mode":"hub_pin"}`, 400)
+	if defaults()["tls_mode"] != "hub_pin" {
+		t.Fatal("missing Hub certificate silently changed verification mode")
+	}
+}
+
+func TestFleetJoinBehindTLSProxy(t *testing.T) {
+	f := setup(t)
+	f.s.SetHubCertPin(strings.Repeat("ab", 32))
+	hub := httptest.NewServer(f.s)
+	defer hub.Close()
+	target, err := url.Parse(hub.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy := httptest.NewTLSServer(httputil.NewSingleHostReverseProxy(target))
+	defer proxy.Close()
+	tok := f.call("POST", "/fleet/tokens", fmt.Sprintf(`{"hub_url":%q,"tls_mode":"https"}`, proxy.URL), 200)
+	if tok["hub_cert_pin"] != "" || strings.Contains(tok["command"].(string), " --pin ") ||
+		!strings.Contains(tok["command"].(string), "--hub '"+proxy.URL+"'") {
+		t.Fatal("standard HTTPS command unexpectedly pinned the internal certificate")
+	}
+	if !strings.Contains(tok["command"].(string), " --no-demo-site ") {
+		t.Fatal("proxy enrollment must skip the demo listener on new nodes")
+	}
+	client, err := fleet.NewHTTPClient(tok["hub_url"].(string), tok["hub_cert_pin"].(string))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.CloseIdleConnections()
+	// Model a node that trusts the proxy CA, without modifying system roots.
+	tls := client.Transport.(*http.Transport).TLSClientConfig
+	if tls.InsecureSkipVerify {
+		t.Fatal("disabled chain/hostname verification")
+	}
+	tls.RootCAs = proxy.Client().Transport.(*http.Transport).TLSClientConfig.RootCAs
+	body, _ := json.Marshal(model.FleetRegisterRequest{Token: tok["token"].(string), Name: "standard"})
+	resp, err := client.Post(proxy.URL+"/api/v1/fleet/register", "application/json", bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatal(resp.StatusCode)
+	}
+
+	pin := fmt.Sprintf("%x", sha256.Sum256(proxy.Certificate().Raw))
+	tok = f.call("POST", "/fleet/tokens", fmt.Sprintf(`{"hub_url":%q,"tls_mode":"custom_pin","custom_pin":%q}`, proxy.URL, pin), 200)
+	join := func(fingerprint string) (model.FleetAgentConfig, error) {
+		return fleet.Join(t.Context(), t.TempDir(), tok["hub_url"].(string), tok["token"].(string), fingerprint, "pinned", "", "test", "test")
+	}
+	if _, err = join(f.s.certPin()); err == nil || !strings.Contains(err.Error(), "pin mismatch") {
+		t.Fatalf("unexpected mismatch result: %v", err)
+	}
+	cfg, err := join(tok["hub_cert_pin"].(string))
+	if err != nil || cfg.HubCertPin != pin || cfg.HubURL != proxy.URL {
+		t.Fatal("join via proxy failed", err)
+	}
+	if f.call("GET", "/fleet/nodes", "", 200)["summary"].(map[string]any)["total_nodes"] != float64(2) {
+		t.Fatal("expected two registered nodes")
 	}
 }
