@@ -149,6 +149,9 @@ func (p *Pipeline) Reload(policy model.Policy) error {
 
 func compile(policy model.Policy, l *ratelimit.Limiter, b *crowdsec.Bouncer, feeds, fleetBans *ipfilter.Filter, v *vibeguard.Guard) (*snapshot, error) {
 	for _, site := range policy.Sites {
+		if err := model.ValidateSemanticEditors(site.SemanticEditors); err != nil {
+			return nil, fmt.Errorf("site %s: %w", site.ID, err)
+		}
 		if site.Mode != "" && !model.ValidSiteMode(site.Mode) {
 			return nil, fmt.Errorf("invalid mode for site %s", site.ID)
 		}
@@ -217,6 +220,33 @@ func compile(policy model.Policy, l *ratelimit.Limiter, b *crowdsec.Bouncer, fee
 	if cfg := sem.Config(); cfg.Enabled && cfg.VerifyCorazaFP {
 		c.SetFPVerifier(func(site model.Site, r *http.Request, ids []int) bool {
 			return site.Engines.Semantic && sem.VerifyCorazaFP(r, ids)
+		})
+		c.SetDocumentChecks(coraza.DocumentChecks{
+			CanonicalXML: true,
+			Aggregate:    semantic.VerifyAggregateReport,
+			Display: func(site model.Site, r *http.Request, matches []coraza.DocumentMatch) bool {
+				if len(matches) != 2 || matches[0].ID != 932235 || matches[1].ID != 932260 {
+					return false
+				}
+				first, second := matches[0], matches[1]
+				return first.XML == second.XML && first.Key == second.Key && first.Value == second.Value &&
+					sem.VerifyCorazaDisplay(site, r, first.Key, first.Value, first.XML)
+			},
+			Verify: func(site model.Site, r *http.Request, matches []coraza.DocumentMatch) bool {
+				if len(matches) == 0 {
+					return false
+				}
+				first := matches[0]
+				for _, m := range matches {
+					if (m.ID != 942100 && m.ID != 942360 && m.ID != 942230) || m.XML != first.XML || m.Key != first.Key || m.Value != first.Value {
+						return false
+					}
+				}
+				if first.XML {
+					return sem.VerifyCorazaXMLDocument(site, r, first.Key, first.Value)
+				}
+				return sem.VerifyCorazaDocument(site, r, first.Key, first.Value)
+			},
 		})
 	}
 	if err := c.ReloadPolicy(policy); err != nil {

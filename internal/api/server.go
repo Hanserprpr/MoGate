@@ -527,15 +527,16 @@ func (s *Server) changeSite(r *http.Request) (any, error) {
 			// auto-TLS site while issuance is suspended.
 			input := struct {
 				*model.Site
-				AuthGate    authGateInput       `json:"auth_gate"`
-				AutoTLS     *bool               `json:"auto_tls"`
-				Upstream    *string             `json:"upstream"`
-				Upstreams   *[]model.Upstream   `json:"upstreams"`
-				Routes      *[]model.PathRoute  `json:"routes"`
-				Web         *model.WebConfig    `json:"web"`
-				Stream      *model.StreamConfig `json:"stream"`
-				ClearWeb    bool                `json:"clear_web"`
-				ClearKeyPEM bool                `json:"clear_key_pem"`
+				AuthGate        authGateInput           `json:"auth_gate"`
+				AutoTLS         *bool                   `json:"auto_tls"`
+				Upstream        *string                 `json:"upstream"`
+				Upstreams       *[]model.Upstream       `json:"upstreams"`
+				Routes          *[]model.PathRoute      `json:"routes"`
+				SemanticEditors *[]model.SemanticEditor `json:"semantic_editors"`
+				Web             *model.WebConfig        `json:"web"`
+				Stream          *model.StreamConfig     `json:"stream"`
+				ClearWeb        bool                    `json:"clear_web"`
+				ClearKeyPEM     bool                    `json:"clear_key_pem"`
 			}{Site: &edited, AuthGate: authGateInput{AuthGateConfig: old.AuthGate}}
 			if err := decode(r, &input); err != nil {
 				return nil, err
@@ -581,6 +582,9 @@ func (s *Server) changeSite(r *http.Request) (any, error) {
 				// Decode replacements into new storage so old remains a reliable
 				// permission baseline, including nested path upstreams.
 				edited.Routes = *input.Routes
+			}
+			if input.SemanticEditors != nil {
+				edited.SemanticEditors = *input.SemanticEditors
 			}
 			// Resolve a saved client key only after all origin pools and the
 			// deployment scope have been decoded, including legacy edits.

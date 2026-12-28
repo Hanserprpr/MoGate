@@ -109,6 +109,7 @@ type Site struct {
 	Web              *WebConfig            `json:"web,omitempty"`
 	Stream           *StreamConfig         `json:"stream,omitempty"`
 	Routes           []PathRoute           `json:"routes,omitempty"`
+	SemanticEditors  []SemanticEditor      `json:"semantic_editors,omitempty"`
 	NodeID           string                `json:"node_id,omitempty"` // Empty for local only, "*" for all nodes, or a managed node ID.
 	ForceHTTPS       bool                  `json:"force_https"`
 	HTTPSPort        int                   `json:"https_port"`

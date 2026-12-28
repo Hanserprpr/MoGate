@@ -71,30 +71,200 @@ func misleadingAuthority(v string) bool {
 	return false
 }
 
+// Examine a single call head, using exactly the regexp's whitespace set.
+// Qualified names, special sigils and non-ASCII case folds stay on the
+// full regexp path. Consecutive calls never rescan earlier parentheses.
+func callHead(prefix string) (name string, complex bool) {
+	prefix = strings.TrimRight(prefix, " \t\n\f\r")
+	i := len(prefix)
+	for i > 0 && nameByte(prefix[i-1]) {
+		i--
+	}
+	if i > 0 {
+		c := prefix[i-1]
+		complex = c == '.' || c == '@' || c == '%' || c >= 0x80
+	}
+	return prefix[i:], complex
+}
+
+// Only the return branch can match without one of these delimiters.
+// Check its keyword directly, leaving the full whitespace class to RE2.
+func mongoCandidate(text string) bool {
+	for i := 0; i < len(text); i++ {
+		switch text[i] {
+		case '$', ';':
+			return true
+		case '(':
+			name, complex := callHead(text[:i])
+			if complex || strings.EqualFold(name, "sleep") || strings.EqualFold(name, "while") {
+				return true
+			}
+		case '=':
+			if i > 0 && (text[i-1] == '=' || text[i-1] == '!') {
+				return true
+			}
+		case 'r', 'R':
+			if foldPrefix(text[i:], "return") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// codeExpr calls are qualified, use a sigil or underscore, or start
+// with one of these bare names. In eval(compile(...)) the outer call
+// is sufficient. Leave the argument checks and boundaries to RE2.
+func codeCallCandidate(prefix string) bool {
+	name, complex := callHead(prefix)
+	if complex || strings.Contains(name, "_") {
+		return true
+	}
+	switch len(name) {
+	case len("eval"):
+		return strings.EqualFold(name, "eval")
+	case len("popen"):
+		return strings.EqualFold(name, "popen")
+	case len("assert"):
+		return strings.EqualFold(name, "assert") || strings.EqualFold(name, "system")
+	case len("passthru"):
+		return strings.EqualFold(name, "passthru") || strings.EqualFold(name, "execSync")
+	case len("spawnSync"):
+		return strings.EqualFold(name, "spawnSync")
+	case len("ProcessBuilder"):
+		return strings.EqualFold(name, "ProcessBuilder")
+	}
+	return false
+}
+
+// All calls contain '('. For bare names and special forms use short
+// mandatory fragments. The folded fragments deliberately avoid S and K:
+// a regexp with (?i) also accepts the multi-byte long s and Kelvin sign.
+func codeCandidate(text string) bool {
+	for i := 0; i < len(text); i++ {
+		switch text[i] {
+		case '(':
+			if codeCallCandidate(text[:i]) {
+				return true
+			}
+		case '<':
+			if i+1 < len(text) && text[i+1] == '?' {
+				return true
+			}
+		case '%':
+			if foldPrefix(text[i:], "%x{") {
+				return true
+			}
+		case '_':
+			if i >= 5 && strings.EqualFold(text[i-5:i], "child") {
+				return true
+			}
+		case '.':
+			tail := text[i+1:]
+			if foldPrefix(tail, "capture") || foldPrefix(tail, "lang.") || foldPrefix(tail, "cglib") {
+				return true
+			}
+		case 'm', 'M':
+			if i >= len("ScriptEngine") && foldPrefix(text[i:], "manager") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// The only LDAP forms without a NUL or a pair of colons contain
+// both an opening parenthesis and a filter operator or wildcard.
+func ldapCandidate(text string) bool {
+	return strings.IndexByte(text, 0) >= 0 || strings.Count(text, ":") >= 2 ||
+		strings.Contains(text, "(") && strings.ContainsAny(text, "&|!*")
+}
+
+func rfiCandidate(text string) bool {
+	for {
+		i := strings.IndexByte(text, ':')
+		if i < 0 {
+			return false
+		}
+		if strings.HasPrefix(text[i:], "://") || i >= 3 && strings.EqualFold(text[i-3:i], "jar") {
+			return true
+		}
+		text = text[i+1:]
+	}
+}
+
+func cveCandidate(text string) bool {
+	if strings.Contains(text, "${") {
+		return true
+	}
+	for len(text) >= len(".module.classloader") {
+		i := strings.IndexByte(text, '.')
+		if i < 0 {
+			break
+		}
+		text = text[i+1:]
+		if foldPrefix(text, "module.") {
+			return true
+		}
+	}
+	return false
+}
+
+func ssiCandidate(text string) bool {
+	return strings.Contains(text, "<!--") || strings.Contains(text, ":") && strings.Contains(text, "<")
+}
+
+func xxeCandidate(text string) bool {
+	return strings.Contains(text, "<!") || strings.Contains(text, ":") && strings.ContainsAny(text, "<(")
+}
+
+// A separator is required for traversal, drive paths and file globs.
+// Bare names in lfiExpr contain .ini, .ht, .php or _r. The last marker
+// deliberately omits the Unicode-foldable s. Check unquoted text too.
+func localFileCandidate(v string) bool {
+	for i := 0; i < len(v); i++ {
+		switch v[i] {
+		case '/', '\\':
+			return true
+		case '.':
+			if foldPrefix(v[i:], ".ini") || foldPrefix(v[i:], ".ht") || foldPrefix(v[i:], ".php") {
+				return true
+			}
+		case '_':
+			if i+1 < len(v) && v[i+1]|32 == 'r' {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (s *scan) extra(v string) {
-	if strings.ContainsAny(v, "/\\.") || strings.Contains(v, "_") {
+	if strings.ContainsAny(v, "/\\._") {
 		clean := shellUnquote(v)
-		if lfiExpr.MatchString(v) || clean != v && lfiExpr.MatchString(clean) || globPath(clean, "/etc/passwd", "/etc/shadow") {
+		if localFileCandidate(v) && lfiExpr.MatchString(v) ||
+			clean != v && localFileCandidate(clean) && lfiExpr.MatchString(clean) ||
+			strings.Contains(clean, "/") && globPath(clean, "/etc/passwd", "/etc/shadow") {
 			s.hit("LFI", "sem-lfi", "Traversal or sensitive system path", v, 90)
 		}
 	}
-	if (strings.Contains(v, "://") || strings.Contains(v, "jar:")) && (rfiExpr.MatchString(v) || strings.Contains(v, "@") && misleadingAuthority(v)) {
+	if rfiCandidate(v) && (rfiExpr.MatchString(v) || strings.Contains(v, "@") && misleadingAuthority(v)) {
 		s.hit("RFI", "sem-rfi", "Dangerous stream wrapper or misleading remote authority", v, 90)
 	}
-	if strings.Contains(v, "<") && ssiExpr.MatchString(v) {
+	if ssiCandidate(v) && ssiExpr.MatchString(v) {
 		s.hit("SSI", "sem-ssi", "Server-side include directive", v, 92)
 	}
 	// Exclude complete Markdown examples while retaining their surrounding lines.
 	text := withoutCodeFences(v)
-	if strings.ContainsAny(text, "$(.=! \t\n;") && mongoExpr.MatchString(text) {
+	if mongoCandidate(text) && mongoExpr.MatchString(text) {
 		if strings.Contains(text, "[") && mongoKey.MatchString(text) {
 			s.hit("NoSQLi", "sem-nosqli-op", "MongoDB query operator in bracket notation", v, 90)
 		} else {
 			s.hit("NoSQLi", "sem-nosqli", "MongoDB operator or JavaScript expression", v, 90)
 		}
 	}
-	code := (strings.ContainsAny(text, "(<._%") || len(text) >= len("ScriptEngineManager") && strings.ContainsAny(text, "Ss")) && codeExpr.MatchString(text)
-	if (strings.ContainsAny(v, "{<#$?") || strings.Contains(v, "__") || strings.Count(v, ".") >= 2) && (templateExpr.MatchString(text) || templateAction(text)) {
+	code := codeCandidate(text) && codeExpr.MatchString(text)
+	if hasTemplateSyntax(text) {
 		// Prefer the enclosing template over a nested runtime call.
 		score := 90
 		if code && strings.ContainsAny(v, "{<") {
@@ -102,7 +272,7 @@ func (s *scan) extra(v string) {
 		}
 		s.hit("SSTI", "sem-ssti", "Template expression or sandbox escape", v, score)
 	}
-	if strings.ContainsAny(text, "(:\x00") && ldapExpr.MatchString(text) {
+	if ldapCandidate(text) && ldapExpr.MatchString(text) {
 		s.hit("LDAPi", "sem-ldapi", "LDAP filter or extensible match", v, 88)
 	}
 	if strings.Contains(v, "__") && introspectionExpr.MatchString(v) {
@@ -120,10 +290,10 @@ func (s *scan) extra(v string) {
 	if (strings.ContainsAny(v, "!:") || strings.Contains(v, "rO0AB") || strings.Contains(v, "0005")) && deserExpr.MatchString(text) {
 		s.hit("RCE", "sem-rce-deser", "Object deserialization construction", v, 95)
 	}
-	if strings.ContainsAny(v, "<(") && xxeExpr.MatchString(v) {
+	if xxeCandidate(v) && xxeExpr.MatchString(v) {
 		s.hit("XXE", "sem-xxe", "External XML entity or schema reference", v, 95)
 	}
-	if (strings.Contains(v, "${") || strings.Contains(v, "classLoader") || strings.Contains(v, "classloader")) && cveExpr.MatchString(v) {
+	if cveCandidate(v) && cveExpr.MatchString(v) {
 		s.hit("CVE", "sem-cve-probe", "Known framework RCE or JNDI lookup probe", v, 95)
 	}
 }

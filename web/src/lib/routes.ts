@@ -18,7 +18,7 @@ export function routeLabel(r: PathRoute) {
 export const hasStatic = (routes?: PathRoute[]) => !!routes?.some((r) => r.root != null)
 // Match the API's two permission scopes. Static-only sites lock bindings,
 // while advanced routes also lock TLS and health checks.
-export const hasAdvancedRoutes = (site?: Site | null) => !!(site?.web || site?.listen_addresses?.some((a) => a !== '0.0.0.0') || site?.stream || site?.routes?.some(
+export const hasAdvancedRoutes = (site?: Site | null) => !!(site?.semantic_editors?.length || site?.web || site?.listen_addresses?.some((a) => a !== '0.0.0.0') || site?.stream || site?.routes?.some(
   (r) => r.app || r.redirect || r.status || r.regex || r.ignore_case || r.priority || r.when?.length || r.policy,
 ))
 export const managedSite = (site?: Site | null) => hasStatic(site?.routes) || hasAdvancedRoutes(site)

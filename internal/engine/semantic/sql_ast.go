@@ -346,6 +346,7 @@ type sqlInExpr struct {
 	negated bool
 }
 type sqlSubqueryExpr struct{ query sqlNode }
+type sqlParameter struct{}
 type sqlLiteral struct{ token }
 type sqlIdent struct{ name string }
 
@@ -359,13 +360,15 @@ func (*sqlCaseExpr) sqlAST()     {}
 func (*sqlBetweenExpr) sqlAST()  {}
 func (*sqlInExpr) sqlAST()       {}
 func (*sqlSubqueryExpr) sqlAST() {}
+func (*sqlParameter) sqlAST()    {}
 func (*sqlLiteral) sqlAST()      {}
 func (*sqlIdent) sqlAST()        {}
 
 type sqlParser struct {
-	tokens     []token
-	depth      int
-	incomplete bool
+	tokens          []token
+	depth           int
+	incomplete      bool
+	boundParameters bool
 }
 
 // Recover incomplete fragments for the existing anchored rules, but do not
@@ -537,6 +540,11 @@ func (p *sqlParser) parseSelect() *sqlSelectStmt {
 		if x == nil {
 			break
 		}
+		if p.peek() == "OVER" {
+			if _, call := x.(*sqlCallExpr); call {
+				x = p.windowClause(x)
+			}
+		}
 		s.columns = append(s.columns, x)
 		if p.eat("AS") {
 			if !p.relationName() {
@@ -562,6 +570,48 @@ func (p *sqlParser) parseSelect() *sqlSelectStmt {
 		s.where = p.required(p.parseOrExpr())
 	}
 	return s
+}
+
+// A window belongs to its call, not to an implicit alias. Commit only
+// a complete list of simple column keys. Otherwise keep the original
+// cursor so recovery can still inspect every expression independently.
+func (p *sqlParser) windowClause(call sqlNode) sqlNode {
+	q := *p
+	if !q.eat("OVER") || !q.eat("(") {
+		return call
+	}
+	c := &sqlClause{previous: call, kind: "OVER"}
+	for _, part := range [...]string{"PARTITION", "ORDER"} {
+		if !q.eat(part) {
+			continue
+		}
+		if !q.eat("BY") {
+			return call
+		}
+		for {
+			before := q.tokens
+			qualifier, ok := q.editorColumn()
+			if !ok {
+				return call
+			}
+			name := sqlName(before[len(before)-len(q.tokens)-1].text)
+			if qualifier != "" {
+				name = qualifier + "." + name
+			}
+			c.items = append(c.items, &sqlIdent{name})
+			if part == "ORDER" && !q.eat("ASC") {
+				q.eat("DESC")
+			}
+			if !q.eat(",") {
+				break
+			}
+		}
+	}
+	if !q.eat(")") {
+		return call
+	}
+	p.tokens = p.tokens[len(p.tokens)-len(q.tokens):]
+	return c
 }
 
 // Left-associative productions consume chains iteratively. A missing left
@@ -639,6 +689,14 @@ func (p *sqlParser) parseCmpExpr() sqlNode {
 		return &sqlInExpr{p.required(n), values, neg}
 	case "=", "!=", "<>", "<=>", "<", "<=", ">", ">=", "LIKE", "RLIKE", "REGEXP", "IS":
 		p.pop()
+		// The strict report grammar has already validated each binding.
+		// Consume it as an unknown value, so a following ')' closes its
+		// predicate instead of starting a new recovery fragment.
+		if p.boundParameters && !neg {
+			if _, column := n.(*sqlIdent); column && p.boundComparison() {
+				return &sqlBinaryExpr{op, n, &sqlParameter{}}
+			}
+		}
 		if op == "IS" && p.eat("NOT") {
 			op = "IS NOT"
 		}
@@ -778,9 +836,23 @@ func (p *sqlParser) parsePrimary() sqlNode {
 	if !p.eat("(") {
 		return &sqlIdent{name}
 	}
+	// DISTINCT is an aggregate modifier, not a positional argument.
+	// Check the whole column production before consuming it. Keep the
+	// usual recovery path for malformed or more complex expressions.
+	if p.peek() == "DISTINCT" && sqlDistinctMeasure(name) {
+		trial := *p
+		trial.pop()
+		if _, ok := trial.editorColumn(); ok && trial.peek() == ")" {
+			p.pop()
+		}
+	}
 	args := p.list()
 	p.closeParen()
 	return &sqlCallExpr{name, args}
+}
+
+func sqlDistinctMeasure(name string) bool {
+	return name == "COUNT" || name == "SUM" || name == "AVG"
 }
 
 // Unknown is distinct from SQL NULL. Never execute calls or guess database

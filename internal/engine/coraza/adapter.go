@@ -51,6 +51,7 @@ func exemptRuleIDs(ctx context.Context) []int {
 type Adapter struct {
 	current  atomic.Pointer[state]
 	verifier atomic.Pointer[fpVerifier]
+	document atomic.Pointer[DocumentChecks]
 }
 
 func (a *Adapter) SetFPVerifier(fn func(model.Site, *http.Request, []int) bool) {
@@ -165,13 +166,17 @@ func (a *Adapter) Detect(site model.Site, r *http.Request, ip string, except fun
 	var body capturedBody
 	defer body.finish(r)
 	verify := a.verifier.Load()
-	if v := s.inspect(verify, rules, site, r, ip, except, uri, &body); v.Action != "" || normalized == uri {
+	var document *DocumentChecks
+	if normalized == uri && !nul && except == nil && len(exemptRuleIDs(r.Context())) == 0 {
+		document = a.document.Load()
+	}
+	if v := s.inspect(verify, document, rules, site, r, ip, except, uri, &body); v.Action != "" || normalized == uri {
 		return v
 	}
-	return s.inspect(verify, rules, site, r, ip, except, normalized, &body)
+	return s.inspect(verify, nil, rules, site, r, ip, except, normalized, &body)
 }
 
-func (s *state) inspect(verify *fpVerifier, rules *compiled, site model.Site, r *http.Request, ip string, except func(string) bool, uri string, body *capturedBody) model.Verdict {
+func (s *state) inspect(verify *fpVerifier, document *DocumentChecks, rules *compiled, site model.Site, r *http.Request, ip string, except func(string) bool, uri string, body *capturedBody) model.Verdict {
 	ids := exemptRuleIDs(r.Context())
 	checkArgs := !slices.Contains(ids, 200006) && (except == nil || !except("200006"))
 	// Count before ProcessURI can discard excess arguments. The wire target
@@ -189,7 +194,10 @@ func (s *state) inspect(verify *fpVerifier, rules *compiled, site model.Site, r 
 	}
 	tx := rules.waf.NewTransaction()
 	defer tx.Close()
-	s.applyPresets(tx, site.ID, r.URL.Path)
+	if s.applyPresets(tx, site.ID, r.URL.Path) {
+		// Document review requires a transaction with no rule exclusions.
+		document = nil
+	}
 	// Remove the targeted deny rule before evaluation so an exception
 	// cannot mask independent CRS matches later in the transaction.
 	if remover, ok := tx.(interface{ RemoveRuleByID(int) }); ok {
@@ -235,7 +243,7 @@ func (s *state) inspect(verify *fpVerifier, rules *compiled, site model.Site, r 
 		tx.AddRequestHeader("Transfer-Encoding", encoding)
 	}
 	if in := tx.ProcessRequestHeaders(); in != nil {
-		return verdict(tx, in, except, verify, site, r)
+		return verdict(tx, in, except, verify, site, r, nil)
 	}
 	if r.Body != nil && r.Body != http.NoBody && tx.IsRequestBodyAccessible() {
 		limit := rules.limits.total
@@ -271,7 +279,7 @@ func (s *state) inspect(verify *fpVerifier, rules *compiled, site model.Site, r 
 		}
 		in, n, err := tx.WriteRequestBody(body.data)
 		if in != nil {
-			return verdict(tx, in, except, verify, site, r)
+			return verdict(tx, in, except, verify, site, r, body.data)
 		}
 		if err != nil || n != len(body.data) {
 			return bodyError(http.StatusBadRequest)
@@ -280,7 +288,13 @@ func (s *state) inspect(verify *fpVerifier, rules *compiled, site model.Site, r 
 	// Phase 2 also evaluates the total inbound score on bodyless requests.
 	in, err := tx.ProcessRequestBody()
 	if in != nil {
-		return verdict(tx, in, except, verify, site, r)
+		// A document cannot explain a header interruption, a partial write,
+		// or an incomplete transaction. Only the phase-2 score can qualify.
+		if err == nil && document != nil && in.RuleID == 949110 && in.Status == http.StatusForbidden &&
+			document.review(tx, site, r, body.data) {
+			return model.Verdict{}
+		}
+		return verdict(tx, in, except, verify, site, r, body.data)
 	}
 	if err != nil {
 		return bodyError(http.StatusBadRequest)
@@ -444,7 +458,7 @@ func bodyError(status int) model.Verdict {
 	return model.Verdict{Engine: "coraza", AttackType: "WAF", RuleID: "request-body", RuleMsg: http.StatusText(status), Action: "block", StatusCode: status}
 }
 
-func verdict(tx types.Transaction, in *types.Interruption, except func(string) bool, verify *fpVerifier, site model.Site, r *http.Request) model.Verdict {
+func verdict(tx types.Transaction, in *types.Interruption, except func(string) bool, verify *fpVerifier, site model.Site, r *http.Request, body []byte) model.Verdict {
 	if in.RuleID == 200006 {
 		return argumentLimitError()
 	}
@@ -515,7 +529,7 @@ func verdict(tx types.Transaction, in *types.Interruption, except func(string) b
 			v.AttackType = cat.attack
 		}
 		if specific {
-			v.MatchedPayload = payload(best)
+			v.MatchedPayload = payload(best, body)
 		}
 	}
 	return v
@@ -528,30 +542,37 @@ var externalDTD = regexp.MustCompile(
 
 var sensitive = regexp.MustCompile(`(?i)authorization|cookie|token|password|passwd|passphrase|secret|api[-_]?key|session|credential|csrf|signature|referer|\b(auth|pwd|key)\b`)
 
-func payload(match types.MatchedRule) string {
+func payload(match types.MatchedRule, body []byte) string {
+	// A narrow capture can omit the marker that makes a value private.
+	// Inspect the complete match, including chained data, before choosing
+	// the excerpt sent to the event log.
+	var first types.MatchData
+	var xml bool
 	for _, data := range match.MatchedDatas() {
-		if data.Variable() == variables.RequestCookies || sensitive.MatchString(data.Key()) {
+		source := data.Variable()
+		if source == variables.RequestCookies || sensitive.MatchString(data.Key()) || sensitive.MatchString(data.Value()) {
 			return "[redacted]"
 		}
-		value := data.Value()
-		if value == "" {
-			continue
+		xml = xml || source == variables.XML || source == variables.RequestXML
+		if first == nil && data.Value() != "" {
+			first = data
 		}
-		// CRS logdata often includes a capture narrower than the matched
-		// variable. Libinjection supplies a fingerprint instead, so only
-		// use a capture if the literal bytes occur in that variable.
-		if raw, ok := strings.CutPrefix(data.Data(), "Matched Data: "); ok {
-			if part, _, found := strings.Cut(raw, " found within "); found && part != "" && strings.Contains(value, part) {
-				return part
-			}
-		}
-		switch data.Variable() {
-		case variables.RequestURI, variables.RequestURIRaw, variables.RequestLine, variables.QueryString, variables.RequestBody:
-			if sensitive.MatchString(value) {
-				return "[redacted]"
-			}
-		}
-		return value
 	}
-	return ""
+	if first == nil {
+		return ""
+	}
+	// Coraza flattens XML element and attribute names to wildcard paths.
+	// Check their original names in the captured bytes without consuming
+	// the request replay reader or rescanning for every XML match.
+	if xml && sensitive.Match(body) {
+		return "[redacted]"
+	}
+	value := first.Value()
+	// Libinjection supplies a fingerprint instead of a literal capture.
+	if raw, ok := strings.CutPrefix(first.Data(), "Matched Data: "); ok {
+		if part, _, found := strings.Cut(raw, " found within "); found && part != "" && strings.Contains(value, part) {
+			return part
+		}
+	}
+	return value
 }

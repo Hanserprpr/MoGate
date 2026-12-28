@@ -594,18 +594,63 @@ func scanJS(v string, recoverQuote bool) bool {
 	}
 }
 
+// Both HTML event patterns require a contiguous "on" before an equals
+// sign. Work on the tokenizer's already decoded text, including partial
+// words, and leave event boundaries to the original expressions.
+func eventAssignment(v string) bool {
+	end := strings.LastIndexByte(v, '=')
+	for i := 1; i < end; i++ {
+		if v[i-1]|32 == 'o' && v[i]|32 == 'n' {
+			return true
+		}
+	}
+	return false
+}
+
+// JS calls, assignments, template literals and computed members keep
+// the full tokenizer. Only cookie, domain and location reads are sinks
+// without those delimiters. A JS identifier can contain an escape.
+func jsTextCandidate(v string) bool {
+	if strings.ContainsAny(v, "([=\x60") {
+		return true
+	}
+	if !strings.Contains(v, ".") {
+		return false
+	}
+	if strings.Contains(v, "\\") {
+		return true
+	}
+	for i := 0; i+6 <= len(v); i++ {
+		switch v[i] | 32 {
+		case 'c':
+			if foldPrefix(v[i:], "cookie") {
+				return true
+			}
+		case 'd':
+			if foldPrefix(v[i:], "domain") {
+				return true
+			}
+		case 'l':
+			if foldPrefix(v[i:], "location") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func inspectXSSText(v string, hit xssHit) {
 	start := skipSpace(v)
 	// Quoted values in a complete JSON container are data here. The
 	// request extractor independently inspects their decoded contents.
-	if strings.Contains(v, "=") && (eventCode.MatchString(v) || breakoutEvent.MatchString(v)) &&
+	if eventAssignment(v) && (eventCode.MatchString(v) || breakoutEvent.MatchString(v)) &&
 		!((start[0] == '{' || start[0] == '[') && json.Valid([]byte(start))) {
 		hit("event-handler", "Injected HTML event handler", 95)
 	}
 	if executable(v) {
 		hit("js-uri", "Executable URI scheme", 95)
 	}
-	if !strings.ContainsAny(v, "(.[=`") {
+	if !jsTextCandidate(v) {
 		return
 	}
 	// Template interpolations have already been tokenized as expressions.

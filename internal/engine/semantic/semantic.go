@@ -62,25 +62,35 @@ type Finding struct {
 	Score                                       int
 }
 type scan struct {
-	cfg            model.SemanticConfig
-	except         func(string) bool
-	best           Finding
-	location, name string
-	redact         bool
-	private        bool
+	cfg                    model.SemanticConfig
+	except                 func(string) bool
+	best                   Finding
+	location, name         string
+	redact                 bool
+	private                bool
+	editor                 editorKind
+	explained              bool
+	signals                int
+	onBody, multipleBodies bool
+	xmlEnvelope            bool
 }
 
-var sensitiveField = regexp.MustCompile(`(?i)authorization|cookie|token|password|passwd|passphrase|secret|api[-_]?key|session|credential|csrf|signature|referer|\b(auth|pwd|key)\b`)
-
 func (s *scan) hit(kind, id, msg, v string, score int) {
+	// Count evidence before thresholds, exceptions and best-score ranking.
+	// A second finding, even below threshold, precludes a single-hit proof.
+	s.signals++
 	if score >= s.cfg.Threshold && score > s.best.Score && (s.except == nil || !s.except(id)) {
+		if s.editor != noEditor && s.editor.explains(id) {
+			s.explained = true
+			return
+		}
 		s.best = Finding{kind, id, msg, v, score}
 		// Keep the original for in-scan comparisons (e.g. RFI vs SSRF).
 		// The protocol NUL check can report a query value without its key.
-		s.redact = s.private || s.location == "cookie" || sensitiveField.MatchString(s.name) || id == "sem-proto-null"
+		s.redact = s.private || s.location == "cookie" || sensitiveText(s.name) || id == "sem-proto-null"
 		switch s.location {
 		case "query", "form", "path", "json", "upload":
-			s.redact = s.redact || sensitiveField.MatchString(v)
+			s.redact = s.redact || sensitiveText(v)
 		}
 	}
 }
@@ -196,14 +206,27 @@ func (s *scan) inspectView(v string) {
 	if s.cfg.XSS {
 		s.xss(v)
 	}
+	// In a verified single-node editor envelope, a closing '>' can
+	// fabricate process substitution at the text boundary. The XML text
+	// itself always goes through the complete shell detector separately.
 	if s.cfg.CmdI {
-		s.shell(v)
+		if s.xmlEnvelope && (s.editor == sqlEditor || s.editor == templateEditor) {
+			s.explained = true
+		} else {
+			s.shell(v)
+		}
 	}
 	// On equal scores, keep an explicit command ahead of its file argument.
 	s.extra(v)
 }
 func (a *Adapter) Detect(site model.Site, r *http.Request, _ string, except func(string) bool) model.Verdict {
-	s := scan{cfg: a.Config(), except: except}
+	// Replaying an invalid binding is part of the same inspection. A
+	// concurrent reload must take effect only on the next request.
+	return detect(a.Config(), site, r, except, site.SemanticEditors)
+}
+
+func detect(cfg model.SemanticConfig, site model.Site, r *http.Request, except func(string) bool, bindings []model.SemanticEditor) model.Verdict {
+	s := scan{cfg: cfg, except: except}
 	if !s.cfg.Enabled || !site.Engines.Semantic {
 		return model.Verdict{}
 	}
@@ -227,57 +250,28 @@ func (a *Adapter) Detect(site model.Site, r *http.Request, _ string, except func
 		}
 		s.protocol(r)
 	}
-	status := extractWithStatus(r, func(f field) {
-		if s.best.Score >= 95 {
-			return
-		}
-		s.location, s.name, s.private = f.Location, f.Name, f.private
-		// Standalone protocol inspection already owns request-path dot
-		// segments, including its own rule exception.
-		if (!standalone || f.Location != "path") && pathViolation(f) {
-			s.hit("LFI", "sem-lfi", "Path escapes its root or uses an absolute upload name", f.Value, 90)
-		}
-		if f.base64Decoded {
-			decoded := s
-			decoded.cfg.Threshold = max(decoded.cfg.Threshold, 85)
-			decoded.inspect(f.Value)
-			switch f.Location {
-			case "query", "form", "json", "upload", "xml":
-				decoded.inspectURL(f)
-			}
-			s.best, s.redact = decoded.best, decoded.redact
-			return
-		}
-		if f.Location != "json" {
-			s.inspect(f.Name)
-		}
-		if f.Location == "header" && inertHeader(f.Name, f.Value) {
-			return
-		}
-		s.inspect(f.Value)
-		switch f.Location {
-		case "xml":
-			s.inspectURL(f)
-		case "query", "form", "json", "upload":
-			// The extractor emits JSON property names separately, including
-			// properties whose values are numbers, null or empty containers.
-			key := f.Name
-			if f.Location == "json" && !f.canonical && key == "" {
-				key = f.Value
-			}
-			if strings.Contains(key, "$") && mongoKey.MatchString(key) {
-				s.hit("NoSQLi", "sem-nosqli-op", "MongoDB query operator in parameter key", key, 90)
-			}
-			if !f.canonical {
-				return
-			}
-			s.inspectURL(f)
-		}
-	}, enforce("sem-proto-args-limit"))
+	editors := requestEditors(r, bindings)
+	status := s.inspectFields(r, standalone, enforce("sem-proto-args-limit"), editors)
 	if status.tooManyArgs {
 		return s.protocolVerdict("sem-proto-args-limit", "Request argument count exceeds limit (1000)", http.StatusBadRequest)
 	}
+	// A later duplicate, truncated input or ambiguous carrier invalidates
+	// earlier evidence. Replay the unchanged request with normal protections.
+	if s.explained && (!status.complete || editors.invalid) {
+		return detect(cfg, site, r, except, nil)
+	}
 	b := s.best
+	if (b.RuleID == "sem-sqli-select" || b.RuleID == "sem-sqli-case" || b.RuleID == "sem-sqli-subquery" || b.RuleID == "sem-ssti") &&
+		(site.Mode == "" || site.Mode == "protect") &&
+		len(site.SemanticEditors) == 0 && s.cfg.Mode == "block" && (s.except != nil || !s.multipleBodies) {
+		value, candidate := b.MatchedPayload, status.complete && !s.redact
+		if !status.complete && s.redact {
+			value, candidate = documentXML(r, value)
+		}
+		if candidate && reviewDocument(r, b.RuleID, value, documentTarget{}, nil, &s) {
+			return model.Verdict{}
+		}
+	}
 	if b.RuleID == "sem-proto-content-type" && status.bodyMalformed {
 		// Preserve the existing header rule and its exception scope.
 		return s.protocolVerdict(b.RuleID, b.RuleMsg, http.StatusBadRequest)
@@ -299,6 +293,71 @@ func (a *Adapter) Detect(site model.Site, r *http.Request, _ string, except func
 		b.MatchedPayload = "[redacted]"
 	}
 	return model.Verdict{Engine: "semantic", AttackType: b.AttackType, RuleID: b.RuleID, RuleMsg: b.RuleMsg, MatchedPayload: b.MatchedPayload, Action: s.cfg.Mode, StatusCode: http.StatusForbidden, Score: float64(b.Score) / 100}
+}
+
+// Both ordinary inspection and the stricter document review inspect every
+// field through the same detectors, including secondary decoding views.
+func (s *scan) inspectFields(r *http.Request, standalone, limitArgs bool, editors *editorScope) extractStatus {
+	return extractWithEditors(r, func(f field) {
+		if s.best.Score >= 95 {
+			return
+		}
+		s.location, s.name, s.private = f.Location, f.Name, f.private
+		// Standalone protocol inspection already owns request-path dot
+		// segments, including its own rule exception.
+		if (!standalone || f.Location != "path") && pathViolation(f) {
+			s.hit("LFI", "sem-lfi", "Path escapes its root or uses an absolute upload name", f.Value, 90)
+		}
+		if f.base64Decoded {
+			decoded := *s
+			decoded.cfg.Threshold = max(decoded.cfg.Threshold, 85)
+			decoded.inspect(f.Value)
+			switch f.Location {
+			case "query", "form", "json", "upload", "xml":
+				decoded.inspectURL(f)
+			}
+			s.best, s.redact, s.signals = decoded.best, decoded.redact, decoded.signals
+			return
+		}
+		if f.Location != "json" {
+			s.inspect(f.Name)
+		}
+		if f.Location == "header" && inertHeader(f.Name, f.Value) {
+			return
+		}
+		s.editor, s.xmlEnvelope = f.editor, f.xmlEnvelope
+		before := s.signals
+		s.inspect(f.Value)
+		if before != s.signals && f.canonical && !f.xmlEnvelope &&
+			(f.Location == "form" || f.Location == "json") {
+			if s.onBody {
+				// Two different canonical fields cannot both be the one
+				// document. Repeating even the same value invalidates it.
+				s.multipleBodies = true
+			} else if before == 0 && s.signals == 1 && s.best.MatchedPayload == f.Value {
+				s.onBody = true
+			}
+		}
+		s.editor, s.xmlEnvelope = noEditor, false
+		switch f.Location {
+		case "xml":
+			s.inspectURL(f)
+		case "query", "form", "json", "upload":
+			// The extractor emits JSON property names separately, including
+			// properties whose values are numbers, null or empty containers.
+			key := f.Name
+			if f.Location == "json" && !f.canonical && key == "" {
+				key = f.Value
+			}
+			if strings.Contains(key, "$") && mongoKey.MatchString(key) {
+				s.hit("NoSQLi", "sem-nosqli-op", "MongoDB query operator in parameter key", key, 90)
+			}
+			if !f.canonical {
+				return
+			}
+			s.inspectURL(f)
+		}
+	}, limitArgs, editors)
 }
 
 func (s *scan) protocolVerdict(id, msg string, code int) model.Verdict {
@@ -355,6 +414,11 @@ func (a *Adapter) VerifyCorazaFP(r *http.Request, ids []int) bool {
 	safe := true
 	var payload, urlProof, tagProof, unionProof, scriptProof bool
 	complete := extract(r, func(f field) {
+		// Extraction must finish for body replay. Once any field vetoes
+		// this review, later fields cannot restore its eligibility.
+		if !safe {
+			return
+		}
 		v := f.Value
 		if f.Location != "json" {
 			s.inspect(f.Name)
@@ -414,7 +478,7 @@ var scannerToken = regexp.MustCompile(`(?i)\b(?:sqlmap|nikto|nuclei|dirbuster|ac
 	`whatweb|grabber|fimap|pangolin|sqlsus|absinthe|bsqlbf|medusa|grendel-scan|morfeus|zmeu|jorgee|dirsearch|wfuzz|commix|xsstrike|dalfox|joomscan|droopescan|cmsmap|vega|owasp zap|zaproxy|qualys|metasploit|pmafind|blackwidow|cgichk|webshag|dirb)\b`)
 
 // Directory names match at a segment boundary, including all descendants.
-var sensitivePath = regexp.MustCompile(`(?i)(?:^|/)(?:` +
+var sensitivePath = regexp.MustCompile(`(?i)^(?:` +
 	`\.env(?:\.[^/]+)?|\.git|\.svn|\.hg|\.bzr|\.htaccess|\.htpasswd|\.ds_store|\.(?:bash|zsh)_history|\.ssh/(?:id_dsa|authorized_keys|known_hosts|config)|\.aws/credentials|\.docker/config\.json|\.npmrc|\.pypirc|\.netrc|\.kube/config|` +
 	`phpinfo\.php|info\.php|wp-config\.php(?:\.(?:bak|old|orig|save|swp|txt|~)|~)?|configuration\.php(?:\.bak)?|localsettings\.php|config\.php\.(?:bak|old|swp)|web\.config(?:\.bak)?|settings\.py|(?:database|secrets)\.yml|application\.(?:properties|ya?ml)|docker-compose\.ya?ml|dockerfile|composer\.lock|` +
 	`server-status|server-info|elmah\.axd|trace\.axd|actuator/(?:env|heapdump|threaddump|mappings|beans|gateway|jolokia|loggers|configprops|scheduledtasks|shutdown)|jolokia|jmx-console|web-console|invoker/(?:jmxinvokerservlet|ebjinvokerservlet|ejbinvokerservlet|readonly)|manager/(?:html|status|text)|host-manager/html|phpmyadmin|pma|adminer(?:\.php)?|solr/admin|setup/setupadministrator\.action|web-inf/web\.xml|meta-inf/manifest\.mf|` +
@@ -422,7 +486,23 @@ var sensitivePath = regexp.MustCompile(`(?i)(?:^|/)(?:` +
 
 func isSensitivePath(path string) bool {
 	clean, _, _ := strings.Cut(decode(path), "\x00")
-	return sensitivePath.MatchString(clean) || clean != path && sensitivePath.MatchString(path)
+	return sensitiveSegment(clean) || clean != path && sensitiveSegment(path)
+}
+
+// Only segment starts can match. Keep the remainder intact for rules
+// spanning several segments and let the regexp check the end boundary.
+func sensitiveSegment(path string) bool {
+	for len(path) >= 3 {
+		if path[0] != '/' && sensitivePath.MatchString(path) {
+			return true
+		}
+		_, rest, ok := strings.Cut(path, "/")
+		if !ok {
+			return false
+		}
+		path = rest
+	}
+	return false
 }
 
 var mongoKey = regexp.MustCompile(`(?:^|\[)\$(?:ne|gte?|lte?|in|nin|eq|exists|regex|where|expr|elemMatch|or|and|nor|not|function|accumulator)(?:$|\]|\[)`)

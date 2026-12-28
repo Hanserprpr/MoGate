@@ -1,0 +1,302 @@
+[
+  {
+    "kind": "sql",
+    "style": "list",
+    "value": "SELECT sku, item_title, shelf_code, units_left FROM craft_stock WHERE units_left < refill_level ORDER BY units_left, sku"
+  },
+  {
+    "kind": "sql",
+    "style": "list",
+    "value": "SELECT exhibit_name, hall, open_day FROM gallery_calendar WHERE open_day >= CURRENT_DATE AND confirmed = TRUE ORDER BY open_day LIMIT 20"
+  },
+  {
+    "kind": "sql",
+    "style": "list",
+    "value": "SELECT b.book_title, s.section_label FROM reading_shelf AS s JOIN book_cards AS b ON b.section_id = s.id WHERE b.on_display = TRUE ORDER BY s.section_label, b.book_title"
+  },
+  {
+    "kind": "sql",
+    "style": "list",
+    "value": "SELECT lot_no, roast_date, roast_level, weight_kg FROM coffee_lots WHERE roast_level IN ('light', 'medium') AND weight_kg > 0 ORDER BY roast_date DESC"
+  },
+  {
+    "kind": "sql",
+    "style": "list",
+    "value": "SELECT DISTINCT city_label, venue_label FROM concert_spaces WHERE has_piano = TRUE AND seat_count BETWEEN 80 AND 250 ORDER BY city_label, venue_label"
+  },
+  {
+    "kind": "sql",
+    "style": "list",
+    "value": "SELECT title AS \"片名\", duration_min AS \"时长\", audio_language AS \"语言\" FROM film_catalog WHERE category = '纪录片' ORDER BY duration_min DESC, title LIMIT 15"
+  },
+  {
+    "kind": "sql",
+    "style": "list",
+    "value": "SELECT tray_label, variety, planted_on, expected_day FROM seedling_trays WHERE moved_on IS NULL AND expected_day <= CURRENT_DATE ORDER BY expected_day"
+  },
+  {
+    "kind": "sql",
+    "style": "list",
+    "value": "SELECT p.product_title, p.colorway, COALESCE(m.display_name, 'Unassigned') AS material FROM sample_products p LEFT JOIN material_codes m ON p.material_id = m.id WHERE p.is_current = TRUE ORDER BY p.product_title"
+  },
+  {
+    "kind": "sql",
+    "style": "list",
+    "value": "SELECT route_number, start_stop, end_stop, ride_minutes FROM park_shuttles WHERE day_type = 'weekend' ORDER BY ride_minutes, route_number LIMIT 25 OFFSET 25"
+  },
+  {
+    "kind": "sql",
+    "style": "list",
+    "value": "SELECT edition_code, title, format_name FROM music_editions WHERE title LIKE 'Sonata%' AND format_name <> 'vinyl' ORDER BY edition_code"
+  },
+  {
+    "kind": "sql",
+    "style": "summary",
+    "value": "SELECT aisle, COUNT(*) AS item_kinds, SUM(pack_count) AS total_packs FROM pantry_shelves GROUP BY aisle ORDER BY aisle"
+  },
+  {
+    "kind": "sql",
+    "style": "summary",
+    "value": "SELECT bake_day, SUM(loaves_baked) AS baked, SUM(loaves_sold) AS sold FROM bakery_log WHERE bake_day BETWEEN '2026-09-01' AND '2026-09-30' GROUP BY bake_day ORDER BY bake_day"
+  },
+  {
+    "kind": "sql",
+    "style": "summary",
+    "value": "SELECT region_name, ROUND(AVG(rain_mm), 1) AS mean_rain, MAX(rain_mm) AS peak_rain FROM garden_weather GROUP BY region_name ORDER BY mean_rain DESC"
+  },
+  {
+    "kind": "sql",
+    "style": "summary",
+    "value": "SELECT section_name AS \"展区\", COUNT(DISTINCT species_code) AS \"物种数\" FROM aquarium_inventory GROUP BY section_name HAVING COUNT(DISTINCT species_code) >= 5"
+  },
+  {
+    "kind": "sql",
+    "style": "summary",
+    "value": "SELECT c.category_title, COUNT(w.work_id) AS pieces FROM art_categories c LEFT JOIN art_works w ON w.category_code = c.code GROUP BY c.code, c.category_title ORDER BY pieces DESC"
+  },
+  {
+    "kind": "sql",
+    "style": "summary",
+    "value": "SELECT EXTRACT(YEAR FROM released_on) AS release_year, publisher, COUNT(*) AS editions FROM board_games WHERE released_on IS NOT NULL GROUP BY EXTRACT(YEAR FROM released_on), publisher ORDER BY release_year, publisher"
+  },
+  {
+    "kind": "sql",
+    "style": "summary",
+    "value": "SELECT warehouse, SUM(CASE WHEN condition_label = 'ready' THEN boxes ELSE 0 END) AS ready_boxes, SUM(boxes) AS all_boxes FROM dispatch_bins GROUP BY warehouse"
+  },
+  {
+    "kind": "sql",
+    "style": "summary",
+    "value": "SELECT workshop_code, MIN(session_day) AS first_day, MAX(session_day) AS last_day, SUM(seats) AS available_seats FROM workshop_sessions WHERE status = 'scheduled' GROUP BY workshop_code"
+  },
+  {
+    "kind": "sql",
+    "style": "summary",
+    "value": "SELECT fabric, shade, SUM(length_m * price_per_m) AS stock_value FROM cloth_rolls WHERE length_m > 0 GROUP BY fabric, shade HAVING SUM(length_m) > 50 ORDER BY stock_value DESC"
+  },
+  {
+    "kind": "sql",
+    "style": "summary",
+    "value": "SELECT COUNT(*) AS planned, COUNT(finished_on) AS completed, COUNT(*) - COUNT(finished_on) AS outstanding FROM repair_batches WHERE season_code = 'winter'"
+  },
+  {
+    "kind": "sql",
+    "style": "analysis",
+    "value": "SELECT market_day, crate_count, SUM(crate_count) OVER (ORDER BY market_day ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS running_crates FROM produce_days ORDER BY market_day"
+  },
+  {
+    "kind": "sql",
+    "style": "analysis",
+    "value": "SELECT division_name, model_name, units_sold, DENSE_RANK() OVER (PARTITION BY division_name ORDER BY units_sold DESC) AS place FROM catalog_totals ORDER BY division_name, place"
+  },
+  {
+    "kind": "sql",
+    "style": "analysis",
+    "value": "SELECT station_label, reading_day, temperature_c - LAG(temperature_c) OVER (PARTITION BY station_label ORDER BY reading_day) AS daily_change FROM greenhouse_days ORDER BY station_label, reading_day"
+  },
+  {
+    "kind": "sql",
+    "style": "analysis",
+    "value": "SELECT genre, SUM(ticket_count) AS tickets, ROUND(100.0 * SUM(ticket_count) / NULLIF(SUM(SUM(ticket_count)) OVER (), 0), 2) AS share_pct FROM festival_shows GROUP BY genre ORDER BY tickets DESC"
+  },
+  {
+    "kind": "sql",
+    "style": "analysis",
+    "value": "SELECT reading_date, output_kwh, AVG(output_kwh) OVER (ORDER BY reading_date ROWS BETWEEN 6 PRECEDING AND CURRENT ROW) AS rolling_mean FROM daily_solar_output ORDER BY reading_date"
+  },
+  {
+    "kind": "sql",
+    "style": "analysis",
+    "value": "SELECT x.line_code, x.batch_code, x.yield_pct FROM (SELECT line_code, batch_code, yield_pct, ROW_NUMBER() OVER (PARTITION BY line_code ORDER BY yield_pct DESC, batch_code) AS pos FROM pottery_runs) x WHERE x.pos <= 3 ORDER BY x.line_code, x.pos"
+  },
+  {
+    "kind": "sql",
+    "style": "analysis",
+    "value": "SELECT p.plant_name, p.bed_code, p.height_cm FROM garden_plants p WHERE p.height_cm > (SELECT AVG(q.height_cm) FROM garden_plants q WHERE q.bed_code = p.bed_code) ORDER BY p.bed_code, p.height_cm DESC"
+  },
+  {
+    "kind": "sql",
+    "style": "analysis",
+    "value": "SELECT venue, event_title, CASE WHEN capacity = 0 THEN '未开放' WHEN reserved_seats >= capacity THEN '已满' WHEN reserved_seats >= capacity * 0.8 THEN '余位较少' ELSE '可预约' END AS \"预约状态\" FROM event_schedule ORDER BY venue, event_title"
+  },
+  {
+    "kind": "sql",
+    "style": "analysis",
+    "value": "SELECT a.month_code, a.product_group, a.actual_units, t.target_units, ROUND(100.0 * a.actual_units / NULLIF(t.target_units, 0), 1) AS goal_pct FROM monthly_output a JOIN output_goals t ON t.month_code = a.month_code AND t.product_group = a.product_group ORDER BY a.month_code, goal_pct DESC"
+  },
+  {
+    "kind": "sql",
+    "style": "analysis",
+    "value": "SELECT route_label, departure_time, LEAD(departure_time) OVER (PARTITION BY route_label ORDER BY departure_time) AS next_departure FROM ferry_timetable WHERE service_day = 'Sunday' ORDER BY route_label, departure_time"
+  },
+  {
+    "kind": "template",
+    "style": "go",
+    "value": "周报 · {{.WeekLabel}}\n本周共新增 {{len .NewBooks}} 本图书。"
+  },
+  {
+    "kind": "template",
+    "style": "go",
+    "value": "{{if .InStock}}Available now · {{.Quantity}} left{{else}}More stock expected {{.RestockDay}}{{end}}"
+  },
+  {
+    "kind": "template",
+    "style": "go",
+    "value": "{{.ProductTitle | html}} — {{.UnitPrice | printf \"%.2f\"}} €"
+  },
+  {
+    "kind": "template",
+    "style": "go",
+    "value": "今日放映\n{{range .Screenings}}{{.Time}}　{{.Title}}（{{.Room}}）\n{{else}}今天暂无放映安排。{{end}}"
+  },
+  {
+    "kind": "template",
+    "style": "go",
+    "value": "{{with .FeaturedExhibit}}À découvrir cette semaine : {{.Title}} · Salle {{.Hall}}{{end}}"
+  },
+  {
+    "kind": "template",
+    "style": "go",
+    "value": "Monthly harvest\n{{range $i, $row := .Crops}}{{$row.Variety}}: {{$row.Kilos | printf \"%.1f\"}} kg\n{{end}}"
+  },
+  {
+    "kind": "template",
+    "style": "go",
+    "value": "{{if gt .OpenSeats 0}}残り{{.OpenSeats}}席です。{{else}}本日の受付は終了しました。{{end}}"
+  },
+  {
+    "kind": "template",
+    "style": "go",
+    "value": "{{- .Heading | html -}}\n{{with .Subtitle}} · {{. | html}}{{end}}"
+  },
+  {
+    "kind": "template",
+    "style": "go",
+    "value": "Informe de producción del {{.ReportDate}}\nCumplimiento: {{printf \"%.1f%%\" .Percent}}"
+  },
+  {
+    "kind": "template",
+    "style": "go",
+    "value": "{{ $count := len .Events }}{{if eq $count 1}}One event scheduled{{else}}{{$count}} events scheduled{{end}}"
+  },
+  {
+    "kind": "template",
+    "style": "go",
+    "value": "{{range .Sections}}【{{.Label}}】\n{{range .Items}}· {{.}}\n{{end}}{{end}}"
+  },
+  {
+    "kind": "template",
+    "style": "go",
+    "value": "Nächste Lieferung: {{or .DeliveryDay \"noch offen\"}}\nLager: {{.Depot}}"
+  },
+  {
+    "kind": "template",
+    "style": "go",
+    "value": "{{if and .IsOpen .HasGuide}}本场有导览，集合地点为{{.MeetingPoint}}。{{else}}请按展厅标识参观。{{end}}"
+  },
+  {
+    "kind": "template",
+    "style": "go",
+    "value": "{{with .Results}}Top pick: {{index . 0 | printf \"%s\" | html}}{{else}}No entries yet{{end}}"
+  },
+  {
+    "kind": "template",
+    "style": "go",
+    "value": "Today's measurements\n{{printf \"%-12s %6.2f\" .Label .Reading}} {{.Unit}}"
+  },
+  {
+    "kind": "template",
+    "style": "format",
+    "value": "本月推荐 · {{ title | default('未命名作品') | e }}\n{{ description | truncate(80) }}"
+  },
+  {
+    "kind": "template",
+    "style": "format",
+    "value": "{{ collection.title | upcase }} — {{ collection.products | size }} items"
+  },
+  {
+    "kind": "template",
+    "style": "format",
+    "value": "Ouverture le {{ opening_day|date:\"d/m/Y\" }} à {{ opening_time|time:\"H:i\" }}"
+  },
+  {
+    "kind": "template",
+    "style": "format",
+    "value": "{{ section_name|title }}\n{{ categories|join(' · ') }}"
+  },
+  {
+    "kind": "template",
+    "style": "format",
+    "value": "Preis pro Stück: {{ price|number_format(2, ',', '.') }} €"
+  },
+  {
+    "kind": "template",
+    "style": "format",
+    "value": "<%= title.upcase %> · <%= items.size %> títulos disponibles"
+  },
+  {
+    "kind": "template",
+    "style": "format",
+    "value": "{{ product.name | escape }} の入荷予定日：{{ arrival | date: \"%Y年%m月%d日\" }}"
+  },
+  {
+    "kind": "template",
+    "style": "format",
+    "value": "Resumen semanal\n{{ notes | strip_html | truncatewords: 24 }}"
+  },
+  {
+    "kind": "template",
+    "style": "format",
+    "value": "本期完成率 {{ '%.1f' | format(completion_pct) }}%，总计 {{ batches | length }} 批。"
+  },
+  {
+    "kind": "template",
+    "style": "format",
+    "value": "Upcoming releases\n{{ titles | sort | join(\", \") }}"
+  },
+  {
+    "kind": "template",
+    "style": "plain",
+    "value": "排练时间调整为 {{time}}，地点仍在 {{hall}}。"
+  },
+  {
+    "kind": "template",
+    "style": "plain",
+    "value": "The next issue of ${publication} arrives on ${release_day}."
+  },
+  {
+    "kind": "template",
+    "style": "plain",
+    "value": "Prochain arrêt : {station}. Correspondance pour {line}."
+  },
+  {
+    "kind": "template",
+    "style": "plain",
+    "value": "展示名：{{exhibit}}\n開催期間：{{period}}"
+  },
+  {
+    "kind": "template",
+    "style": "plain",
+    "value": "Informe de {month} — {count} entregas completadas."
+  }
+]

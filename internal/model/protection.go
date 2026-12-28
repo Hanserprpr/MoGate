@@ -238,6 +238,7 @@ func NormalizeSite(s *Site) {
 		}
 	}
 	s.Routes = slices.Clone(s.Routes)
+	s.SemanticEditors = slices.Clone(s.SemanticEditors)
 	for i := range s.Routes {
 		r := &s.Routes[i]
 		r.Upstreams = normalizeUpstreams(r.Upstreams)

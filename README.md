@@ -18,6 +18,7 @@
 - **单二进制部署**。纯 Go 构建，内置离线 GeoIP、SQLite WAL 和可嵌入的控制台。
 - **核心攻击防护与多引擎协同**：
   - **墨关自研 AST 语义引擎 v3.0**：纯 Go 零 CGO 编译器级解析（多方言递归下降 SQL AST + WHATWG HTML5/JS 状态机与执行汇 + POSIX/PowerShell 管线 AST + 多编码载体重组 + 独立轻量级 HTTP 协议合规层），支持**独立纯语义极速模式**（关闭 Coraza，34.7 MiB 内存 / 12,091 QPS / GoTestWAF 98.91 分），也支持与 Coraza 双引擎协同补漏与保守误报复核。
+  - **[SQL 与模板编辑](docs/SEMANTIC_EDITORS.md)**　保护模式下，未配置可信字段时也会复核受限的报表查询和展示模板。管理员可按站点、方法、路径和字段收窄范围。默认双引擎会核对 Coraza 的实际命中，保留独立风险证据。参见[第八轮对照与局限](docs/SEMANTIC_HOLDOUT_8_2026-12.md)。
   - **Coraza WAF v3.9.0 + OWASP CRS v4.25.0**：10 大分类热开关、Paranoia Level 1–4、支持**按站点独立覆写 CRS 敏感度与分类**（共享编译缓存省内存）。
   - **可视化自定义规则**：无代码构造 AND/OR 条件规则并实时预览生成的 SecLang。
   - **CrowdSec Bouncer + JSONL 闭环**：流式拉取 LAPI 封禁决策，高危拦截写 JSONL 供 CrowdSec 自动拉黑回推。

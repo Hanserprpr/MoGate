@@ -1,6 +1,7 @@
 import { GroupedSites } from '../components/GroupedSites'
 import { DeploymentField } from '../components/DeploymentField'
 import { RuntimeDialog } from '../components/SiteRuntime'
+import { SemanticEditorFields } from '../components/SemanticEditorFields'
 import { StreamForm, StreamPanel } from '../components/StreamPanel'
 import { AppFields, GatewayTLSFields, PolicyFields, WebFields } from '../components/WebFields'
 import { Conditions, Disclosure, OrderButtons, RedirectCode, Tokens, reorder } from '../components/WebControls'
@@ -16,6 +17,7 @@ import { ImportReview } from '../components/ImportReview'
 import { NginxImportModal } from '../components/NginxImportModal'
 import { canAutoSlash, cleanNodes, hasAdvancedRoutes, hasStatic, managedSite, MAX_CACHE_SECONDS, MAX_ROUTES, routeErrors, routeInput, routeKind, routeLabel } from '../lib/routes'
 import { readStored } from '../lib/storage'
+import { MAX_SEMANTIC_EDITORS, semanticEditorErrors } from '../lib/semanticEditors'
 import { confirmAction, confirmDiscard } from '../components/Feedback'
 import { FormDialog } from '../components/FormDialog'
 import { useFleet } from '../components/Layout'
@@ -860,6 +862,7 @@ function validateSite(f: SiteDraft, keySaved = false): Errors {
   const manual = f.tls_enabled && !f.auto_tls
   return collect({
     ...siteIdentityErrors(f),
+    ...semanticEditorErrors(f.semantic_editors),
     listen_addresses: (f.listen_addresses?.length ?? 0) > 32 ? '最多填写 32 个监听地址' :
       f.listen_addresses?.some((a) => a.includes('/') || !validIpCidr(a)) && '请填写不带端口和网段前缀的 IPv4 或 IPv6 地址',
     web: webError(f.web),
@@ -895,7 +898,7 @@ const FORM_TABS: { value: FormTab; label: string; fields: RegExp }[] = [
   { value: 'basic', label: '基础与路由', fields: /^(name$|domains$|listen_port$|listen_addresses$|node_|weight_|hc_|route)/ },
   { value: 'web', label: '网关策略', fields: /^web$/ },
   { value: 'tls', label: '证书与模式', fields: /(_pem|^allow_ips|^https_port|^gateway_tls)$/ },
-  { value: 'security', label: '核心安全', fields: /^(crs|geo|adaptive)_/ },
+  { value: 'security', label: '核心安全', fields: /^(crs|geo|adaptive|semantic)_/ },
   { value: 'advanced', label: '高级防护', fields: /^(dlp_|gate_|upload_|pow_|max_concurrent$|session_ttl_sec$|queue_timeout_sec$|path_pattern$|exclude$)/ },
 ]
 const hasError = (t: (typeof FORM_TABS)[number], errors: Errors) => Object.keys(errors).some((k) => t.fields.test(k))
@@ -963,6 +966,7 @@ function SiteForm({ initialSite, onClose, onSaved }: { initialSite: Site | NewSi
     return {
       gateway: gatewayDraft(site),
       web: site?.web,
+      semantic_editors: admin ? site?.semantic_editors ?? [] : undefined,
       import_review: site?.import_review,
       listen_addresses: site?.listen_addresses,
       node_id: deploymentNode(initialSite),
@@ -1016,6 +1020,8 @@ function SiteForm({ initialSite, onClose, onSaved }: { initialSite: Site | NewSi
           ...rest,
           ...gatewayInput(gateway),
           web, clear_web: admin && site?.web && !web ? true : undefined,
+          // 未编辑时省略此字段，移除最后一项时显式发送空数组。
+          semantic_editors: admin && f.semantic_editors !== initial.semantic_editors ? f.semantic_editors : undefined,
           name: f.name.trim(),
           upstream: nodes[0]?.url ?? '',
           routes: staticLocked ? f.routes : f.routes.map(routeInput),
@@ -1137,6 +1143,19 @@ function SiteForm({ initialSite, onClose, onSaved }: { initialSite: Site | NewSi
                 <EngineChips site={f} engines={engines} pending={false} onToggle={(k, on) => set({ engines: { ...f.engines, [k]: on } })} />
               </div>
             </div>
+            {admin && (
+              <Section
+                icon={engineMeta('semantic').icon}
+                color="--engine-semantic"
+                title="可信编辑字段"
+                active={!!f.semantic_editors?.length}
+                hint="仅为受信任的 SQL 或模板编辑器配置。方法、路径、来源和字段须精确匹配，其他规则和引擎仍会检查。"
+                action={<Badge>{f.semantic_editors?.length ? `${f.semantic_editors.length} / ${MAX_SEMANTIC_EDITORS}` : '未配置'}</Badge>}
+              >
+                {!f.engines.semantic && <p className="text-[13px] text-warn-text">本站点未启用墨关语义引擎，以下设置暂不生效。</p>}
+                <SemanticEditorFields value={f.semantic_editors ?? []} errors={err} onChange={(semantic_editors) => set({ semantic_editors })} />
+              </Section>
+            )}
             <Section
               icon={engineMeta('vibeguard').icon}
               color="--engine-vibeguard"

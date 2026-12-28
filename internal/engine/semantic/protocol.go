@@ -1,7 +1,6 @@
 package semantic
 
 import (
-	"mime"
 	"net/http"
 	"net/url"
 	"strings"
@@ -45,7 +44,7 @@ func (s *scan) protocol(r *http.Request) {
 				s.hit("Protocol", "sem-proto-header", "Invalid HTTP header value", name, 95)
 			}
 			if contentType && value != "" {
-				media, _, err := mime.ParseMediaType(value)
+				media, _, err := bodyMediaType(value)
 				if err != nil || !strings.Contains(media, "/") || strings.ContainsAny(value, "<>'\r\n\x00") || strings.Contains(value, "${") || strings.Contains(value, "{{") {
 					s.hit("Protocol", "sem-proto-content-type", "Invalid or suspicious Content-Type", value, 90)
 				}

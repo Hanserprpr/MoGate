@@ -215,6 +215,7 @@ func TestSemanticPipeline(t *testing.T) {
 	}
 	search := func(q, want string) { t.Helper(); check("/search?q="+url.QueryEscape(q), "", "", want) }
 	reload()
+	check("/calendar/view.php?view=month&amp;time=1792252800", "", "", "")
 	search("1 OR TRUE", "semantic")
 	search("bash -c 'echo mogate'", "semantic")
 	for _, title := range []string{"JavaScript: Basics of JavaScript Language", "union was a great select", "john+or@var.es", "zsh is the best!", "ls 300 lexus"} {

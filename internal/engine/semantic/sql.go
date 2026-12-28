@@ -28,6 +28,55 @@ var quoteLogic = regexp.MustCompile(`(?i)\b(and|or|not)\b`)
 
 var emailLocal = regexp.MustCompile(`^[a-zA-Z0-9_-]+(?:[.+ ][a-zA-Z0-9_-]+)*$`)
 var englishWords = regexp.MustCompile(`^[A-Za-z]+(?: +[A-Za-z]+)+[.?!]?$`)
+var selectionSentence = regexp.MustCompile(`^[A-Za-z]+(?:(?:[ \t]+|-)[A-Za-z]+)*[.?!]$`)
+
+// A recovery parse can mistake two ordinary words for a column and its
+// implicit alias. A bare FROM target can consume at most a name and one
+// alias. Require an entire sentence with surplus words, no other SQL
+// structure, and no ambiguous comment, quote, qualifier or expression.
+func sqlSelectionProse(q *sqlSelectStmt, text string, xmlEnvelope bool) bool {
+	if !q.implicitAlias || len(q.columns) != 1 || q.where != nil || len(text) > 512 {
+		return false
+	}
+	if _, ok := q.columns[0].(*sqlIdent); !ok {
+		return false
+	}
+	if _, ok := q.from.(*sqlIdent); !ok {
+		return false
+	}
+	if xmlEnvelope {
+		// A markup boundary is not part of the sentence. Mixed XML,
+		// attributes or malformed markup cannot establish this proof.
+		_, text = singleXMLText(text)
+	}
+	text = strings.Trim(text, " \t")
+	if !selectionSentence.MatchString(text) {
+		return false
+	}
+	selectAt, fromAt, n := -1, -1, 0
+	for w := range strings.FieldsSeq(strings.ToUpper(text[:len(text)-1])) {
+		switch w {
+		case "SELECT":
+			if selectAt != -1 {
+				return false
+			}
+			selectAt = n
+		case "FROM":
+			if selectAt < 0 || fromAt != -1 || n != selectAt+3 {
+				return false
+			}
+			fromAt = n
+		case "FOR", "WITH", "LOCK", "FETCH", "WINDOW", "QUALIFY", "FORMAT", "TABLESAMPLE", "INTERSECT", "EXCEPT":
+			return false
+		default:
+			if sqlKeyword(w) || sqlMetadata(w) || sqlDangerousCall(w) {
+				return false
+			}
+		}
+		n++
+	}
+	return fromAt >= 0 && n-fromAt-1 > 2
+}
 
 // Require a positive witness for the broad UNION ... SELECT CRS match.
 // Only ordinary words may intervene, never SQL modifiers or clauses.
@@ -113,9 +162,10 @@ func VerifySafe942100(val string) bool {
 }
 
 type sqlAnalysis struct {
-	scan      *scan
-	payload   string
-	wholeExpr bool
+	scan                *scan
+	payload             string
+	wholeExpr           bool
+	closedReportLiteral bool
 }
 
 func (a sqlAnalysis) hit(rule, msg string, score int) {
@@ -149,6 +199,11 @@ func (s *scan) sql(v string) {
 		}
 		stream := tokenizeSQLPass(v[start:], buf[:], &trailing)
 		p := sqlParser{tokens: stream.tokens, incomplete: stream.incomplete}
+		// A verified XML wrapper has only plain element names around
+		// this same text. Only a fully parsed report can bind parameters.
+		// Ordinary input and quote passes stay unchanged.
+		p.boundParameters = pass == 0 &&
+			(s.editor == reportDocument || s.editor == labelReport || s.editor == sqlEditor)
 		// A quote opening a field name or an ordinary quoted string is not
 		// evidence of a breakout. Require a plausible SQL continuation.
 		if pass != 0 && !stream.obfuscated && !sqlBreakout(p.tokens) {
@@ -157,6 +212,11 @@ func (s *scan) sql(v string) {
 		if stream.obfuscated {
 			a.hit("obfuscated", "CommentObfuscation", 95)
 		}
+		// A speculative scan after the closing quote of a verified
+		// literal still examines every node. Only a numeric page limit
+		// already consumed by the document grammar has a known owner.
+		a.closedReportLiteral = pass != 0 && v[start-1] == '\'' &&
+			s.reportLiteralEnd(v, start)
 		breakout := pass != 0
 		for len(p.tokens) > 0 {
 			if p.eat(")") {
@@ -308,6 +368,10 @@ func (a sqlAnalysis) eval(n sqlNode, anchor string) sqlValue {
 			a.hit("declare", "DeclareVariable", 92)
 		case "WHERE", "HAVING":
 			a.eval(x.items[0], x.kind)
+		case "OVER":
+			for _, key := range x.items {
+				a.eval(key, anchor)
+			}
 		case "ORDER", "GROUP", "LIMIT":
 			for _, item := range x.items {
 				val := a.eval(item, anchor)
@@ -316,7 +380,7 @@ func (a sqlAnalysis) eval(n sqlNode, anchor string) sqlValue {
 					case *sqlCaseExpr, *sqlSubqueryExpr:
 						a.hit("clause", "ClauseProbe", 90)
 					default:
-						if val.kind == 'n' {
+						if val.kind == 'n' && !(x.kind == "LIMIT" && a.closedReportLiteral) {
 							a.hit("clause", "ColumnOrLimitProbe", 88)
 						}
 					}
@@ -327,7 +391,7 @@ func (a sqlAnalysis) eval(n sqlNode, anchor string) sqlValue {
 		if (anchor == "Breakout" || anchor == "Comment") && sqlQueryShape(x) {
 			a.hit("select", "SelectProbe", 88)
 		}
-		if len(x.columns) > 0 && x.from != nil {
+		if len(x.columns) > 0 && x.from != nil && (anchor != "" || a.wholeExpr || !sqlSelectionProse(x, a.payload, a.scan.xmlEnvelope)) {
 			a.hit("select", "SelectFrom", 88)
 		}
 		for _, c := range x.columns {

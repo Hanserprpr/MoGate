@@ -16,6 +16,11 @@ import (
 )
 
 func managedRoutes(site model.Site) bool {
+	// An editor grants context to one endpoint. Moving that endpoint to a
+	// different application changes the scope of the administrator's decision.
+	if len(site.SemanticEditors) != 0 {
+		return true
+	}
 	// Port-only Nginx blocks use the IPv4 wildcard. Keep ordinary public
 	// proxy imports available to operators, without allowing IP rebinding.
 	if site.Web != nil || site.Stream != nil || len(site.ListenAddresses) > 1 || len(site.ListenAddresses) == 1 && site.ListenAddresses[0] != "0.0.0.0" {
@@ -30,13 +35,16 @@ func hasStaticRoute(site model.Site) bool {
 	return slices.ContainsFunc(site.Routes, func(r model.PathRoute) bool { return r.Root != "" })
 }
 
-var advancedForbidden = &clientError{http.StatusForbidden, "高级路由、应用网关和四层转发仅管理员可配置"}
+var advancedForbidden = &clientError{http.StatusForbidden, "高级路由、语义编辑器、应用网关和四层转发仅管理员可配置"}
 
 var staticSiteForbidden = &clientError{http.StatusForbidden, "运维员不可创建、删除或修改静态托管站点的路由、绑定和启用状态，请联系管理员配置"}
 
 // A more specific proxy route can hide part of a static tree. Removing that
 // route also changes which files are exposed, even if no root string changes.
 func validateOperatorRoutes(oldSite *model.Site, next model.Site) error {
+	if oldSite == nil && len(next.SemanticEditors) != 0 || oldSite != nil && !slices.Equal(oldSite.SemanticEditors, next.SemanticEditors) {
+		return &clientError{http.StatusForbidden, "语义编辑器仅管理员可配置"}
+	}
 	if oldSite != nil && !slices.Equal(oldSite.ListenAddresses, next.ListenAddresses) {
 		return advancedForbidden
 	}
@@ -149,6 +157,9 @@ func allowedOperatorHost(host string) bool {
 }
 
 func validateFeatures(site model.Site) error {
+	if err := model.ValidateSemanticEditors(site.SemanticEditors); err != nil {
+		return bad(err.Error())
+	}
 	if !site.BotChallenge.Valid() {
 		return bad("invalid bot_challenge configuration")
 	}

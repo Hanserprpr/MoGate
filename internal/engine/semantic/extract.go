@@ -23,26 +23,45 @@ const maxBody = 1 << 20
 const maxBase64 = 4096
 
 type replay struct {
-	io.Reader
-	io.Closer
+	io.ReadCloser
+	data    []byte
+	err     error
+	started bool
 }
+
+func (r *replay) Read(p []byte) (int, error) {
+	r.started = true
+	if len(r.data) != 0 {
+		n := copy(p, r.data)
+		r.data = r.data[n:]
+		return n, nil
+	}
+	if r.err != nil {
+		return 0, r.err
+	}
+	return r.ReadCloser.Read(p)
+}
+
 type readFailure struct{ err error }
 
 func (e readFailure) Read([]byte) (int, error) { return 0, e.err }
 func capture(r *http.Request) ([]byte, error) {
 	src := r.Body
-	data, err := io.ReadAll(io.LimitReader(src, maxBody+1))
-	var tail io.Reader = src
-	if err != nil {
-		tail = readFailure{err}
+	// A CRS review followed by a semantic scan can inspect the same
+	// untouched prefix without copying it or wrapping another reader.
+	if prior, ok := src.(*replay); ok && !prior.started {
+		return prior.data, prior.err
 	}
-	r.Body = replay{io.MultiReader(bytes.NewReader(data), tail), src}
+	data, err := io.ReadAll(io.LimitReader(src, maxBody+1))
+	r.Body = &replay{ReadCloser: src, data: data, err: err}
 	return data, err
 }
 
 type field struct {
 	Location, Name, Value             string
 	canonical, base64Decoded, private bool
+	editor                            editorKind
+	xmlEnvelope                       bool
 }
 
 var (
@@ -110,20 +129,50 @@ func decode(v string) string {
 	return v
 }
 
+const jsonMaxDepth = 256
+
+func (s *fieldInspector) jsonChild(parent field, name string) field {
+	key := decode(name)
+	parent.Name = key
+	parent.private = parent.private || sensitiveText(key)
+	// Alphanumeric keys cannot contain unsafe syntax. Check all other
+	// names once, even if a long key owns an array of many values.
+	if s.complete && !asciiWord(key) && (!simpleKey.MatchString(key) || suspicious(key)) {
+		s.complete = false
+	}
+	s.inspect(field{Location: "json", Value: key, private: parent.private})
+	return parent
+}
+
 func (s *fieldInspector) jsonFields(d *json.Decoder, parent field, depth int) bool {
-	if depth > 256 {
+	if depth > jsonMaxDepth {
 		return false
 	}
 	t, err := d.Token()
 	if err != nil {
 		return false
 	}
+	binding := s.jsonBinding(parent.canonical)
 	switch x := t.(type) {
+	case json.Number:
+		if binding != nil && binding.document != nil && len(x) > metadataBytes {
+			binding.invalid = true
+		}
 	case string:
 		parent.Value = x
+		if binding != nil {
+			parent.editor = binding.match("json", binding.jsonPath[depth], x)
+		}
 		s.inspect(parent)
 	case json.Delim:
-		for d.More() {
+		if binding != nil && binding.document != nil && x == '[' {
+			binding.invalid = true
+		}
+		var seen map[string]bool
+		if binding != nil && x == '{' {
+			seen = make(map[string]bool)
+		}
+		for index := 0; d.More(); index++ {
 			child := parent
 			if x == '{' {
 				name, e := d.Token()
@@ -131,14 +180,12 @@ func (s *fieldInspector) jsonFields(d *json.Decoder, parent field, depth int) bo
 				if e != nil || !ok {
 					return false
 				}
-				key := decode(k)
-				child.Name = key
-				child.private = parent.private || sensitiveField.MatchString(key)
-				// Inspect each property name once, even for a large array of leaves.
-				if !simpleKey.MatchString(key) || suspicious(key) {
-					s.complete = false
+				if binding != nil {
+					binding.jsonStep(depth, index, k, seen)
 				}
-				s.inspect(field{Location: "json", Value: key, private: child.private})
+				child = s.jsonChild(parent, k)
+			} else if binding != nil {
+				binding.jsonStep(depth, index, "", nil)
 			}
 			if !s.jsonFields(d, child, depth+1) {
 				return false
@@ -521,14 +568,24 @@ type extractStatus struct {
 }
 
 type fieldInspector struct {
-	visit func(field)
+	visit  func(field)
+	editor *editorScope
 	extractStatus
 }
 
 // Keep the established URL/entity normalization for canonical evidence.
 // All other interpretations, including descendants, can only veto an override.
 func (s *fieldInspector) add(loc, key, v string) {
-	s.inspect(field{Location: loc, Name: key, Value: v, canonical: true})
+	f := field{Location: loc, Name: key, Value: v, canonical: true}
+	if s.editor != nil {
+		switch loc {
+		case "query":
+			f.editor = s.editor.match("query", key, v)
+		case "form":
+			f.editor = s.editor.match(s.editor.source, key, v)
+		}
+	}
+	s.inspect(f)
 	if (loc == "cookie" || loc == "header") && strings.Contains(v, "+") && strings.ContainsAny(v, "%&") {
 		s.secondary(loc, key, strings.ReplaceAll(v, "+", " "))
 	}
@@ -537,13 +594,27 @@ func (s *fieldInspector) secondary(loc, key, v string) {
 	s.inspect(field{Location: loc, Name: key, Value: v})
 }
 func (s *fieldInspector) inspect(f field) {
+	if f.Location == "xml" && s.editor != nil && !f.base64Decoded {
+		f.editor = s.editor.xmlKind
+	}
 	if f.Location != "json" {
 		f.Name = decode(f.Name)
-	}
-	if !utf8.ValidString(f.Name) || strings.IndexByte(f.Name, 0) >= 0 {
-		s.complete = false
+		if !utf8.ValidString(f.Name) || strings.IndexByte(f.Name, 0) >= 0 {
+			s.complete = false
+		}
 	}
 	raw := f.Value
+	// Plain alphanumeric data has no URL, entity or alternate text
+	// interpretation. A complete Base64 token can still be significant.
+	if asciiWord(raw) {
+		s.visit(f)
+		if len(raw) >= 8 && len(raw) <= maxBase64 {
+			f.editor = noEditor
+			f.canonical = false
+			s.encoded(f)
+		}
+		return
+	}
 	normalized := decode(raw)
 	if raw != normalized {
 		original := f
@@ -552,6 +623,17 @@ func (s *fieldInspector) inspect(f field) {
 	}
 	f.Value = normalized
 	s.visit(f)
+	// A display document may include full-width prose punctuation.
+	// The original and folded strings both passed the complete grammar
+	// before the review began. No other alternate receives this evidence.
+	if f.editor == displayDocument && raw == normalized {
+		if folded := foldWide(raw); folded != raw {
+			f.Value, f.canonical = folded, false
+			s.visit(f)
+			return
+		}
+	}
+	f.editor = noEditor
 	f.canonical = false
 	s.encoded(f)
 	// A raw UTF-16 stream must be read before URL or entity decoding.
@@ -678,6 +760,7 @@ func (s *fieldInspector) splitParams(loc, raw string, add func(string, string, s
 	var joined strings.Builder
 	multi := len(raw) <= maxBody && strings.Contains(raw, "&")
 	anyBase64 := false
+	var display *documentProof
 	offset, copied := 0, 0
 	for pair := range strings.SplitSeq(raw, "&") {
 		start := offset
@@ -686,6 +769,16 @@ func (s *fieldInspector) splitParams(loc, raw string, add func(string, string, s
 			continue
 		}
 		k, v, hasEq := strings.Cut(pair, "=")
+		// HTML-escaped links can reach the wire literally. After splitting
+		// on '&', scanning "amp;time" alone invents a shell command. Only
+		// consume an entity at a real query boundary before a plain name=.
+		if loc == "query" && start > 0 && hasEq && len(k) > 4 &&
+			(k[:4] == "amp;" || k[:4] == "AMP;") && asciiWord(k[4:]) {
+			k = k[4:]
+			// Upstream parsers may disagree on the name. This inspection
+			// must not authorize an override of another engine's verdict.
+			s.complete = false
+		}
 		if v == "" || v == "=" || strings.EqualFold(v, "%3D") {
 			f := field{Location: loc, Value: pair}
 			s.encoded(f)
@@ -747,7 +840,17 @@ func (s *fieldInspector) splitParams(loc, raw string, add func(string, string, s
 			continue
 		}
 		view := key + "=" + decoded
-		s.visit(field{Location: loc, Value: view, base64Decoded: from64})
+		joinedField := field{Location: loc, Value: view, base64Decoded: from64}
+		// A folded action may appear again in its key/value pair and,
+		// with adjacent metadata, in the entire assembled form.
+		if !from64 && loc == "form" && s.editor != nil && !s.editor.invalid && s.editor.document != nil {
+			d := s.editor.document
+			if d.kind == displayDocument && d.path == key && d.value == value && decoded == foldWide(value) {
+				joinedField.editor = displayDocument
+				display = d
+			}
+		}
+		s.visit(joinedField)
 		if multi {
 			if copied == 0 {
 				joined.Grow(len(raw))
@@ -760,7 +863,11 @@ func (s *fieldInspector) splitParams(loc, raw string, add func(string, string, s
 	}
 	if copied > 0 && joined.Len()+len(raw)-copied <= maxBody {
 		joined.WriteString(raw[copied:])
-		s.inspect(field{Location: loc, Value: joined.String(), base64Decoded: anyBase64})
+		f := field{Location: loc, Value: joined.String(), base64Decoded: anyBase64}
+		if display != nil && !anyBase64 && !s.editor.invalid && display.repeatedDisplay(f.Value) {
+			f.editor = displayDocument
+		}
+		s.inspect(f)
 	}
 }
 
@@ -818,12 +925,17 @@ func extract(r *http.Request, visit func(field)) bool {
 // Incomplete evidence (e.g. a file upload) is enough to veto a CRS override,
 // but only specific inspection failures warrant a standalone protocol verdict.
 func extractWithStatus(r *http.Request, visit func(field), limitArgs bool) extractStatus {
+	return extractWithEditors(r, visit, limitArgs, nil)
+}
+
+const maxArgs = 1000
+
+func extractWithEditors(r *http.Request, visit func(field), limitArgs bool, editors *editorScope) extractStatus {
 	if r == nil || r.URL == nil {
 		return extractStatus{}
 	}
-	s := fieldInspector{visit: visit}
+	s := fieldInspector{visit: visit, editor: editors}
 	s.complete = true
-	const maxArgs = 1000
 	queryArgs := 0
 	if limitArgs {
 		if r.URL.RawQuery != "" {
@@ -879,6 +991,13 @@ func extractWithStatus(r *http.Request, visit func(field), limitArgs bool) extra
 			}
 		}
 	}
+	return s.inspectBody(r, limitArgs, queryArgs)
+}
+
+// Body reinspection uses the same capture, limits and decoder as the
+// initial scan. Header, cookie and path fields cannot supply a body binding.
+func (s *fieldInspector) inspectBody(r *http.Request, limitArgs bool, queryArgs int) extractStatus {
+	editors := s.editor
 	var data []byte
 	var err error
 	if r.Body != nil && r.Body != http.NoBody {
@@ -898,7 +1017,25 @@ func extractWithStatus(r *http.Request, visit func(field), limitArgs bool) extra
 		return s.extractStatus
 	}
 	data = data[:min(maxBody, len(data))]
-	media, opts, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	media, opts, err := bodyMediaType(r.Header.Get("Content-Type"))
+	if editors != nil {
+		if len(data) > editorEnvelopeLimit || err != nil || !editorMedia(r.Header.Get("Content-Type"), media, opts) || bytes.IndexByte(data, 0) >= 0 {
+			editors.invalid = true
+		} else {
+			switch {
+			case media == "application/x-www-form-urlencoded":
+				editors.source = "form"
+				editors.invalid = editors.invalid || bytes.IndexByte(data, ';') >= 0
+			case media == "multipart/form-data":
+				editors.source = "multipart"
+				if !unambiguousMultipart(data, opts["boundary"]) {
+					editors.invalid = true
+				}
+			case (media == "application/json" || strings.HasSuffix(media, "+json")) && editors.hasSource("json"):
+				editors.source = "json"
+			}
+		}
+	}
 	if types := r.Header.Values("Content-Type"); err != nil || !strings.Contains(media, "/") || len(types) > 1 {
 		s.complete = false
 		s.bodyMalformed = len(types) > 0
@@ -932,6 +1069,17 @@ func extractWithStatus(r *http.Request, visit func(field), limitArgs bool) extra
 	return s.extractStatus
 }
 
+// The standard MIME parser allocates a parameter map even for a bare
+// type. Only exact, parameter-free, lowercase tokens can skip that work.
+func bodyMediaType(raw string) (string, map[string]string, error) {
+	switch raw {
+	case "application/json", "application/x-www-form-urlencoded", "application/xml", "text/xml", "text/plain":
+		return raw, nil, nil
+	default:
+		return mime.ParseMediaType(raw)
+	}
+}
+
 func (s *fieldInspector) body(media, boundary string, data []byte, canonical bool) {
 	add := s.add
 	if !canonical {
@@ -941,9 +1089,7 @@ func (s *fieldInspector) body(media, boundary string, data []byte, canonical boo
 	case media == "application/x-www-form-urlencoded":
 		s.params("form", string(data), add)
 	case media == "application/json" || strings.HasSuffix(media, "+json"):
-		d := json.NewDecoder(bytes.NewReader(data))
-		d.UseNumber()
-		if !s.jsonFields(d, field{Location: "json", canonical: canonical}, 0) || !utf8.Valid(data) || !json.Valid(data) {
+		if !s.inspectJSON(data, canonical) {
 			s.complete = false
 			s.bodyMalformed = true
 			s.inspect(field{Location: "json", Value: string(data), private: true})
@@ -1003,16 +1149,22 @@ func (s *fieldInspector) body(media, boundary string, data []byte, canonical boo
 			add("form", name, string(b))
 		}
 	default:
-		s.complete = false
 		raw := string(data)
 		trimmed := strings.TrimSpace(raw)
 		if (media == "application/xml" || media == "text/xml" || strings.HasSuffix(media, "+xml")) && strings.HasPrefix(strings.TrimPrefix(trimmed, "\ufeff"), "<") {
 			// Keep the entire envelope for markup and declarations. Never
-			// allow inferred XML fields to authorize a CRS override.
-			s.inspect(field{Location: "form", Value: raw, canonical: canonical, private: true})
+			// allow an XML field to explain an ARGS match.
+			var kind editorKind
+			if canonical && s.editor != nil {
+				kind = s.editor.bindXML(raw)
+				s.editor.xmlKind = kind
+			}
+			s.complete = s.complete && kind != noEditor
+			s.inspect(field{Location: "form", Value: raw, canonical: canonical, private: true, editor: kind, xmlEnvelope: true})
 			s.xmlFields(data)
 			return
 		}
+		s.complete = false
 		add("form", "", raw)
 		if len(trimmed) > 0 && !strings.ContainsRune("<{[", rune(trimmed[0])) && strings.Contains(raw, "=") {
 			s.params("form", raw, s.secondary)

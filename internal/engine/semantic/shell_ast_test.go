@@ -98,6 +98,39 @@ func TestShellBenign(t *testing.T) {
 	}
 }
 
+func TestShellEscapedQuerySeparator(t *testing.T) {
+	a := New()
+	for _, tc := range []sample{
+		get("/calendar/view.php?view=month&amp;time=1792252800").with("User-Agent", "Googlebot/2.1"),
+		get("/calendar/view.php?view=month&amp;time=1792252800"),
+		get("/calendar/view.php?view=month&time=1792252800"),
+		get("/list?page=2&amp;id=42&amp;sort=title&AMP;date=2026-12-28"),
+	} {
+		r := tc.request()
+		query := r.URL.RawQuery
+		if v := a.Detect(site, r, "", nil); v.Action != "" {
+			t.Errorf("%s => %+v", tc.path, v)
+		}
+		if r.URL.RawQuery != query {
+			t.Errorf("rewrote query %q to %q", query, r.URL.RawQuery)
+		}
+	}
+	for _, tc := range []sample{
+		get("/?amp;time=1"),
+		get("/?x=1&amp;id"),
+		get("/?x=1&amp%3Bid=2"),
+		get("/?x=1&amp;time;id=2"),
+		get("/?x=1&amp;time=1%3Bid"),
+		get("/?x=1&amp;time=2&next=%24%28id%29"),
+		search("amp;time"),
+		post("/", "application/x-www-form-urlencoded", "x=1&amp;time=2"),
+	} {
+		if v := a.Detect(site, tc.request(), "", nil); v.Action != "block" || v.AttackType != "RCE" {
+			t.Errorf("missed command in %+v => %+v", tc, v)
+		}
+	}
+}
+
 func TestShellReviewLimits(t *testing.T) {
 	if VerifySafe932236("q", strings.Repeat("word ", shellTokenLimit+1)) || VerifySafe931130("https://example.org/?q="+strings.Repeat("x+", shellTokenLimit+1)) {
 		t.Fatal("truncated shell analysis cannot establish safety")

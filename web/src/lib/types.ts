@@ -338,10 +338,19 @@ export interface NginxImportPlan {
   candidates: NginxImportCandidate[]
 }
 
+export interface SemanticEditor {
+  method: 'GET' | 'POST' | 'PUT' | 'PATCH'
+  path: string
+  source: 'query' | 'form' | 'json' | 'multipart' | 'xml'
+  field: string
+  language: 'sql' | 'template'
+}
+
 export interface Site {
   traffic_state?: TrafficState
   listen_addresses?: string[]
   import_review?: string[]
+  semantic_editors?: SemanticEditor[] | null
   web?: WebConfig
   stream?: StreamConfig
   id: string
@@ -395,6 +404,7 @@ export type SiteInput = GatewayConfig & Pick<
 > & {
   web?: WebConfig
   clear_web?: boolean
+  semantic_editors?: SemanticEditor[]
   waiting_room: WaitingRoomConfig
   dynamic_encrypt: DynamicEncryptConfig
   upstreams: Upstream[]

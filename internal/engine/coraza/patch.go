@@ -110,10 +110,11 @@ func ValidatePatches(patches []model.VirtualPatch) error {
 	return err
 }
 
-func (s *state) applyPresets(tx types.Transaction, siteID, urlPath string) {
+func (s *state) applyPresets(tx types.Transaction, siteID, urlPath string) bool {
 	if len(s.presets) == 0 {
-		return
+		return false
 	}
+	applied := false
 	clean := path.Clean(urlPath)
 	for _, p := range s.presets {
 		if p.SiteID != "" && siteID != p.SiteID {
@@ -127,6 +128,7 @@ func (s *state) applyPresets(tx types.Transaction, siteID, urlPath string) {
 					for _, raw := range p.ExcludedRules {
 						if id, err := strconv.Atoi(raw); err == nil {
 							remover.RemoveRuleByID(id)
+							applied = true
 						}
 					}
 				}
@@ -134,4 +136,5 @@ func (s *state) applyPresets(tx types.Transaction, siteID, urlPath string) {
 			}
 		}
 	}
+	return applied
 }

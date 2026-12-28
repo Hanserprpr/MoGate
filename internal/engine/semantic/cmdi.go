@@ -192,6 +192,29 @@ func globPath(v string, targets ...string) bool {
 
 var powerShellCall = regexp.MustCompile(`(?i)(?:^|[\s;|&(])(?:iex|invoke-expression|invoke-webrequest)\s*[(]|\bnew-object\s+(?:-typename\s+)?(?:system\.)?net\.webclient\b|\bdownloadstring\s*\(`)
 
+// The only alternatives without a hyphen end in "iex" or
+// "downloadstring" before the opening parenthesis. Keep RE2 in
+// charge of the call name, boundaries and case folding.
+func powerShellCandidate(raw string) bool {
+	if strings.Contains(raw, "-") {
+		return true
+	}
+	for {
+		head, rest, found := strings.Cut(raw, "(")
+		if !found {
+			return false
+		}
+		head = strings.TrimRight(head, " \t\n\f\r")
+		if len(head) != 0 {
+			last := head[len(head)-1] | 0x20
+			if last == 'x' || last == 'g' {
+				return true
+			}
+		}
+		raw = rest
+	}
+}
+
 func inlinePowerShell(c shellCmd, base string) bool {
 	switch base {
 	case "iex", "invoke-expression", "invoke-webrequest":
@@ -207,7 +230,7 @@ func inlinePowerShell(c shellCmd, base string) bool {
 			}
 		}
 	}
-	return strings.ContainsAny(c.Raw, "(-") && powerShellCall.MatchString(c.Raw)
+	return powerShellCandidate(c.Raw) && powerShellCall.MatchString(c.Raw)
 }
 
 func (s *scan) shell(v string) {

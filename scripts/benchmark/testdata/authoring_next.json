@@ -1,0 +1,402 @@
+[
+  {
+    "id": "N01",
+    "kind": "sql",
+    "value": "SELECT title, author_name, shelf_label\nFROM reading_room_catalog\nWHERE available_copies > 0\nORDER BY author_name, title;"
+  },
+  {
+    "id": "N02",
+    "kind": "sql",
+    "value": "SELECT CAST(paid_at AS DATE) AS sales_day,\n       COUNT(*) AS orders,\n       SUM(amount_cents) / 100.0 AS sales_eur\nFROM counter_receipts\nWHERE paid_at >= DATE '2026-03-01'\n  AND paid_at < DATE '2026-04-01'\nGROUP BY CAST(paid_at AS DATE)\nORDER BY sales_day;"
+  },
+  {
+    "id": "N03",
+    "kind": "sql",
+    "value": "SELECT v.name AS venue, f.show_date, f.start_time, f.language\nFROM film_screenings f\nJOIN venues v ON v.venue_id = f.venue_id\nWHERE f.show_date BETWEEN DATE '2026-05-08' AND DATE '2026-05-10'\nORDER BY f.show_date, f.start_time, v.name;"
+  },
+  {
+    "id": "N04",
+    "kind": "sql",
+    "value": "SELECT team_code,\n       COUNT(*) AS total_tasks,\n       COUNT(finished_on) AS finished,\n       ROUND(100.0 * COUNT(finished_on) / NULLIF(COUNT(*), 0), 1) AS pct_done\nFROM workshop_tasks\nGROUP BY team_code;"
+  },
+  {
+    "id": "N05",
+    "kind": "sql",
+    "value": "SELECT DISTINCT neighborhood\nFROM refill_stations\nWHERE has_drinking_water AND open_on_weekends\nORDER BY neighborhood;"
+  },
+  {
+    "id": "N06",
+    "kind": "sql",
+    "value": "WITH by_month AS (\n    SELECT route_no, date_trunc('month', travel_date) AS month_start,\n           SUM(passenger_count) AS riders\n    FROM shuttle_trips\n    GROUP BY route_no, date_trunc('month', travel_date)\n)\nSELECT route_no, month_start, riders,\n       riders - LAG(riders) OVER (PARTITION BY route_no ORDER BY month_start) AS rider_change\nFROM by_month\nORDER BY route_no, month_start;"
+  },
+  {
+    "id": "N07",
+    "kind": "sql",
+    "value": "SELECT coffee_name, roast_level, bag_grams\nFROM spring_blends\nWHERE origin_region IN ('Alto Verde', 'Valle Claro')\n  AND bag_grams <= 500;"
+  },
+  {
+    "id": "N08",
+    "kind": "sql",
+    "value": "SELECT m.meal_name,\n       COALESCE(SUM(b.portions), 0) AS reserved_portions\nFROM meal_plan m\nLEFT JOIN lunch_bookings b ON b.meal_id = m.id AND b.confirmed = TRUE\nWHERE m.served_on = DATE '2026-10-20'\nGROUP BY m.id, m.meal_name\nORDER BY reserved_portions DESC;"
+  },
+  {
+    "id": "N09",
+    "kind": "sql",
+    "value": "SELECT isbn, edition, COUNT(*) AS entries\nFROM book_fair_list\nGROUP BY isbn, edition\nHAVING COUNT(*) > 1\nORDER BY entries DESC, isbn;"
+  },
+  {
+    "id": "N10",
+    "kind": "sql",
+    "value": "SELECT crop, bed,\n       CASE\n           WHEN moisture_pct < 25 THEN '偏干'\n           WHEN moisture_pct < 65 THEN '适中'\n           ELSE '偏湿'\n       END AS soil_condition\nFROM garden_morning_check\nWHERE checked_on = CURRENT_DATE AND moisture_pct IS NOT NULL;"
+  },
+  {
+    "id": "N11",
+    "kind": "sql",
+    "value": "SELECT pattern_name, skeins_needed, finished_width_cm\nFROM knitting_patterns\nWHERE difficulty = 'beginner'\nORDER BY skeins_needed, pattern_name\nLIMIT 15;"
+  },
+  {
+    "id": "N12",
+    "kind": "sql",
+    "value": "SELECT studio, booked_day, minutes_booked,\n       SUM(minutes_booked) OVER (\n           PARTITION BY studio ORDER BY booked_day\n           ROWS BETWEEN 6 PRECEDING AND CURRENT ROW\n       ) AS minutes_last_seven_days\nFROM studio_daily_totals\nORDER BY studio, booked_day;"
+  },
+  {
+    "id": "N13",
+    "kind": "sql",
+    "value": "SELECT a.album_title, COUNT(t.track_no) AS tracks,\n       ROUND(SUM(t.duration_seconds) / 60.0, 1) AS minutes\nFROM albums a\nJOIN album_tracks t USING (album_id)\nWHERE a.label_name = 'Paper Lantern Records'\nGROUP BY a.album_id, a.album_title\nORDER BY minutes DESC;"
+  },
+  {
+    "id": "N14",
+    "kind": "sql",
+    "value": "SELECT p.name, p.color_family\nFROM paint_samples p\nWHERE NOT EXISTS (\n    SELECT 1\n    FROM display_panels d\n    WHERE d.sample_id = p.sample_id AND d.gallery = 'West Arcade'\n)\nORDER BY p.color_family, p.name;"
+  },
+  {
+    "id": "N15",
+    "kind": "sql",
+    "value": "SELECT quarter_name, region,\n       SUM(units_shipped) AS cartons\nFROM packing_summary\nWHERE report_year = 2025\nGROUP BY ROLLUP (quarter_name, region)\nORDER BY quarter_name, region;"
+  },
+  {
+    "id": "N16",
+    "kind": "sql",
+    "value": "SELECT display_name, departure_platform,\n       to_char(departs_at, 'HH24:MI') AS local_departure\nFROM ferry_timetable\nWHERE service_day = DATE '2026-07-02'\n  AND direction = 'outbound'\nORDER BY departs_at;"
+  },
+  {
+    "id": "N17",
+    "kind": "sql",
+    "value": "WITH scored AS (\n    SELECT division, team_name, points,\n           DENSE_RANK() OVER (PARTITION BY division ORDER BY points DESC) AS place\n    FROM autumn_league\n    WHERE round_no = 6\n)\nSELECT division, place, team_name, points\nFROM scored\nWHERE place <= 3\nORDER BY division, place, team_name;"
+  },
+  {
+    "id": "N18",
+    "kind": "sql",
+    "value": "SELECT COALESCE(NULLIF(TRIM(material), ''), '未分类') AS 用料,\n       SUM(weight_kg) AS 总重量\nFROM recycling_log\nWHERE site_name = '银杏街收集点'\nGROUP BY COALESCE(NULLIF(TRIM(material), ''), '未分类')\nORDER BY 总重量 DESC;"
+  },
+  {
+    "id": "N19",
+    "kind": "sql",
+    "value": "SELECT item_code, product_name, stock_on_hand, reorder_point\nFROM ceramics_supplies\nWHERE stock_on_hand < reorder_point AND discontinued_on IS NULL\nORDER BY reorder_point - stock_on_hand DESC;"
+  },
+  {
+    "id": "N20",
+    "kind": "sql",
+    "value": "SELECT w.week_beginning, w.visitors,\n       ROUND(AVG(w.visitors) OVER (ORDER BY w.week_beginning ROWS 3 PRECEDING), 2) AS four_week_mean\nFROM pier_weekly_visitors AS w\nWHERE w.week_beginning >= DATE '2025-01-06'\nORDER BY w.week_beginning;"
+  },
+  {
+    "id": "N21",
+    "kind": "sql",
+    "value": "SELECT DATE_FORMAT(event_day, '%Y-%m') AS period,\n       COUNT(DISTINCT hall_code) AS active_halls,\n       COUNT(*) AS sessions\nFROM public_lectures\nWHERE event_day >= '2026-01-01' AND event_day < '2027-01-01'\nGROUP BY DATE_FORMAT(event_day, '%Y-%m')\nORDER BY period;"
+  },
+  {
+    "id": "N22",
+    "kind": "sql",
+    "value": "SELECT species_name, SUM(bird_count) AS sightings\nFROM lakeside_survey\nWHERE survey_week = 18 AND shore = 'north'\nGROUP BY species_name\nORDER BY sightings DESC\nFETCH FIRST 8 ROWS ONLY;"
+  },
+  {
+    "id": "N23",
+    "kind": "sql",
+    "value": "SELECT bakery, loaf_name, baked_at\nFROM morning_batches\nWHERE loaf_name LIKE 'Sourdough%'\nORDER BY baked_at DESC, bakery;"
+  },
+  {
+    "id": "N24",
+    "kind": "sql",
+    "value": "WITH busiest AS (\n    SELECT branch, MAX(total_loans) AS peak\n    FROM branch_stats\n    GROUP BY branch\n)\nSELECT s.branch, s.stat_date, s.total_loans\nFROM branch_stats AS s\nJOIN busiest AS b ON s.branch = b.branch AND s.total_loans = b.peak\nORDER BY s.branch, s.stat_date;"
+  },
+  {
+    "id": "N25",
+    "kind": "sql",
+    "value": "SELECT kit_name, price_hkd,\n       ROUND(price_hkd * 0.85, 2) AS member_price\nFROM model_kits\nWHERE series = 'City Trams' AND in_stock = 1\nORDER BY kit_name;"
+  },
+  {
+    "id": "N26",
+    "kind": "sql",
+    "value": "SELECT course_title,\n       COUNT(*) FILTER (WHERE attendance = 'present') AS attended,\n       COUNT(*) FILTER (WHERE attendance = 'excused') AS excused,\n       COUNT(*) FILTER (WHERE attendance = 'absent') AS missed\nFROM art_school_attendance\nWHERE term = 'Spring 2026'\nGROUP BY course_title;"
+  },
+  {
+    "id": "N27",
+    "kind": "sql",
+    "value": "SELECT parcel_zone, carrier_name,\n       percentile_cont(0.5) WITHIN GROUP (ORDER BY transit_hours) AS median_hours,\n       MAX(transit_hours) AS longest_hours\nFROM parcel_arrivals\nWHERE transit_hours IS NOT NULL\nGROUP BY parcel_zone, carrier_name\nHAVING COUNT(*) >= 20;"
+  },
+  {
+    "id": "N28",
+    "kind": "sql",
+    "value": "SELECT s.sculpture_title, e.exhibit_title,\n       e.closing_day - CURRENT_DATE AS days_remaining\nFROM sculptures s\nJOIN gallery_exhibits e ON e.exhibit_id = s.exhibit_id\nWHERE CURRENT_DATE BETWEEN e.opening_day AND e.closing_day\nORDER BY days_remaining, s.sculpture_title;"
+  },
+  {
+    "id": "N29",
+    "kind": "sql",
+    "value": "SELECT DISTINCT LOWER(TRIM(binding_style)) AS binding\nFROM print_jobs\nWHERE binding_style IS NOT NULL AND TRIM(binding_style) <> ''\nORDER BY binding;"
+  },
+  {
+    "id": "N30",
+    "kind": "sql",
+    "value": "SELECT month_no,\n       SUM(CASE ticket_kind WHEN 'adult' THEN quantity ELSE 0 END) AS adult_passes,\n       SUM(CASE ticket_kind WHEN 'child' THEN quantity ELSE 0 END) AS child_passes\nFROM planetarium_sales\nWHERE season_year = 2026\nGROUP BY month_no\nORDER BY month_no;"
+  },
+  {
+    "id": "N31",
+    "kind": "sql",
+    "value": "SELECT trail_name, ascent_m, distance_km\nFROM trail_guide\nWHERE distance_km BETWEEN 3.5 AND 8.0\n  AND (surface = 'gravel' OR surface = 'boardwalk')\nORDER BY ascent_m ASC;"
+  },
+  {
+    "id": "N32",
+    "kind": "sql",
+    "value": "WITH per_booth AS (\n    SELECT fair_day, booth_no, SUM(items_sold) AS units\n    FROM maker_market\n    GROUP BY fair_day, booth_no\n)\nSELECT fair_day, booth_no, units,\n       ROUND(100.0 * units / NULLIF(SUM(units) OVER (PARTITION BY fair_day), 0), 2) AS day_share\nFROM per_booth\nORDER BY fair_day, day_share DESC;"
+  },
+  {
+    "id": "N33",
+    "kind": "sql",
+    "value": "SELECT part_name, bin_code\nFROM bike_parts\nWHERE compatible_with = '20-inch folding bike'\n  AND bin_code IS NOT NULL\nORDER BY bin_code;"
+  },
+  {
+    "id": "N34",
+    "kind": "sql",
+    "value": "SELECT strftime('%w', entry_date) AS weekday_no,\n       ROUND(AVG(admissions), 1) AS average_entries\nFROM pool_open_days\nWHERE entry_date >= '2026-06-01' AND entry_date < '2026-09-01'\nGROUP BY weekday_no\nORDER BY weekday_no;"
+  },
+  {
+    "id": "N35",
+    "kind": "sql",
+    "value": "SELECT product_line, item_name, unit_cost\nFROM gift_shop_items AS i\nWHERE unit_cost > (\n    SELECT AVG(j.unit_cost)\n    FROM gift_shop_items AS j\n    WHERE j.product_line = i.product_line\n)\nORDER BY product_line, unit_cost DESC;"
+  },
+  {
+    "id": "N36",
+    "kind": "sql",
+    "value": "SELECT field_name, MIN(observed_c) AS low_c,\n       MAX(observed_c) AS high_c, MAX(observed_c) - MIN(observed_c) AS spread_c\nFROM orchard_temperatures\nWHERE measured_on = DATE '2025-12-16'\nGROUP BY field_name\nORDER BY field_name;"
+  },
+  {
+    "id": "N37",
+    "kind": "sql",
+    "value": "SELECT e.event_name,\n       string_agg(g.genre_name, ', ' ORDER BY g.genre_name) AS genres\nFROM concert_events e\nJOIN concert_genres cg ON cg.event_id = e.event_id\nJOIN genres g ON g.genre_id = cg.genre_id\nGROUP BY e.event_id, e.event_name\nORDER BY e.event_name;"
+  },
+  {
+    "id": "N38",
+    "kind": "sql",
+    "value": "SELECT size_label, COUNT(*) AS available\nFROM rental_skates\nWHERE maintenance_due > CURRENT_DATE AND checked_out_at IS NULL\nGROUP BY size_label\nORDER BY size_label;"
+  },
+  {
+    "id": "N39",
+    "kind": "sql",
+    "value": "WITH daily AS (\n    SELECT line_name, run_day, SUM(good_pieces) AS accepted, SUM(all_pieces) AS produced\n    FROM tile_kiln_runs\n    GROUP BY line_name, run_day\n),\nratios AS (\n    SELECT line_name, run_day, ROUND(100.0 * accepted / NULLIF(produced, 0), 1) AS yield_pct\n    FROM daily\n)\nSELECT line_name, run_day, yield_pct,\n       yield_pct - LAG(yield_pct) OVER (PARTITION BY line_name ORDER BY run_day) AS change_points\nFROM ratios\nORDER BY line_name, run_day;"
+  },
+  {
+    "id": "N40",
+    "kind": "sql",
+    "value": "SELECT lesson_title AS \"Atelier\", room_name AS \"Salle\", seats_left AS \"Places\"\nFROM weekend_program\nWHERE language_code = 'fr' AND seats_left > 0\nORDER BY starts_at, lesson_title;"
+  },
+  {
+    "id": "N41",
+    "kind": "template",
+    "value": "{{.Reader}}，你好！\n\n你预约的《{{.Title}}》已经送到{{.Branch}}。我们会为你保留到{{.HoldUntil}}，到馆后请在一楼服务台取书。\n\n祝阅读愉快！\n{{.LibraryName}}"
+  },
+  {
+    "id": "N42",
+    "kind": "template",
+    "value": "Morning brief · {{.Day}}\n{{range .Headlines}}— {{.Section}} | {{.Title}}\n{{else}}It's a quiet morning. Our next edition arrives tomorrow.\n{{end}}"
+  },
+  {
+    "id": "N43",
+    "kind": "template",
+    "value": "本周共收到 {{len .Entries}} 份社团作品。{{if .OpeningDate}}展览将于 {{.OpeningDate}} 开幕。{{end}}\n策展人寄语\n{{.CuratorNote}}"
+  },
+  {
+    "id": "N44",
+    "kind": "template",
+    "value": "Hello {{.FirstName}},\n\nYour pottery class starts at {{.StartTime}} in {{.Room}}. {{with .SupplyList}}Please bring {{.}}.{{else}}All materials are included.{{end}}\n\nSee you there,\n{{.Instructor}}"
+  },
+  {
+    "id": "N45",
+    "kind": "template",
+    "value": "周末市集 · 摊位安排\n{{range $area, $stalls := .ByArea}}\n【{{$area}}】\n{{range $stalls}}  {{.Number}}  {{.Name}}（{{.Category}}）\n{{end}}{{end}}"
+  },
+  {
+    "id": "N46",
+    "kind": "template",
+    "value": "{{.Project}} / edition {{.Issue}}\nPrint run {{printf \"%d\" .Copies}} copies\nEstimated unit cost £{{printf \"%.2f\" .UnitPrice}}\n{{if .ProofReady}}The paper proof is ready for review.{{else}}We'll send a note when the proof arrives.{{end}}"
+  },
+  {
+    "id": "N47",
+    "kind": "template",
+    "value": "{{.Name}} 様\n\n{{.Month}}のレッスン予定をお知らせします。\n{{range .Lessons}}・{{.Date}}　{{.Time}}　{{.Course}}\n{{end}}\n会場は{{.Venue}}です。"
+  },
+  {
+    "id": "N48",
+    "kind": "template",
+    "value": "{{if eq .Locale \"fr\"}}Bonjour {{.Guest}}, votre table est prête.{{else}}Welcome, {{.Guest}}. Your table is ready.{{end}}\n{{.Restaurant}} · {{.TerraceName}}"
+  },
+  {
+    "id": "N49",
+    "kind": "template",
+    "value": "晨跑小队第 {{.Week}} 周记录\n{{range .Runs}}{{.Day}}　{{printf \"%.1f\" .Distance}} 公里　{{.Weather}}\n{{end}}\n{{if gt .Total 0.0}}本周累计 {{printf \"%.1f\" .Total}} 公里。{{end}}"
+  },
+  {
+    "id": "N50",
+    "kind": "template",
+    "value": "Dear {{.Member}},\n\n{{with .Membership}}Your {{.Tier}} membership runs through {{.EndDate}}. You have {{.VisitsLeft}} guest passes left.{{end}}\n\nThanks for spending the season with us at {{.ClubName}}."
+  },
+  {
+    "id": "N51",
+    "kind": "template",
+    "value": "{{- $show := .Exhibition -}}\n{{$show.Name}} · {{$show.City}}\n{{range $show.Works}}“{{.Title}}” by {{.Artist}}, {{.Year}}\n{{end}}\nCatalogue prepared by {{.Editor}}"
+  },
+  {
+    "id": "N52",
+    "kind": "template",
+    "value": "本周菜单（{{.WeekOf}} 起）\n{{range .Days}}{{.Weekday}}　{{.Soup}} / {{.Main}}{{if .Dessert}} / {{.Dessert}}{{end}}\n{{end}}\n{{with .Special}}主厨推荐　{{.}}{{end}}"
+  },
+  {
+    "id": "N53",
+    "kind": "template",
+    "value": "Salut {{.Prenom}} !\n\n{{if .IsSunny}}On se retrouve dehors, près de la fontaine.{{else}}Rendez-vous dans le hall du musée.{{end}} Le départ est prévu à {{.Heure}}.\n\nÀ bientôt,\n{{.Guide}}"
+  },
+  {
+    "id": "N54",
+    "kind": "template",
+    "value": "Packing list for {{.TripName}}\n{{range .Items}}[{{if .Packed}}x{{else}} {{end}}] {{.Name}} × {{.Count}}\n{{else}}No items have been added yet.\n{{end}}"
+  },
+  {
+    "id": "N55",
+    "kind": "template",
+    "value": "{{.StoreName}} 取货提醒\n订单 {{.OrderNumber}} 共有 {{.Pieces}} 件商品。\n{{if and .PickupDay .TimeSlot}}请在 {{.PickupDay}} 的 {{.TimeSlot}} 到 {{.Counter}} 取货。{{else}}到货后将另行通知取货时间。{{end}}"
+  },
+  {
+    "id": "N56",
+    "kind": "template",
+    "value": "La próxima sesión de {{.Curso}} será el {{.Dia}}.\n{{with .Lecturas}}Lecturas para esta semana\n{{range .}}• {{.Autor}}, «{{.Titulo}}»\n{{end}}{{end}}\nUn saludo de {{.Tutora}}"
+  },
+  {
+    "id": "N57",
+    "kind": "template",
+    "value": "Monthly studio notes\n{{range .Teams}}\n{{.Name | printf \"%s team\"}}\n{{range .Highlights}}  • {{.}}\n{{else}}  No updates this month.\n{{end}}{{end}}\nCompiled {{.PublishedOn}}"
+  },
+  {
+    "id": "N58",
+    "kind": "template",
+    "value": "{{.比赛名称}} 赛后速递\n{{.主队}} {{.主队得分}} 比 {{.客队得分}} {{.客队}}\n{{if eq .主队得分 .客队得分}}双方握手言和。{{else}}祝贺{{.获胜队}}！{{end}}"
+  },
+  {
+    "id": "N59",
+    "kind": "template",
+    "value": "{{define \"stop\"}}{{.Arrival}} — {{.Station}}{{with .Transfer}} (change for {{.}}){{end}}{{end}}Your journey to {{.Destination}}\n{{range .Stops}}{{template \"stop\" .}}\n{{end}}"
+  },
+  {
+    "id": "N60",
+    "kind": "template",
+    "value": "{{.Occasion}}에 초대합니다.\n\n날짜　{{.Date}}\n장소　{{.Place}}\n{{with .DressCode}}드레스 코드　{{.}}{{end}}\n\n{{.Host}} 드림"
+  },
+  {
+    "id": "N61",
+    "kind": "template",
+    "value": "亲爱的 {{ customer.nickname | default('朋友', true) }}，\n\n你本月在社区花园参与了 {{ hours }} 小时的志愿活动。{% if next_day %}下一次见面是 {{ next_day }}，欢迎带一位朋友同行。{% endif %}\n\n{{ garden.name }} 志愿者小组"
+  },
+  {
+    "id": "N62",
+    "kind": "template",
+    "value": "Editorial calendar / {{ month }}\n{% for story in stories %}\n{{ loop.index }}. {{ story.headline }} ({{ story.editor }})\n   Due {{ story.due | date('d M') }}\n{% else %}\nNo features scheduled.\n{% endfor %}"
+  },
+  {
+    "id": "N63",
+    "kind": "template",
+    "value": "{{#recipient}}Dear {{name}},{{/recipient}}\n\nYour parcel includes\n{{#items}}• {{label}} × {{quantity}}\n{{/items}}{{^items}}A printed gift voucher\n{{/items}}\nEnjoy the surprise!\n{{sender}}"
+  },
+  {
+    "id": "N64",
+    "kind": "template",
+    "value": "【{{brand}}】{{name}}，您在{{shop}}的眼镜已配好。营业时间为{{hours}}。{{#holiday}}节日期间营业时间另行公告。{{/holiday}}"
+  },
+  {
+    "id": "N65",
+    "kind": "template",
+    "value": "Handmade in {{ collection.town | capitalize }}\n{% for piece in collection.pieces limit: 4 %}{{ piece.name }} — {{ piece.material }}\n{% endfor %}\n{% if collection.season %}Part of our {{ collection.season }} collection.{% endif %}"
+  },
+  {
+    "id": "N66",
+    "kind": "template",
+    "value": "Boletín de {{ barrio }}\n{% for noticia in noticias %}\n{{ noticia.titulo | upper }}\n{{ noticia.resumen | truncate(140) }}\n{% endfor %}\nRedacción de {{ equipo }}"
+  },
+  {
+    "id": "N67",
+    "kind": "template",
+    "value": "{{#if seminar.online}}Online seminar{{else}}Meet us at {{seminar.venue}}{{/if}}\n{{seminar.title}} with {{seminar.speaker}}\n{{#each seminar.sessions}}• {{day}} at {{start}} — {{topic}}\n{{/each}}"
+  },
+  {
+    "id": "N68",
+    "kind": "template",
+    "value": "{{ site.title }} 读者来信\n{% for letter in letters %}\n第 {{ forloop.counter }} 封 · {{ letter.city }}\n{{ letter.excerpt|truncatechars:80 }}\n{% empty %}\n这一期还没有来信。\n{% endfor %}"
+  },
+  {
+    "id": "N69",
+    "kind": "template",
+    "value": "Hello ${traveler.firstName},\n\nYou’re booked for ${tour.name} on ${tour.day}. The group meets by ${meetingPoint} at ${startTime}.\n\nSafe travels,\n${officeName}"
+  },
+  {
+    "id": "N70",
+    "kind": "template",
+    "value": "{{concert_name}} — feuille de salle\n{{#program}}{{composer}} · {{title}} ({{minutes}} min)\n{{/program}}\n{{#intermission}}Entracte de {{duration}} minutes.{{/intermission}}\nBonne soirée !"
+  },
+  {
+    "id": "N71",
+    "kind": "template",
+    "value": "{% assign featured = page.books | first %}\n今週の一冊は『{{ featured.title }}』です。\n著者　{{ featured.author }}\n{{ featured.summary | truncate: 90 }}"
+  },
+  {
+    "id": "N72",
+    "kind": "template",
+    "value": "Guten Morgen {{ person.vorname }},\n\n{% if reisen | length > 0 %}Deine nächsten Fahrten\n{% for fahrt in reisen %}{{ fahrt.tag }} — {{ fahrt.ziel }}\n{% endfor %}{% else %}Für diese Woche ist keine Fahrt geplant.{% endif %}\n\nViele Grüße aus {{ stadt }}"
+  },
+  {
+    "id": "N73",
+    "kind": "template",
+    "value": "{guestName}，你报名的{workshopName}将于{startDate}在{location}举行。请提前{minutes}分钟入场，座位号为{seatLabel}。"
+  },
+  {
+    "id": "N74",
+    "kind": "template",
+    "value": "{count, plural, =0 {No articles in this issue yet.} one {One article is ready for review.} other {# articles are ready for review.}}\nEdited by {editorName}"
+  },
+  {
+    "id": "N75",
+    "kind": "template",
+    "value": "本期新上架\n{{#each shelves}}\n{{name}}\n{{#each books}}『{{title}}』 {{author}}{{#unless @last}}、{{/unless}}{{/each}}\n{{/each}}\n更新至 {{editionDate}}"
+  },
+  {
+    "id": "N76",
+    "kind": "template",
+    "value": "{{ festival.name }}\n{% for stage in stages %}\n{{ stage.name | title }}\n{% for slot in stage.slots %}{{ slot.time }}   {{ slot.act }}\n{% endfor %}\n{% endfor %}\nGates open at {{ gates_open }}."
+  },
+  {
+    "id": "N77",
+    "kind": "template",
+    "value": "Ciao {{ nome }}, il tuo abbonamento a {{ rivista }} comprende {{ numeri }} uscite. Riceverai il prossimo numero a {{ mese }}.\n\nLa redazione"
+  },
+  {
+    "id": "N78",
+    "kind": "template",
+    "value": "【${station}】明天预计${forecast}，气温${low}～${high}℃。日出时间为${sunrise}，适合观景的地点有${lookouts}。"
+  },
+  {
+    "id": "N79",
+    "kind": "template",
+    "value": "{{#week}}Week of {{start}}\n{{#milestones}}• {{title}} — {{owner}} ({{status}})\n{{/milestones}}{{^milestones}}Nothing due this week.\n{{/milestones}}{{/week}}\nNext planning meeting {{nextMeeting}}"
+  },
+  {
+    "id": "N80",
+    "kind": "template",
+    "value": "Olá, {{ participante.nome }}!\n\n{% if concluido %}Parabéns pela conclusão de {{ oficina.titulo }}!{% else %}Ainda temos {{ encontros }} encontros de {{ oficina.titulo }} pela frente.{% endif %}\nAté breve,\n{{ equipe }}"
+  }
+]
