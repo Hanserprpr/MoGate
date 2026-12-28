@@ -400,7 +400,8 @@ function SiteCard(p: CardProps) {
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="mr-auto text-[13px] font-medium">运行状态</span>
             {!!s.web?.access_log && <Badge>访问日志</Badge>}
-            {!!(s.web?.cache?.ttl || s.routes?.some((r) => r.policy?.cache?.ttl)) && <Badge>缓存</Badge>}
+            {!!(s.web?.cache?.smart_ttl || s.routes?.some((r) => r.policy?.cache?.smart_ttl)) && <Badge>智能缓存</Badge>}
+            {!!(s.web?.cache?.ttl || s.routes?.some((r) => r.policy?.cache?.ttl)) && <Badge>固定缓存</Badge>}
             <SiteLogs {...p} />
             <Button small variant="ghost" icon={Activity} aria-label={`运行详情 ${s.name}`} onClick={p.onRuntime}>运行详情</Button>
           </div>

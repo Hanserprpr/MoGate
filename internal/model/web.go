@@ -156,7 +156,9 @@ type Compression struct {
 }
 
 type ProxyCache struct {
-	TTL      int    `json:"ttl"` // seconds, zero explicitly disables inherited caching
+	// Both zero disables inheritance. Older nodes see TTL=0 for smart caches.
+	TTL      int    `json:"ttl"`
+	SmartTTL int    `json:"smart_ttl,omitempty"` // upper bound in seconds, requires explicit origin freshness
 	Stale    int    `json:"stale,omitempty"`
 	Key      string `json:"key,omitempty"`
 	MaxMB    int    `json:"max_mb,omitempty"`

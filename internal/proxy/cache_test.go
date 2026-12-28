@@ -70,9 +70,9 @@ func TestWebPurgeDuringFill(t *testing.T) {
 	site.Web = &model.WebConfig{HTTPPolicy: model.HTTPPolicy{Cache: &model.ProxyCache{TTL: 60}}}
 	load(t, m, site)
 	c := (*m.routes.Load())[endpoint{port: site.ListenPort}].only.policy.cache
-	_, _, gen := c.lookup("inflight")
+	lookup := c.lookup(t.Context(), "inflight")
 	resp := &http.Response{StatusCode: 200, ContentLength: 5, Header: http.Header{}, Body: io.NopCloser(strings.NewReader("value"))}
-	c.capture(resp, "inflight", gen)
+	c.capture(resp, "inflight", &lookup)
 	m.SiteCache(site.ID, true)
 	if _, err := io.Copy(io.Discard, resp.Body); err != nil {
 		t.Fatal(err)

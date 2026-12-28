@@ -1,6 +1,6 @@
 import { Select } from './Select'
 import { useQuery } from '../lib/hooks'
-import { isStatusReturn } from '../lib/web'
+import { cacheError, isStatusReturn } from '../lib/web'
 import type { AppGateway, HeaderRule, HTTPPolicy, ProxyOptions, Rewrite, VariableMap, WebConfig } from '../lib/web'
 import { Amount, Conditions, Disclosure, RedirectCode, Rules, Tokens } from './WebControls'
 import { Field, FieldGroup, NumberInput, Switch } from './ui'
@@ -108,14 +108,37 @@ function ProxyFields({ value: p, patch }: GroupProps<ProxyOptions>) {
 
 function ResponseFields({ value: p, patch, local }: GroupProps<HTTPPolicy> & { local?: boolean }) {
   const { compression: cp, cache } = p
+  const smart = cache?.smart_ttl != null
+  const mode = !cache ? (local ? 'inherit' : 'off') : smart ? 'smart' : cache.ttl === 0 ? 'off' : 'fixed'
+  const changeCache = (choice: string) => {
+    if (choice === 'inherit' || choice === 'off') {
+      patch({ cache: local && choice === 'off' ? { ttl: 0 } : undefined })
+      return
+    }
+    const seconds = cache?.smart_ttl || cache?.ttl || 60
+    patch({ cache: { ...cache, ttl: choice === 'fixed' ? seconds : 0, smart_ttl: choice === 'smart' ? seconds : undefined } })
+  }
   return (
     <>
-      <Disclosure title="代理缓存" active={!!cache} hint="仅缓存符合条件的匿名 GET 响应，缓存独立保存在各节点内存中。">
-        <Switch label={local ? '单独配置此路径的缓存' : '启用代理缓存'} showLabel checked={!!cache} onChange={(v) => patch({ cache: v ? { ttl: 60 } : undefined })} />
-        {cache && (
+      <Disclosure title="代理缓存" active={!!cache} hint={smart ? '智能缓存仅保存源站明确给出有效期的匿名 GET 响应。' : '仅用于可公开共享的匿名 GET 响应。各节点独立使用内存缓存。'}>
+        <Field label={local ? '此路径的缓存策略' : '站点缓存策略'} hint={
+          mode === 'smart' ? '按源站的 s-maxage、max-age 或 Expires 决定有效期。未声明有效期时不缓存，相同请求可合并回源。'
+          : mode === 'fixed' ? '源站未声明有效期时使用下方时长。源站要求更短的有效期或禁止缓存时，遵循源站设置。'
+          : mode === 'inherit' ? '沿用站点的缓存策略和容量。' : '每次请求都回源。'
+        }>
+          <Select value={mode} onValue={changeCache}>
+            {local && <option value="inherit">沿用站点设置</option>}
+            <option value="off">关闭代理缓存</option>
+            <option value="smart">智能缓存</option>
+            <option value="fixed">固定有效期</option>
+          </Select>
+        </Field>
+        {cache && mode !== 'off' && (
           <>
             <div className="grid gap-3 sm:grid-cols-2">
-              <Amount label="有效期（秒）" value={cache.ttl} max={31536000} hint="设为 0 关闭缓存。" onChange={(ttl) => patch({ cache: { ...cache, ttl } })} />
+              <Amount label={smart ? '有效期上限（秒）' : '有效期（秒）'} value={cache.smart_ttl ?? cache.ttl}
+                min={1} max={31536000} placeholder="1–31536000" error={cacheError(cache)}
+                onChange={(seconds) => patch({ cache: smart ? { ...cache, smart_ttl: seconds } : { ...cache, ttl: seconds || NaN } })} />
               <Amount label="上游故障时可延用（秒）" value={cache.stale} max={604800} onChange={(stale) => patch({ cache: { ...cache, stale } })} />
               <Amount label="总容量（MiB）" value={cache.max_mb} max={512} placeholder="默认 32" onChange={(max_mb) => patch({ cache: { ...cache, max_mb } })} />
               <Amount label="单个响应上限（KiB）" value={cache.object_kb} max={16384} placeholder="默认 1024" onChange={(object_kb) => patch({ cache: { ...cache, object_kb } })} />

@@ -3,6 +3,7 @@ package proxy
 import (
 	"bytes"
 	"container/list"
+	"context"
 	"fmt"
 	"io"
 	"net/http"
@@ -30,6 +31,7 @@ type responseCache struct {
 	lru        list.List
 	items      map[string]*list.Element
 	generation uint64
+	fills      map[string]chan struct{}
 }
 
 type cacheEntry struct {
@@ -75,25 +77,69 @@ func (c *responseCache) store(entry *cacheEntry, generation uint64) {
 	c.items[entry.key] = c.lru.PushFront(entry)
 }
 
-func (c *responseCache) lookup(key string) (fresh, stale *cacheEntry, gen uint64) {
+type cacheLookup struct {
+	fresh, stale *cacheEntry
+	gen          uint64
+	finish       func()
+}
+
+func (l *cacheLookup) release() {
+	if l.finish != nil {
+		l.finish()
+	}
+}
+
+// Only wait for a complete, cacheable entry. Never hand out the leader's
+// response directly: it may be private, partial or a streaming response.
+func (c *responseCache) lookup(ctx context.Context, key string) cacheLookup {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	l := cacheLookup{gen: c.generation}
+	if done := c.fills[key]; done != nil {
+		c.mu.Unlock()
+		select {
+		case <-done:
+		case <-ctx.Done():
+		case <-time.After(time.Second):
+		}
+		c.mu.Lock()
+		// A purge separates both the old writer and its waiters from new fills.
+		if ctx.Err() != nil || l.gen != c.generation {
+			return l
+		}
+	}
 	if el := c.items[key]; el != nil {
 		entry := el.Value.(*cacheEntry)
 		now := time.Now()
 		if now.Before(entry.expires) {
 			c.stats.Hits++
 			c.lru.MoveToFront(el)
-			return entry, nil, c.generation
+			l.fresh = entry
+			return l
 		}
 		if now.Before(entry.until) {
-			stale = entry
+			l.stale = entry
 		} else {
 			c.remove(el)
 		}
 	}
 	c.stats.Misses++
-	return nil, stale, c.generation
+	if c.cfg.SmartTTL > 0 && len(c.fills) < 1024 && c.fills[key] == nil {
+		if c.fills == nil {
+			c.fills = make(map[string]chan struct{})
+		}
+		done := make(chan struct{})
+		c.fills[key] = done
+		l.finish = func() {
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			if c.fills[key] == done {
+				delete(c.fills, key)
+				close(done)
+			}
+		}
+	}
+	return l
 }
 
 // A fresh non-error response, even a private one or a 404, supersedes
@@ -133,6 +179,17 @@ func (r *route) retainCaches(old *route) {
 	}
 }
 
+func (c *responseCache) clearLocked() {
+	clear(c.items)
+	for _, done := range c.fills {
+		close(done)
+	}
+	clear(c.fills)
+	c.lru.Init()
+	c.generation++
+	c.stats = CacheStats{}
+}
+
 func (m *Manager) SiteCache(siteID string, clearAll bool) CacheStats {
 	seen := make(map[*responseCache]bool)
 	var stats CacheStats
@@ -144,10 +201,7 @@ func (m *Manager) SiteCache(siteID string, clearAll bool) CacheStats {
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		if clearAll {
-			clear(c.items)
-			c.lru.Init()
-			c.generation++
-			c.stats = CacheStats{}
+			c.clearLocked()
 		}
 		stats.Entries += c.lru.Len()
 		stats.Bytes += c.stats.Bytes
@@ -183,10 +237,18 @@ func cacheKey(req *http.Request, s *requestState, site model.Site) string {
 			return ""
 		}
 	}
-	for _, line := range req.Header.Values("Cache-Control") {
-		lower := strings.ToLower(line)
-		if strings.Contains(lower, "no-cache") || strings.Contains(lower, "no-store") || strings.Contains(lower, "max-age=0") {
+	// Neither a request header rewrite nor an unsupported client freshness
+	// constraint should cause smart mode to serve an unwanted cached copy.
+	if c.cfg.SmartTTL > 0 {
+		if requiresOrigin(s.request.Header) || requiresOrigin(req.Header) {
 			return ""
+		}
+	} else {
+		for _, line := range req.Header.Values("Cache-Control") {
+			lower := strings.ToLower(line)
+			if strings.Contains(lower, "no-cache") || strings.Contains(lower, "no-store") || strings.Contains(lower, "max-age=0") {
+				return ""
+			}
 		}
 	}
 	suffix, err := s.vars.expand(c.cfg.Key)
@@ -218,6 +280,9 @@ func cacheKey(req *http.Request, s *requestState, site model.Site) string {
 }
 
 func cacheTTL(h http.Header, cfg model.ProxyCache) (ttl, stale, age int) {
+	if cfg.SmartTTL > 0 {
+		return smartCacheTTL(h, cfg, time.Now())
+	}
 	ttl, stale = cfg.TTL, cfg.Stale
 	age, err := strconv.Atoi(h.Get("Age"))
 	if err != nil && h.Get("Age") != "" || age < 0 || age > 31536000 {
@@ -256,7 +321,11 @@ func cacheTTL(h http.Header, cfg model.ProxyCache) (ttl, stale, age int) {
 	return ttl, stale, age
 }
 
-func (c *responseCache) capture(resp *http.Response, key string, gen uint64) {
+func (c *responseCache) capture(resp *http.Response, key string, l *cacheLookup) {
+	// A request that timed out waiting must not overwrite a concurrent fill.
+	if c.cfg.SmartTTL > 0 && l.finish == nil {
+		return
+	}
 	limit := min(c.cfg.ObjectKB<<10, c.cfg.MaxMB<<20)
 	h := resp.Header
 	if resp.StatusCode != 200 || resp.ContentLength > int64(limit) || len(h.Values("Set-Cookie")) != 0 || h.Get("Content-Range") != "" ||
@@ -302,7 +371,8 @@ func (c *responseCache) capture(resp *http.Response, key string, gen uint64) {
 		}
 	}
 	entry.size = int64(size)
-	resp.Body = &cacheBody{ReadCloser: resp.Body, limit: limit, commit: func(data []byte) {
+	gen := l.gen
+	resp.Body = &cacheBody{ReadCloser: resp.Body, limit: limit, finish: l.finish, commit: func(data []byte) {
 		if resp.ContentLength >= 0 && int64(len(data)) != resp.ContentLength || len(resp.Trailer) > 0 {
 			return
 		}
@@ -310,6 +380,7 @@ func (c *responseCache) capture(resp *http.Response, key string, gen uint64) {
 		entry.size += int64(len(data))
 		c.store(entry, gen)
 	}}
+	l.finish = nil // the body now owns completion until EOF, error or Close
 }
 
 type cacheBody struct {
@@ -317,6 +388,14 @@ type cacheBody struct {
 	data   bytes.Buffer
 	limit  int
 	commit func([]byte)
+	finish func()
+}
+
+func (b *cacheBody) Close() error {
+	if b.finish != nil {
+		b.finish()
+	}
+	return b.ReadCloser.Close()
 }
 
 func (b *cacheBody) Read(p []byte) (int, error) {
@@ -331,6 +410,10 @@ func (b *cacheBody) Read(p []byte) (int, error) {
 				b.commit(b.data.Bytes())
 				b.commit = nil
 			}
+		}
+		if b.finish != nil && (err != nil || b.commit == nil) {
+			b.commit = nil
+			b.finish()
 		}
 	}
 	return n, err

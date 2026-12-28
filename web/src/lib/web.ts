@@ -65,7 +65,7 @@ export interface HTTPPolicy {
   auth?: { url: string; timeout_sec?: number; copy_headers?: string[] }
   proxy?: ProxyOptions
   compression?: { gzip?: boolean; brotli?: boolean; level?: number; min_bytes?: number; types?: string[] }
-  cache?: { ttl: number; stale?: number; key?: string; max_mb?: number; object_kb?: number }
+  cache?: { ttl: number; smart_ttl?: number; stale?: number; key?: string; max_mb?: number; object_kb?: number }
 }
 
 export interface WebConfig extends HTTPPolicy {
@@ -201,8 +201,17 @@ export function isStatusReturn(rule: Rewrite) {
   return rule.nginx_return && (rule.code === 403 || rule.code === 404)
 }
 
+export function cacheError(cache?: HTTPPolicy['cache']): string | undefined {
+  if (!cache || (cache.ttl === 0 && cache.smart_ttl == null)) return
+  if (cache.smart_ttl != null && cache.ttl !== 0) return '智能缓存与固定缓存有效期不能同时设置'
+  const seconds = cache.smart_ttl ?? cache.ttl
+  if (!Number.isInteger(seconds) || seconds < 1 || seconds > 31536000) return '缓存时长应为 1 到 31536000 之间的整数秒'
+}
+
 export function policyError(p?: HTTPPolicy): string | false {
   if (!p) return false
+  const error = cacheError(p.cache)
+  if (error) return error
   if ([...p.request_headers ?? [], ...p.response_headers ?? []].some((h) => !h.name.trim())) return '请填写请求头和响应头名称'
   if (p.rewrites?.some((r) => isStatusReturn(r) && !r.when?.length)) return '返回 403 或 404 至少需要一个匹配条件'
   if (p.rewrites?.some((r) => (!r.pattern && !r.set?.length && !r.nginx_return) || (!r.replacement && !r.set?.length && !isStatusReturn(r)) || r.set?.some((a) => !a.name) || r.when?.some((c) => !c.source))) return '请补全重写表达式、目标和匹配条件'

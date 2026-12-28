@@ -130,13 +130,15 @@ func (g gatewayTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		}
 		return nil, errRequestHeaders
 	}
-	var stale *cacheEntry
-	var gen uint64
+	var lookup cacheLookup
 	key := cacheKey(req, s, g.r.site)
 	if key != "" {
-		var hit *cacheEntry
-		hit, stale, gen = p.cache.lookup(key)
-		if hit != nil {
+		lookup = p.cache.lookup(req.Context(), key)
+		defer lookup.release()
+		if err := req.Context().Err(); err != nil {
+			return nil, err
+		}
+		if hit := lookup.fresh; hit != nil {
 			s.cache = "HIT"
 			return hit.response(req), nil
 		}
@@ -184,8 +186,8 @@ func (g gatewayTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		}
 		req = out
 	}
-	if stale != nil && req.Context().Err() == nil {
-		if p.cache.staleResponse(stale, retryable(resp, err), gen) {
+	if stale := lookup.stale; stale != nil && req.Context().Err() == nil {
+		if p.cache.staleResponse(stale, retryable(resp, err), lookup.gen) {
 			if resp != nil {
 				resp.Body.Close()
 			}
@@ -197,7 +199,7 @@ func (g gatewayTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		return nil, err
 	}
 	if key != "" {
-		p.cache.capture(resp, key, gen)
+		p.cache.capture(resp, key, &lookup)
 	}
 	return resp, nil
 }

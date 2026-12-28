@@ -188,6 +188,8 @@ Site 对象：
 - 条件拒绝可使用 `{"nginx_return":true,"code":403,"pattern":"","replacement":"","when":[{"source":"$uri","op":"eq","value":"/private"}]}`。状态码限 403、404，至少提供一个条件。目标和表达式留空，省略 `drop_query`、`rematch` 和 `ignore_case`。
 - `routes[].policy.access_log_off: true` 关闭选中路径的访问日志。`web.access_log.limit_client_fields: true` 使结构化日志省略自定义模板未引用的访客 IP、查询参数和用户代理。
 
+站点 `web.cache` 和路径 `routes[].policy.cache` 支持固定有效期和智能缓存。`ttl` 与 `smart_ttl` 均为 0 到 31536000 的整数秒，最多一个为正值。原有 `{"ttl":300}` 保留固定有效期策略。`{"ttl":0,"smart_ttl":300}` 仅在源站明确声明有效期时缓存，剩余有效期上限为 300 秒。站点默认关闭，路径省略 `cache` 时继承，显式传 `{"ttl":0}` 时关闭。使用智能缓存前应先升级主控及对应节点，忽略新字段的旧节点会按 `ttl: 0` 关闭缓存。详见[缓存策略与限制](WEB_GATEWAY.md#错误页压缩和缓存)。
+
 站点 `web` 和路径 `policy` 的 `error_pages` 可使用 `{"code":502,"named":"@unavailable","status":503}`。目标必须是返回固定 400–599 响应的命名路径。路径的 `status_body` 和 `status_content_type` 指定固定正文和媒体类型。设置 `intercept_errors: "off"` 可透传上游业务错误，设置 `replace_error_pages: true` 可在当前路径整体替换上层错误规则。详见[错误响应示例](WEB_GATEWAY.md#错误页压缩和缓存)。
 
 网站通过 `web` 设置全站策略，通过 `routes[].policy` 设置路径级覆盖。PUT 省略 `web` 保留原值，提供对象时整体替换，`clear_web: true` 清空。访客 CA 写入 `web.client_ca_pem`，回源 TLS 写入 `web.origin_tls`。普通站点响应和脱敏备份只返回回源私钥的存在标记 `key_pem_set`。更换证书、信任设置、部署节点或增加 HTTPS 回源地址时，需重新提供 `key_pem`。

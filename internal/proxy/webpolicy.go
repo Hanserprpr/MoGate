@@ -181,14 +181,18 @@ func compilePolicy(p model.HTTPPolicy, names, mapNames map[string]bool) (*compil
 		}
 	}
 	if cache := p.Cache; cache != nil {
-		if cache.TTL < 0 || cache.TTL > 31536000 || cache.Stale < 0 || cache.Stale > 604800 ||
+		if cache.SmartTTL != 0 && cache.TTL != 0 {
+			return nil, fmt.Errorf("智能缓存与固定缓存有效期不能同时设置")
+		}
+		if cache.TTL < 0 || cache.TTL > 31536000 || cache.SmartTTL < 0 || cache.SmartTTL > 31536000 ||
+			cache.Stale < 0 || cache.Stale > 604800 ||
 			cache.MaxMB < 0 || cache.MaxMB > 512 || cache.ObjectKB < 0 || cache.ObjectKB > 16384 {
 			return nil, fmt.Errorf("代理缓存参数超出范围")
 		}
 		if err := checkTemplate(cache.Key, names, 0); err != nil {
 			return nil, err
 		}
-		if cache.TTL > 0 {
+		if cache.TTL > 0 || cache.SmartTTL > 0 {
 			c.cache = newResponseCache(*cache)
 		}
 	}
