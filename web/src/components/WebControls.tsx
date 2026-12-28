@@ -1,3 +1,4 @@
+import { Select } from './Select'
 import { ArrowDown, ArrowUp, ChevronRight, Plus, Trash2 } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
 import type { Condition } from '../lib/web'
@@ -108,11 +109,11 @@ export function Conditions({ value, onChange }: { value?: Condition[]; onChange:
         <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_8rem_minmax(0,1fr)]">
           <Field label="变量或模板" required><input className="input num" value={c.source} onChange={(e) => patch({ source: e.target.value })} /></Field>
           <Field label="比较方式">
-            <select className="input" value={c.op} onChange={(e) => patch({ op: e.target.value as Condition['op'] })}>
+            <Select value={c.op} onValue={(choice) => patch({ op: choice as Condition['op'] })}>
               <option value="eq">等于</option><option value="ne">不等于</option><option value="prefix">前缀</option>
               <option value="regex">正则</option><option value="iregex">正则忽略大小写</option>
               <option value="nregex">正则不匹配</option><option value="niregex">正则不匹配（忽略大小写）</option>
-            </select>
+            </Select>
           </Field>
           <Field label="匹配值"><input className="input num" value={c.value} onChange={(e) => patch({ value: e.target.value })} /></Field>
         </div>
@@ -124,11 +125,11 @@ export function Conditions({ value, onChange }: { value?: Condition[]; onChange:
 export function RedirectCode({ value, onChange, internal }: { value?: number; onChange: (n: number) => void; internal?: boolean }) {
   return (
     <Field className={cx(!internal && 'sm:max-w-44')} label={internal ? '重写方式' : '跳转状态码'}>
-      <select className="input" value={value ?? 0} onChange={(e) => onChange(+e.target.value)}>
+      <Select value={value ?? 0} onValue={(choice) => onChange(+choice)}>
         {internal && <option value={0}>内部重写</option>}
         <option value={301}>301 永久</option><option value={302}>302 临时</option>
         <option value={307}>307 保留方法</option><option value={308}>308 永久保留方法</option>
-      </select>
+      </Select>
     </Field>
   )
 }

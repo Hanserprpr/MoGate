@@ -1,3 +1,4 @@
+import { Select } from './Select'
 import { CircleAlert, FileUp, KeyRound, Link2Off, Search, ShieldCheck, type LucideIcon } from 'lucide-react'
 import { useId, useState, type ReactNode } from 'react'
 import { COMMON_COUNTRIES, COUNTRIES } from '../lib/countries'
@@ -157,13 +158,13 @@ export function PowFields({ value: p, onChange, errors }: { value: BotChallengeC
   return (
     <>
       <Field label="验证模式">
-        <select className="input" value={p.mode} onChange={(e) => onChange({ mode: e.target.value as BotChallengeConfig['mode'] })}>
+        <Select value={p.mode} onValue={(choice) => onChange({ mode: choice as BotChallengeConfig['mode'] })}>
           {CHALLENGE_MODES.map((m) => (
             <option key={m.value} value={m.value}>
               {m.label}
             </option>
           ))}
-        </select>
+        </Select>
       </Field>
       <div className="flex items-center justify-between gap-4">
         <span>
@@ -582,19 +583,19 @@ export function GatewayFields({ value, errors, onChange }: GatewayProps) {
         </div>
         <div className="grid gap-4 sm:grid-cols-[2fr_3fr]">
           <Field label="X-Frame-Options">
-            <select className="input" value={s.x_frame_options} onChange={(e) => headers({ x_frame_options: e.target.value as typeof s.x_frame_options })}>
+            <Select value={s.x_frame_options} onValue={(choice) => headers({ x_frame_options: choice as typeof s.x_frame_options })}>
               <option>SAMEORIGIN</option>
               <option>DENY</option>
               <option value="">关闭</option>
-            </select>
+            </Select>
           </Field>
           <Field label="Referrer-Policy" className="min-w-0">
-            <select className="input" value={s.referrer_policy} onChange={(e) => headers({ referrer_policy: e.target.value })}>
+            <Select value={s.referrer_policy} onValue={(choice) => headers({ referrer_policy: choice })}>
               <option value="">关闭</option>
               {REFERRER_POLICIES.map((policy) => (
                 <option key={policy}>{policy}</option>
               ))}
-            </select>
+            </Select>
           </Field>
         </div>
         <Field label="Content-Security-Policy（CSP，选填）">

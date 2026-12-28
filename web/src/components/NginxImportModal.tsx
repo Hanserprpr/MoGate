@@ -1,3 +1,4 @@
+import { Select } from './Select'
 import { Info, Lock, ScanSearch, Upload } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { useAccess } from '../lib/access'
@@ -309,18 +310,18 @@ export function NginxImportModal({ nodes, onClose, onImported }: Props) {
           </div>
           <div className="flex flex-wrap items-start gap-3">
             <Field label="默认防护模式" className="min-w-40 flex-1">
-              <select className="input" value={mode} onChange={(e) => setMode(e.target.value === 'protect' ? 'protect' : 'observe')}>
+              <Select value={mode} onValue={(choice) => setMode(choice === 'protect' ? 'protect' : 'observe')}>
                 <option value="observe">观察模式（推荐）</option>
                 <option value="protect">防护模式</option>
-              </select>
+              </Select>
             </Field>
             {nodes.length > 0 && (
               <Field label="目标节点" className="min-w-36 flex-1">
-                <select className="input" value={nodeId} onChange={(e) => setNodeId(e.target.value)}>
+                <Select value={nodeId} onValue={setNodeId}>
                   <option value="">本机（主控）</option>
                   {nodes.map((node) => <option key={node.id} value={node.id}>{node.name || node.id}</option>)}
                   <option value="*">全网节点</option>
-                </select>
+                </Select>
               </Field>
             )}
             <div className="space-y-1">

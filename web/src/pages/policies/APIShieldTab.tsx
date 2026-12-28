@@ -1,3 +1,4 @@
+import { Select } from '../../components/Select'
 import { FileJson, Network, Upload } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { confirmDiscard } from '../../components/Feedback'
@@ -34,13 +35,13 @@ export function APIShieldTab() {
               <label htmlFor="api-site" className="text-[13px] font-medium text-ink-2">
                 防护站点
               </label>
-              <select id="api-site" className="input max-w-xs" disabled={saving} value={site.id} onChange={(e) => changeSite(e.target.value)}>
+              <Select id="api-site" className="max-w-xs" disabled={saving} value={site.id} onValue={changeSite}>
                 {list.items?.map((s) => (
                   <option key={s.id} value={s.id}>
                     {s.name || s.id}
                   </option>
                 ))}
-              </select>
+              </Select>
             </div>
             <SiteShield key={site.id} siteId={site.id} onDirty={setDirty} onSaving={setSaving} />
           </div>

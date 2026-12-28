@@ -1,3 +1,4 @@
+import { Select } from '../../components/Select'
 import { Ban, RefreshCw } from 'lucide-react'
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
@@ -73,9 +74,9 @@ export function SmartBanTab() {
           <div className="space-y-3 p-4">
             <div className="flex flex-wrap items-center gap-3">
               <h2 className="font-semibold">智能封禁</h2>
-              <select className="input min-w-0 sm:w-56!" aria-label="选择防护站点" value={site.id} onChange={(e) => { setId(e.target.value); setLimit(50); setSearch('') }}>
+              <Select className="min-w-0 sm:w-56!" aria-label="选择防护站点" value={site.id} onValue={(choice) => { setId(choice); setLimit(50); setSearch('') }}>
                 {items?.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
-              </select>
+              </Select>
               <Badge tone={active ? 'accent' : 'neutral'}>{active ? '防护中' : site.smart_ban ? '等待站点进入防护模式' : '未启用'}</Badge>
               {admin && writable && <Button className="ml-auto" variant={site.smart_ban ? 'default' : 'primary'} disabled={!!pending} loading={pending === 'toggle'} onClick={toggle}>{site.smart_ban ? '停用智能封禁' : '启用智能封禁'}</Button>}
             </div>

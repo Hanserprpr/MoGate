@@ -1,3 +1,4 @@
+import { Select } from '../../components/Select'
 import { Globe, ListFilter, Plus, Server, Trash2 } from 'lucide-react'
 import { useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
@@ -80,7 +81,7 @@ function ManualList() {
         />
         <p className="text-[13px] text-ink-2">{list === 'blacklist' ? '名单内的地址直接拦截' : '名单内的地址跳过全部检测'}</p>
         <div className="ml-auto flex flex-wrap gap-2 max-sm:w-full">
-          <select className="input sm:w-44!" aria-label="按生效范围筛选" value={scope} onChange={(e) => setScope(e.target.value)}>
+          <Select className="sm:w-44!" aria-label="按生效范围筛选" value={scope} onValue={setScope}>
             <option value="">全部范围</option>
             <option value="global">仅全局生效</option>
             {(sites ?? []).map((s) => (
@@ -88,7 +89,7 @@ function ManualList() {
                 {s.name}
               </option>
             ))}
-          </select>
+          </Select>
           <input type="search" className="input sm:w-52!" aria-label="搜索 IP 或备注" placeholder="搜索 IP 或备注" value={search} onChange={(e) => setSearch(e.target.value)} />
           <WriteOnly>
             <Button variant="primary" icon={Plus} onClick={() => setAdding(true)}>
@@ -229,13 +230,13 @@ function AddIP({ list, site, onClose, onSaved }: { list: ListType; site: string;
           </Field>
           <div className="grid gap-4 sm:grid-cols-2">
             <Field label="有效期">
-              <select className="input" value={f.duration} onChange={(e) => set({ duration: e.target.value })}>
+              <Select value={f.duration} onValue={(choice) => set({ duration: choice })}>
                 {DURATIONS.filter(([v]) => v !== '0' || admin || list === 'whitelist').map(([v, l]) => (
                   <option key={v} value={v}>
                     {l}
                   </option>
                 ))}
-              </select>
+              </Select>
             </Field>
             {f.duration === 'custom' && (
               <Field label="小时数" required error={err.hours}>

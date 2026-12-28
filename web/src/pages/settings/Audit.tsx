@@ -1,3 +1,4 @@
+import { Select } from '../../components/Select'
 import { ClipboardList, RefreshCw } from 'lucide-react'
 import { useState } from 'react'
 import { Async, Badge, Button, Empty, IconButton, Pagination, Panel, SkeletonRows } from '../../components/ui'
@@ -37,12 +38,12 @@ export function Audit() {
             setPage(1)
           }}
         />
-        <select
-          className="input sm:w-48!"
+        <Select
+          className="sm:w-48!"
           aria-label="按操作筛选"
           value={action}
-          onChange={(e) => {
-            setAction(e.target.value)
+          onValue={(choice) => {
+            setAction(choice)
             setPage(1)
           }}
         >
@@ -52,7 +53,7 @@ export function Audit() {
               {auditLabel(a)}
             </option>
           ))}
-        </select>
+        </Select>
       </div>
       <Async q={q} skeleton={<div className="p-5"><SkeletonRows /></div>}>
         {(d) =>

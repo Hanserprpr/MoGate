@@ -1,3 +1,4 @@
+import { Select } from './Select'
 import { BookOpen, Braces, Check, HardDrive, Play, Upload } from 'lucide-react'
 import { useRef, useState } from 'react'
 import { api, errorText } from '../lib/api'
@@ -146,10 +147,10 @@ export function OnboardingModal({ sites, onClose, onChanged }: { sites: Site[]; 
             <Button className="w-full" icon={Upload} onClick={() => setImportingNginx(true)}>从 Nginx 配置导入</Button>
             {demo && <Button className="w-full" onClick={() => next(demo)}>先用默认演示站点继续</Button>}
             {!!existing.length && <div className="flex gap-2">
-              <select aria-label="已有站点" className="input min-w-0" value={existingId} onChange={(e) => setExistingId(e.target.value)}>
+              <Select aria-label="已有站点" className="min-w-0" value={existingId} onValue={setExistingId}>
                 <option value="">选择已有站点</option>
                 {existing.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
-              </select>
+              </Select>
               <Button disabled={!existing.some((s) => s.id === existingId)} onClick={() => next(existing.find((s) => s.id === existingId))}>使用此站点</Button>
             </div>}
           </FieldGroup>

@@ -1,3 +1,4 @@
+import { Select } from '../components/Select'
 import { useSearchParams } from 'react-router-dom'
 import { Ban, Braces, EarthLock, FileLock2, Gauge, ListFilter, LockKeyhole, ShieldCheck, SlidersHorizontal, Users } from 'lucide-react'
 import { cx, Tabs } from '../components/ui'
@@ -60,13 +61,13 @@ export default function Policies() {
 
   return (
     <div className="grid items-start gap-4 lg:grid-cols-[13.5rem_1fr]">
-      <select aria-label="策略类型" className="input lg:hidden" value={value} onChange={(e) => choose(e.target.value)}>
+      <Select aria-label="策略类型" className="lg:hidden" value={value} onValue={choose}>
         {GROUPS.map((group) => (
           <optgroup key={group.label} label={group.label}>
             {group.items.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
           </optgroup>
         ))}
-      </select>
+      </Select>
       <nav aria-label="策略类型" className="card sticky top-18 max-h-[calc(100dvh-5.5rem)] divide-y divide-line overflow-y-auto max-lg:hidden">
         {GROUPS.map((group) => (
           <section key={group.label} className="space-y-1 p-2">

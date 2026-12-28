@@ -1,3 +1,4 @@
+import { Select } from '../../components/Select'
 import { useSites } from '../../components/SiteSelect'
 import { ArrowRight, FileLock2, Fingerprint, RefreshCw } from 'lucide-react'
 import { useState } from 'react'
@@ -119,13 +120,13 @@ function Previewer({ sites }: { sites: Site[] }) {
       actions={
         <div className="flex flex-wrap items-center gap-3">
           <Switch showLabel label="反调试" checked={antiDebug} onChange={setAntiDebug} />
-          <select aria-label="预览使用的站点" className="input w-auto! max-w-44" value={id} onChange={(e) => setSiteId(e.target.value)}>
+          <Select aria-label="预览使用的站点" className="w-auto! max-w-44" value={id} onValue={setSiteId}>
             {sites.map((s) => (
               <option key={s.id} value={s.id}>
                 {s.name}
               </option>
             ))}
-          </select>
+          </Select>
           <Button variant="primary" icon={RefreshCw} loading={!!pending} disabled={!html.trim()} onClick={generate}>
             生成实时动态密文
           </Button>

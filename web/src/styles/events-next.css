@@ -12,6 +12,14 @@
 .events-table .events-engine svg { flex-shrink: 0 }
 .events-table .events-target button { min-height: 20px }
 
+/* 触屏平板也使用系统选择器，同排输入框和操作按钮保持等高。 */
+@media (max-width: 767px), (pointer: coarse) {
+  .events-next .input, .events-filters > button, .events-tools > button {
+    min-height: 44px;
+  }
+  .events-next .input { font-size: 16px }
+}
+
 @container (max-width: 54rem) {
   .events-table.tbl, .events-table tbody { display: block }
   .events-table thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden }

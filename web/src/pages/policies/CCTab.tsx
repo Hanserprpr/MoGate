@@ -1,3 +1,4 @@
+import { Select } from '../../components/Select'
 import { Bot, Gauge, Pencil, Plus, Trash2 } from 'lucide-react'
 import { useState } from 'react'
 import { EngineNotice } from '../../components/EngineNotice'
@@ -232,13 +233,12 @@ function PowCard({ site: s, selected, onSelect, onEdit, onUpdate }: PowCardProps
         />
       </header>
       <Field label="验证模式" className="mt-3">
-        <select
-          className="input"
+        <Select
           value={pow.mode}
           disabled={readOnly || !!pending}
-          onChange={(e) => {
+          onValue={(choice) => {
             onSelect()
-            void change({ mode: e.target.value as BotChallengeConfig['mode'] }, '验证模式已更新')
+            void change({ mode: choice as BotChallengeConfig['mode'] }, '验证模式已更新')
           }}
         >
           {CHALLENGE_MODES.map((m) => (
@@ -246,7 +246,7 @@ function PowCard({ site: s, selected, onSelect, onEdit, onUpdate }: PowCardProps
               {m.label}
             </option>
           ))}
-        </select>
+        </Select>
       </Field>
       <dl className={cx('mt-3 space-y-2 text-[13px]', !pow.enabled && 'grayscale')}>
         <div className="flex items-center justify-between gap-3">
@@ -353,13 +353,13 @@ function CCForm({ rule, onClose, onSaved }: { rule: CCRule | null; onClose: () =
           <FieldGroup title="限流条件">
             <div className="grid gap-3 sm:grid-cols-2">
               <Field label="限流维度">
-                <select className="input" value={f.key_type} onChange={(e) => set({ key_type: e.target.value as KeyType, key_name: '' })}>
+                <Select value={f.key_type ?? 'ip'} onValue={(choice) => set({ key_type: choice as KeyType, key_name: '' })}>
                   {Object.entries(KEYS).map(([key, item]) => (
                     <option key={key} value={key}>
                       {item.label}
                     </option>
                   ))}
-                </select>
+                </Select>
               </Field>
               {f.key_type && f.key_type !== 'ip' && (
                 <div>

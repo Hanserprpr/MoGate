@@ -1,3 +1,4 @@
+import { Select } from './Select'
 import { Activity, Network, Pencil, Trash2 } from 'lucide-react'
 import { useAccess } from '../lib/access'
 import { api } from '../lib/api'
@@ -66,9 +67,9 @@ export function StreamForm({ site, onClose, onSaved }: { site: Site | 'new'; onC
               <DeploymentField value={f.node_id} onChange={(node_id) => set({ node_id })} />
               <div className="grid grid-cols-2 gap-3">
                 <Field label="协议">
-                  <select className="input" value={s.protocol} onChange={(e) => patch({ protocol: e.target.value as StreamConfig['protocol'] })}>
+                  <Select value={s.protocol} onValue={(choice) => patch({ protocol: choice as StreamConfig['protocol'] })}>
                     <option value="tcp">TCP</option><option value="udp" disabled={!!s.sni?.length}>UDP</option>
-                  </select>
+                  </Select>
                 </Field>
                 <Field label="监听端口" required error={err.port}>
                   <NumberInput min={1} max={65535} value={f.listen_port} onValue={(listen_port) => set({ listen_port })} />

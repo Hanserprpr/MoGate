@@ -1,3 +1,4 @@
+import { Select } from '../../components/Select'
 import { Activity, ChevronDown, Send } from 'lucide-react'
 import { SaveBar } from '../../components/SaveBar'
 import { Badge, Button, CopyButton, Field, NumberInput, Panel, Switch } from '../../components/ui'
@@ -77,10 +78,10 @@ export function Observability({ settings, onSaved }: { settings: FullSettings; o
             </div>
             <div className="grid gap-4 sm:grid-cols-2">
               <Field label="发送周期">
-                <select className="input" value={f.digest_schedule} onChange={(e) => set({ digest_schedule: e.target.value === 'weekly' ? 'weekly' : 'daily' })}>
+                <Select value={f.digest_schedule} onValue={(choice) => set({ digest_schedule: choice === 'weekly' ? 'weekly' : 'daily' })}>
                   <option value="daily">每日日报</option>
                   <option value="weekly">每周周报</option>
-                </select>
+                </Select>
               </Field>
               <Field label="发送时间（0–23 点）" error={form.errors.hour}>
                 <NumberInput min={0} max={23} value={f.digest_hour} onValue={(digest_hour) => set({ digest_hour })} />

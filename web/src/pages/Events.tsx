@@ -1,3 +1,4 @@
+import { Select } from '../components/Select'
 import { ArrowDown, ArrowUp, ChevronRight, Crosshair, RotateCw, ScrollText, Server, SlidersHorizontal, X } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import '../styles/events-next.css'
@@ -98,7 +99,7 @@ export default function Events() {
     <div className="events-next">
       <section className="card overflow-hidden" aria-label="攻击日志列表">
         <Filters get={get} update={update} badTime={badTime} reset={reset} />
-        <div className="flex min-h-12 flex-wrap items-center gap-2 border-y border-line px-3 py-2 sm:px-5">
+        <div className="events-tools flex min-h-12 flex-wrap items-center gap-2 border-y border-line px-3 py-2 sm:px-5">
           <span className="mr-auto flex flex-wrap items-center gap-x-3 text-[13px] text-ink-2 max-sm:w-full" role="status">
             {q.data && !badTime && <span>共 <strong className="num text-ink">{int(q.data.total)}</strong> 条</span>}
             {badTime ? '请调整查询范围' : q.loading ? '正在查询…' : arrived > 0 ? <span className="text-accent-text">收到 {arrived} 条新事件</span> : updatedAt && `更新于 ${updatedAt}`}
@@ -115,13 +116,13 @@ export default function Events() {
           <Button small icon={RotateCw} disabled={badTime || q.loading} loading={!badTime && q.loading && !!q.data} onClick={refresh}>
             {arrived > 0 ? '显示新事件' : '刷新'}
           </Button>
-          <select aria-label="每页条数" disabled={badTime} className="input w-auto! py-0.5! text-[13px]! md:min-h-7!" value={size} onChange={(e) => update({ size: e.target.value })}>
+          <Select aria-label="每页条数" disabled={badTime} className="w-auto! py-0.5! text-[13px] md:min-h-7" value={size} onValue={(choice) => update({ size: choice })}>
             {[20, 50, 100].map((n) => (
               <option key={n} value={n}>
                 {n} 条/页
               </option>
             ))}
-          </select>
+          </Select>
         </div>
         {!badTime && <Async
           q={{ ...q, reload: refresh }}
@@ -264,7 +265,7 @@ function Filters({ get, update, badTime, reset }: {
   )].filter(([,key]) => get(key))
   const select = (label: string, key: string, options: [string, string][]) => (
     <Field key={key} label={label} className="min-w-0">
-      <select className="input" value={get(key)} onChange={(e) => update({ [key]: e.target.value })}>
+      <Select value={get(key)} onValue={(choice) => update({ [key]: choice })}>
         <option value="">{key === 'node_id' ? '全部节点' : '全部' + label}</option>
         {/* 地址栏带入的值不在选项中时仍如实显示 */}
         {get(key) && !options.some(([v]) => v === get(key)) && <option value={get(key)}>{get(key)}</option>}
@@ -273,7 +274,7 @@ function Filters({ get, update, badTime, reset }: {
             {l}
           </option>
         ))}
-      </select>
+      </Select>
     </Field>
   )
   return (
@@ -282,11 +283,11 @@ function Filters({ get, update, badTime, reset }: {
         <TextFilter key={reset} label="关键词" placeholder="搜索 IP、URI、规则、载荷" value={get('q')} onCommit={(v) => update({ q: v })} />
         {select('站点', 'site_id', sites.map((s) => [s.id, s.name]))}
         <Field label="时间范围" className="min-w-0">
-          <select className="input" value={range} onChange={(e) => update({ range: e.target.value, ...(e.target.value === 'custom' ? {} : { start: '', end: '' }) })}>
+          <Select value={range} onValue={(choice) => update({ range: choice, ...(choice === 'custom' ? {} : { start: '', end: '' }) })}>
             <option value="">全部时间</option>
             {RANGES.map((r) => <option key={r.value} value={r.value}>{r.label}</option>)}
             <option value="custom">自定义时间</option>
-          </select>
+          </Select>
         </Field>
         <Button icon={SlidersHorizontal} aria-controls="events-advanced" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
           {expanded ? '收起筛选' : '更多筛选'}{active.length > 0 && <span className="num text-accent-text">{active.length}</span>}

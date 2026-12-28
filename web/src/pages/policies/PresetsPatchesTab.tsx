@@ -1,3 +1,4 @@
+import { Select } from '../../components/Select'
 import { PackageCheck, Plus, RefreshCw, ShieldCheck, Trash2 } from 'lucide-react'
 import { useState } from 'react'
 import { confirmAction } from '../../components/Feedback'
@@ -74,13 +75,11 @@ function PresetCard({ item, sites, onSaved }: { item: RulePreset; sites: Site[];
         )}
       </div>
       <Field label="生效站点">
-        <select
-          className="input"
+        <Select
           aria-label={`${name} 生效站点`}
           value={scope}
           disabled={readOnly || !!pending}
-          onChange={(e) => {
-            const next = e.target.value
+          onValue={(next) => {
             if (item.enabled) void save(true, next)
             else setScope(next)
           }}
@@ -92,7 +91,7 @@ function PresetCard({ item, sites, onSaved }: { item: RulePreset; sites: Site[];
               {s.name || s.id}
             </option>
           ))}
-        </select>
+        </Select>
       </Field>
     </article>
   )
@@ -235,11 +234,11 @@ function AddPatch({ onClose, onSaved }: { onClose: () => void; onSaved: () => vo
               <input className="input num" placeholder="CVE-2021-44228" value={f.cve} onChange={(e) => set({ cve: e.target.value })} />
             </Field>
             <Field label="严重程度">
-              <select className="input" value={f.severity} onChange={(e) => set({ severity: e.target.value })}>
+              <Select value={f.severity} onValue={(choice) => set({ severity: choice })}>
                 {Object.keys(levels).map((l) => (
                   <option key={l}>{l}</option>
                 ))}
-              </select>
+              </Select>
             </Field>
           </div>
           <Segmented

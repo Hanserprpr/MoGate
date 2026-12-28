@@ -1,3 +1,4 @@
+import { Select } from '../../components/Select'
 import { Pencil, Plus, SlidersHorizontal, Trash2, X } from 'lucide-react'
 import { useState } from 'react'
 import { confirmAction } from '../../components/Feedback'
@@ -293,23 +294,23 @@ function ConditionRow({ c, keyError, valueError, onChange }: ConditionProps) {
   return (
     <div className="grid min-w-0 flex-1 grid-cols-2 gap-2 sm:grid-cols-6">
       <Field label="字段" className="sm:col-span-2">
-        <select className="input" value={c.field} onChange={(e) => changeField(e.target.value)}>
+        <Select value={c.field} onValue={changeField}>
           {Object.entries(FIELDS).map(([v, l]) => (
             <option key={v} value={v}>
               {l}
             </option>
           ))}
           {!FIELDS[c.field] && <option value={c.field}>{c.field === 'rule_id' ? '规则 ID' : c.field}</option>}
-        </select>
+        </Select>
       </Field>
       <Field label="关系" className="sm:col-span-2">
-        <select className="input" value={c.operator} onChange={(e) => onChange({ operator: e.target.value })}>
+        <Select value={c.operator} onValue={(choice) => onChange({ operator: choice })}>
           {operators.map(([v, l]) => (
             <option key={v} value={v}>
               {l}
             </option>
           ))}
-        </select>
+        </Select>
       </Field>
       {hasKey && (
         <Field label={c.field === 'header' ? '请求头名称' : '参数名'} required={c.field === 'header'} error={keyError} className="col-span-2">
@@ -318,11 +319,11 @@ function ConditionRow({ c, keyError, valueError, onChange }: ConditionProps) {
       )}
       <Field label="匹配内容" error={valueError} hint={c.field === 'body' ? '只检查请求体前 16KB' : undefined} className={hasKey ? 'col-span-2 sm:col-span-6' : 'col-span-2'}>
         {c.field === 'method' && ['eq', 'neq'].includes(c.operator) ? (
-          <select className="input num" value={c.value} onChange={(e) => onChange({ value: e.target.value })}>
+          <Select className="num" value={c.value} onValue={(choice) => onChange({ value: choice })}>
             {[...new Set([...METHODS, c.value])].map((m) => (
               <option key={m}>{m}</option>
             ))}
-          </select>
+          </Select>
         ) : (
           <input className="input num" spellCheck={false} placeholder={c.operator === 'cidr' ? '10.0.0.0/8' : PLACEHOLDER[c.field]} value={c.value} onChange={(e) => onChange({ value: e.target.value })} />
         )}

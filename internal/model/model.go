@@ -8,7 +8,7 @@ import (
 )
 
 // Version is reported by both the management console and fleet agents.
-const Version = "1.5.6"
+const Version = "1.5.7"
 
 func NewID(prefix string) string { return prefix + "-" + uuid.NewString() }
 

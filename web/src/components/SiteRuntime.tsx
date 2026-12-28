@@ -1,3 +1,4 @@
+import { Select } from './Select'
 import { Download, RefreshCw, Search, Trash2 } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { WriteOnly } from '../lib/access'
@@ -151,11 +152,11 @@ export function RuntimeDialog({ site, onClose, initialNode }: { site: Site; onCl
         <div className="mb-3 flex flex-wrap items-center gap-2 border-b border-line pb-3 text-[13px]">
           <label className="flex min-w-0 flex-1 items-center gap-3">
             <span className="shrink-0 font-medium">查看节点</span>
-            <select className="input min-w-0 max-w-80 max-md:min-h-11!" value={nodeId} onChange={(event) => setNodeId(event.target.value)}>
+            <Select className="min-w-0 max-w-80 max-md:min-h-11!" value={nodeId} onValue={setNodeId}>
               <option value="">本机</option>
               {nodeId && !nodes.some((n) => n.id === nodeId) && <option value={nodeId}>{nodeId}</option>}
               {nodes.map((n) => <option key={n.id} value={n.id}>{n.name || n.id}{n.status === 'offline' ? '（离线）' : ''}</option>)}
-            </select>
+            </Select>
           </label>
           {fleet.error && <Button small onClick={() => fleet.reload()} disabled={fleet.loading}>重试加载节点</Button>}
         </div>

@@ -1,3 +1,4 @@
+import { Select } from '../components/Select'
 import { useSites } from '../components/SiteSelect'
 import { Globe, ScrollText } from 'lucide-react'
 import { useEffect, useState } from 'react'
@@ -43,9 +44,9 @@ export default function Dashboard() {
         {(!!nodes.length || nodeId) && (
           <label className="flex mr-auto min-w-0 items-center gap-2 text-[13px] whitespace-nowrap text-ink-2">
             节点视图
-            <select aria-label="节点视图" className="input min-w-0 w-auto! max-w-56 text-[13px]!" value={nodeId} onChange={(e) => {
+            <Select aria-label="节点视图" className="min-w-0 w-auto! max-w-56 text-[13px]" value={nodeId} onValue={(choice) => {
               const next = new URLSearchParams(params)
-              if (e.target.value) next.set('node_id', e.target.value)
+              if (choice) next.set('node_id', choice)
               else next.delete('node_id')
               setParams(next, { replace: true })
             }}>
@@ -53,7 +54,7 @@ export default function Dashboard() {
               <option value="local">主控本机</option>
               {nodeId && nodeId !== 'local' && !nodes.some((n) => n.id === nodeId) && <option value={nodeId}>{nodeId}</option>}
               {nodes.map((n) => <option key={n.id} value={n.id}>{n.name || n.id}</option>)}
-            </select>
+            </Select>
           </label>
         )}
         <Segmented label="时间范围" value={range} options={RANGES.map((r) => ({ value: r.value, label: r.value, title: r.label }))} onChange={onRange} />

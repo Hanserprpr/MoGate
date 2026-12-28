@@ -1,3 +1,4 @@
+import { Select } from './Select'
 import { useRef, useState } from 'react'
 import { useAccess } from '../lib/access'
 import { api, ApiError, errorText } from '../lib/api'
@@ -108,8 +109,8 @@ export function SiteBatchDialog({ sites, nodeLabel, onClose, onSaved }: Props) {
     >
       <div className="space-y-3">
         <Field label="批量操作">
-          <select className="input max-md:min-h-11!" disabled={pending || !!failure?.refresh || readOnly} value={action}
-            onChange={(e) => { setAction(e.target.value as Action); setFailure(undefined) }}>
+          <Select className="max-md:min-h-11!" disabled={pending || !!failure?.refresh || readOnly} value={action}
+            onValue={(choice) => { setAction(choice as Action); setFailure(undefined) }}>
             <option value="" disabled>请选择操作</option>
             <optgroup label="启停状态">
               <option value="enable">启用站点</option>
@@ -118,7 +119,7 @@ export function SiteBatchDialog({ sites, nodeLabel, onClose, onSaved }: Props) {
             <optgroup label="防护模式">
               {MODES.map((m) => <option value={m.value} key={m.value}>切换为{m.label}模式</option>)}
             </optgroup>
-          </select>
+          </Select>
         </Field>
         {action && <p className={cx('text-[13px]', danger ? 'text-warn-text' : 'text-ink-2')}>{warning}</p>}
         <div aria-live="polite" className="text-[13px] font-medium">

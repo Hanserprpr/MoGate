@@ -1,3 +1,4 @@
+import { Select } from '../../components/Select'
 import { useSites } from '../../components/SiteSelect'
 import { FlaskConical, ScanEye } from 'lucide-react'
 import { useState } from 'react'
@@ -168,13 +169,13 @@ function Tester({ sites }: { sites: Site[] }) {
       actions={
         <div className="flex flex-wrap items-center gap-3">
           <Switch showLabel label="检测全部类型" checked={all} onChange={(v) => change(() => setAll(v))} />
-          <select aria-label="测试使用的站点" className="input w-auto! max-w-44" value={site.id} onChange={(e) => change(() => setSiteId(e.target.value))}>
+          <Select aria-label="测试使用的站点" className="w-auto! max-w-44" value={site.id} onValue={(choice) => change(() => setSiteId(choice))}>
             {sites.map((s) => (
               <option key={s.id} value={s.id}>
                 {s.name}
               </option>
             ))}
-          </select>
+          </Select>
           <Button variant="primary" icon={ScanEye} loading={!!pending} disabled={!text.trim()} onClick={test}>
             测试脱敏效果
           </Button>

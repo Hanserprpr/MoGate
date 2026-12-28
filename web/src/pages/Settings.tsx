@@ -1,3 +1,4 @@
+import { Select } from '../components/Select'
 import { BellRing, Cpu, DatabaseBackup, FileCode2, Globe, KeyRound, ScrollText, Send, ShieldCheck, SlidersHorizontal } from 'lucide-react'
 import { Activity, useEffect, useRef, useState, type ReactNode } from 'react'
 import { useLocation, useSearchParams } from 'react-router-dom'
@@ -67,9 +68,9 @@ export default function SettingsPage() {
           <span className="shrink-0 font-medium text-ink-2">设置分区</span>
           <span className="relative min-w-0 flex-1">
             <SectionIcon size={17} aria-hidden className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-accent-text" />
-            <select className="input min-h-11! pl-10! font-medium" value={section} onChange={(e) => switchSection(e.target.value)}>
+            <Select className="min-h-11! pl-10! font-medium" value={section} onValue={switchSection}>
               {options.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}
-            </select>
+            </Select>
           </span>
         </label>
         <Segmented

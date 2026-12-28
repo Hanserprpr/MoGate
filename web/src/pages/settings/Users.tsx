@@ -1,3 +1,4 @@
+import { Select } from '../../components/Select'
 import { KeyRound, Pencil, Plus, Trash2, Users as UsersIcon } from 'lucide-react'
 import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
@@ -153,13 +154,13 @@ function UserForm({ editor: { mode, user }, self, onClose, onSaved }: { editor: 
           )}
           {mode !== 'password' && (
             <Field label="角色" hint={scope[f.role]} error={err.role}>
-              <select className="input" value={f.role} onChange={(e) => set({ role: e.target.value as Role })}>
+              <Select value={f.role} onValue={(choice) => set({ role: choice as Role })}>
                 {roles.map((role) => (
                   <option key={role} value={role}>
                     {ROLE_LABELS[role]}
                   </option>
                 ))}
-              </select>
+              </Select>
             </Field>
           )}
           {mode !== 'role' && (

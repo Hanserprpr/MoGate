@@ -1,3 +1,4 @@
+import { Select } from './Select'
 import { Plus, Trash2 } from 'lucide-react'
 import type { Errors } from '../lib/form'
 import { EDITOR_METHODS, EDITOR_SOURCES, MAX_SEMANTIC_EDITORS } from '../lib/semanticEditors'
@@ -25,23 +26,23 @@ export function SemanticEditorFields({ value, errors, onChange }: Props) {
             </div>
             <div className="grid gap-3 sm:grid-cols-3">
               <Field label="编辑语言" error={errors[key + 'language']}>
-                <select className="input" value={item.language} onChange={(e) => update({ language: e.target.value as SemanticEditor['language'] })}>
+                <Select value={item.language} onValue={(choice) => update({ language: choice as SemanticEditor['language'] })}>
                   <option value="sql">SQL</option>
                   <option value="template">模板</option>
-                </select>
+                </Select>
               </Field>
               <Field label="请求方法" error={errors[key + 'method']}>
-                <select className="input" value={item.method} onChange={(e) => {
-                  const method = e.target.value as SemanticEditor['method']
+                <Select value={item.method} onValue={(choice) => {
+                  const method = choice as SemanticEditor['method']
                   update({ method, source: method === 'GET' ? 'query' : item.source })
                 }}>
                   {EDITOR_METHODS.map((method) => <option key={method}>{method}</option>)}
-                </select>
+                </Select>
               </Field>
               <Field label="字段来源" error={errors[key + 'source']}>
-                <select className="input" value={item.source} disabled={item.method === 'GET'} onChange={(e) => update({ source: e.target.value as SemanticEditor['source'] })}>
+                <Select value={item.source} disabled={item.method === 'GET'} onValue={(choice) => update({ source: choice as SemanticEditor['source'] })}>
                   {Object.entries(EDITOR_SOURCES).map(([source, label]) => <option key={source} value={source}>{label}</option>)}
-                </select>
+                </Select>
               </Field>
             </div>
             <div className="grid gap-3 sm:grid-cols-2">

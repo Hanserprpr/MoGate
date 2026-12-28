@@ -1,3 +1,4 @@
+import { Select } from '../components/Select'
 import { GroupedSites } from '../components/GroupedSites'
 import { DeploymentField } from '../components/DeploymentField'
 import { RuntimeDialog } from '../components/SiteRuntime'
@@ -214,11 +215,11 @@ export default function Sites() {
         {showNodes && (
           <label className="flex min-w-0 items-center gap-2 text-[13px] whitespace-nowrap text-ink-2">
             节点筛选
-            <select aria-label="节点筛选" className="input min-w-0 w-auto! max-w-52 text-[13px]!" value={nodeId} onChange={(e) => setNodeId(e.target.value)}>
+            <Select aria-label="节点筛选" className="min-w-0 w-auto! max-w-52 text-[13px]" value={nodeId} onValue={setNodeId}>
               <option value="">全部节点</option>
               <option value="local">仅本机</option>
               {Array.from(names, ([id, name]) => <option key={id} value={id}>{name}</option>)}
-            </select>
+            </Select>
           </label>
         )}
         {createActions}
@@ -1369,14 +1370,14 @@ function UpstreamSection({ f, set, err, site }: DraftProps) {
               </div>
               <div className="grid gap-3 sm:grid-cols-[9rem_1fr]">
                 <Field label="匹配方式">
-                  <select className="input" value={mode} onChange={(e) => patch({
-                    exact: e.target.value === 'exact', priority: e.target.value === 'priority', regex: e.target.value === 'regex',
+                  <Select value={mode} onValue={(choice) => patch({
+                    exact: choice === 'exact', priority: choice === 'priority', regex: choice === 'regex',
                   })}>
                     <option value="prefix">{named ? '命名路径' : '前缀匹配'}</option>
                     <option value="exact" disabled={named}>精确匹配</option>
                     {admin && <option value="priority" disabled={named}>优先前缀 ^~</option>}
                     {admin && <option value="regex" disabled={r.alias || r.strip_prefix}>正则匹配 ~</option>}
-                  </select>
+                  </Select>
                 </Field>
                 <Field label={r.regex ? '正则表达式（RE2）' : '请求路径'} required error={err[field + 'path']}
                   hint={named ? '命名路径只供 try_files 回退使用。' : undefined}>
@@ -1393,12 +1394,12 @@ function UpstreamSection({ f, set, err, site }: DraftProps) {
                 <Field label="自动补齐末尾斜杠" hint={r.auto_slash && routes.some((v) => v.exact && v.path.trim() === r.path.trim().slice(0, -1))
                   ? '已有对应的精确路径。命中精确路径时优先执行该规则。'
                   : '跳转时保留查询参数。需要保留 POST 方法和请求体时请选择 308。'}>
-                  <select className="input" value={r.auto_slash ? r.auto_slash_code ?? 301 : 0}
-                    onChange={(e) => patch({ auto_slash: e.target.value !== '0', auto_slash_code: e.target.value === '308' ? 308 : undefined })}>
+                  <Select value={r.auto_slash ? r.auto_slash_code ?? 301 : 0}
+                    onValue={(choice) => patch({ auto_slash: choice !== '0', auto_slash_code: choice === '308' ? 308 : undefined })}>
                     <option value={0}>关闭</option>
                     <option value={301}>301 永久跳转</option>
                     <option value={308}>308 永久跳转，保留请求方法和正文</option>
-                  </select>
+                  </Select>
                 </Field>
               )}
               {r.app ? (
@@ -1430,10 +1431,10 @@ function UpstreamSection({ f, set, err, site }: DraftProps) {
                     <input className="input num" spellCheck={false} placeholder="/srv/www/dist" value={r.root} onChange={(e) => patch({ root: e.target.value })} />
                   </Field>
                   <Field label="目录映射">
-                    <select className="input" value={r.alias ? 'alias' : 'root'} onChange={(e) => patch({ alias: e.target.value === 'alias' })}>
+                    <Select value={r.alias ? 'alias' : 'root'} onValue={(choice) => patch({ alias: choice === 'alias' })}>
                       <option value="root">root · 拼接完整请求路径</option>
                       <option value="alias" disabled={!!noStrip}>alias · 去掉匹配路径后拼接</option>
-                    </select>
+                    </Select>
                   </Field>
                   <div className="grid gap-3 sm:grid-cols-2">
                     <Field label="首页文件" error={err[field + 'index']}>
@@ -1504,9 +1505,9 @@ function UpstreamSection({ f, set, err, site }: DraftProps) {
                 round_robin: '按权重依次分配请求，适合无状态服务。', ip_hash: '按来源 IP 固定节点。',
                 least_conn: '结合权重和当前正在处理的请求数选择节点。', sticky: '用 Cookie 维持会话，节点不可用时重新选择。',
               }[f.lb_strategy]}>
-                <select className="input" value={f.lb_strategy} onChange={(e) => set({ lb_strategy: e.target.value as SiteInput['lb_strategy'] })}>
+                <Select value={f.lb_strategy} onValue={(choice) => set({ lb_strategy: choice as SiteInput['lb_strategy'] })}>
                   {Object.entries(LB_LABEL).map(([name, label]) => <option key={name} value={name}>{label}</option>)}
-                </select>
+                </Select>
               </Field>
             </div>
           )}

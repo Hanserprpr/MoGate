@@ -1,3 +1,4 @@
+import { Select } from './Select'
 import { useQuery } from '../lib/hooks'
 import type { Site } from '../lib/types'
 
@@ -18,7 +19,7 @@ export function SiteSelect({ value, onValue, allLabel = '全部站点', ...rest 
   const items = data?.items ?? []
   const current = value === '*' ? '' : value
   return (
-    <select className="input" value={current} onChange={(e) => onValue(e.target.value)} {...rest}>
+    <Select value={current} onValue={onValue} {...rest}>
       <option value="">{allLabel}</option>
       {current && !items.some((s) => s.id === current) && <option value={current}>{data ? '已删除的站点' : '加载中'}</option>}
       {items.map((s) => (
@@ -26,6 +27,6 @@ export function SiteSelect({ value, onValue, allLabel = '全部站点', ...rest 
           {s.name}
         </option>
       ))}
-    </select>
+    </Select>
   )
 }

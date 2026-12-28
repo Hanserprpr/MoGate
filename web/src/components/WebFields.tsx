@@ -1,3 +1,4 @@
+import { Select } from './Select'
 import { useQuery } from '../lib/hooks'
 import type { AppGateway, HeaderRule, HTTPPolicy, ProxyOptions, Rewrite, VariableMap, WebConfig } from '../lib/web'
 import { Amount, Conditions, Disclosure, RedirectCode, Rules, Tokens } from './WebControls'
@@ -14,11 +15,11 @@ function Headers({ label, value, onChange }: { label: string; value?: HeaderRule
         <>
           <div className="grid gap-2 sm:grid-cols-[7rem_1fr]">
             <Field label="操作">
-              <select className="input" value={h.op ?? 'set'} onChange={(e) => patch({
-                op: e.target.value as HeaderRule['op'], value: e.target.value === 'remove' ? undefined : h.value,
+              <Select value={h.op ?? 'set'} onValue={(choice) => patch({
+                op: choice as HeaderRule['op'], value: choice === 'remove' ? undefined : h.value,
               })}>
                 <option value="set">覆盖</option><option value="add">追加</option><option value="remove">移除</option>
-              </select>
+              </Select>
             </Field>
             <Field label="名称" required>
               <input className="input num" placeholder="X-Request-ID" value={h.name} onChange={(e) => patch({ name: e.target.value })} />
@@ -85,10 +86,10 @@ function ProxyFields({ value: p, patch }: GroupProps<ProxyOptions>) {
         <Amount label="请求体上限（字节）" value={p.max_body_bytes} max={2 ** 40} onChange={(max_body_bytes) => patch({ max_body_bytes })} />
         {(['request_buffering', 'buffering'] as const).map((field) => (
           <Field key={field} label={field === 'buffering' ? '响应缓冲' : '请求缓冲'}>
-            <select className="input" value={p[field] ?? ''} onChange={(e) => patch({ [field]: e.target.value || undefined })}>
+            <Select value={p[field] ?? ''} onValue={(choice) => patch({ [field]: choice || undefined })}>
               <option value="">使用默认设置</option><option value="on">开启缓冲</option>
               <option value="off">{field === 'buffering' ? '立即发送（流式）' : '流式上传'}</option>
-            </select>
+            </Select>
           </Field>
         ))}
         {p.buffering === 'on' && <Amount label="响应预读（KiB）" value={p.buffer_kb} placeholder="默认 64" max={16384} onChange={(buffer_kb) => patch({ buffer_kb })} />}
@@ -140,9 +141,9 @@ function ResponseFields({ value: p, patch, local }: GroupProps<HTTPPolicy> & { l
       </Disclosure>
       <Disclosure title="自定义错误页" active={!!p.error_pages?.length} hint="为 4xx、5xx 配置 HTML 内容或指定节点上的 HTML 文件。">
         <Field label="接管上游错误响应">
-          <select className="input" value={p.intercept_errors ?? ''} onChange={(e) => patch({ intercept_errors: e.target.value as HTTPPolicy['intercept_errors'] || undefined })}>
+          <Select value={p.intercept_errors ?? ''} onValue={(choice) => patch({ intercept_errors: choice as HTTPPolicy['intercept_errors'] || undefined })}>
             <option value="">默认或继承上级</option><option value="off">透传上游返回的错误</option><option value="on">使用错误页规则</option>
-          </select>
+          </Select>
         </Field>
         {local && <Switch showLabel label="用本路径的错误页替代全部上级错误页" checked={!!p.replace_error_pages} onChange={(replace_error_pages) => patch({ replace_error_pages })} />}
         <Rules<NonNullable<HTTPPolicy['error_pages']>[number]> label="错误页" value={p.error_pages} initial={{ code: 404, html: '' }} max={32} onChange={(error_pages) => patch({ error_pages })}>
@@ -151,13 +152,13 @@ function ResponseFields({ value: p, patch, local }: GroupProps<HTTPPolicy> & { l
               <div className="grid gap-3 sm:grid-cols-2">
                 <Amount label="状态码" value={page.code} min={400} max={599} onChange={(code) => set({ code })} />
                 <Field label="页面来源">
-                  <select className="input" value={page.named != null ? 'named' : page.file == null ? 'html' : 'file'} onChange={(e) => set({
-                    named: e.target.value === 'named' ? '@' : undefined, status: undefined,
-                    html: e.target.value === 'html' ? '' : undefined,
-                    file: e.target.value === 'file' ? '' : undefined, root: undefined,
+                  <Select value={page.named != null ? 'named' : page.file == null ? 'html' : 'file'} onValue={(choice) => set({
+                    named: choice === 'named' ? '@' : undefined, status: undefined,
+                    html: choice === 'html' ? '' : undefined,
+                    file: choice === 'file' ? '' : undefined, root: undefined,
                   })}>
                     <option value="html">自定义内容</option><option value="file">本地文件</option><option value="named">命名路径</option>
-                  </select>
+                  </Select>
                 </Field>
               </div>
               {page.named != null ? (
@@ -377,9 +378,9 @@ export function AppFields({ value: a, patch, addressError, rootError }: GroupPro
     <>
       <div className="grid gap-3 sm:grid-cols-[10rem_minmax(0,1fr)]">
         <Field label="应用协议">
-          <select className="input" value={a.protocol} onChange={(e) => patch({ protocol: e.target.value as AppGateway['protocol'], script: undefined })}>
+          <Select value={a.protocol} onValue={(choice) => patch({ protocol: choice as AppGateway['protocol'], script: undefined })}>
             <option value="fastcgi">FastCGI / PHP</option><option value="uwsgi">uWSGI</option><option value="scgi">SCGI</option>
-          </select>
+          </Select>
         </Field>
         <Field label="应用地址" required error={addressError} hint="支持主机和端口，或 unix:/run/php/php-fpm.sock。">
           <input className="input num" placeholder="127.0.0.1:9000" value={a.address} onChange={(e) => patch({ address: e.target.value })} />
