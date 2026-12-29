@@ -35,6 +35,7 @@ export interface FleetNode {
   name: string
   group: string
   status: 'online' | 'offline' | 'error'
+  transport?: 'wss' | 'heartbeat'
   version: string
   engine_version: string
   ip: string

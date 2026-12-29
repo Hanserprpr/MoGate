@@ -2,6 +2,7 @@ package api
 
 import (
 	"math"
+	"net/http"
 	"sync"
 	"time"
 
@@ -9,6 +10,51 @@ import (
 )
 
 const roomReportLimit = 1024
+
+// Live samples update only the room cache. They must never acknowledge a
+// policy change, extend node liveness or complete a destructive command.
+func (s *Server) receiveLiveRooms(r *http.Request, node string, frame model.FleetStreamFrame) {
+	if frame.Revision <= 0 || frame.Rooms == nil || len(frame.Rooms.Sites) > roomReportLimit {
+		return
+	}
+	s.fleetBans.mu.Lock()
+	defer s.fleetBans.mu.Unlock()
+	if !s.validFleetStream(r, node) {
+		return
+	}
+	reg := &s.roomReports
+	reg.mu.RLock()
+	prev := reg.nodes[node]
+	reg.mu.RUnlock()
+	if !prev.supported || prev.revision != frame.Revision {
+		return
+	}
+	s.recordRoomReport(node, model.FleetHeartbeatRequest{AppliedRevision: frame.Revision, Rooms: frame.Rooms}, time.Now().UTC())
+}
+
+func (s *Server) liveRoomStats(_ *http.Request) (any, error) {
+	sites, err := s.Store.WaitingRoomSites()
+	if err != nil {
+		return nil, err
+	}
+	view := roomView{server: s}
+	stats := make([]model.WaitingRoomStats, 0, len(sites))
+	watch := make(map[string]bool)
+	for _, site := range sites {
+		stats = append(stats, view.stats(site, ""))
+		if site.NodeID == "*" {
+			for id := range view.sources {
+				watch[id] = true
+			}
+		} else if !isLocalSite(site) {
+			watch[site.NodeID] = true
+		}
+	}
+	for id := range watch {
+		s.fleetStreams.watch(id)
+	}
+	return items(stats, nil)
+}
 
 // Before the first verified snapshot, the node might still be serving a
 // pre-join local configuration. Announce support but never send that data.

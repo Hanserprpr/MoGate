@@ -71,6 +71,7 @@ func (s *Server) fleetImportNginx(r *http.Request, node model.FleetNode) (any, e
 	}
 	if result.Imported > 0 {
 		s.cluster.Load().Notify()
+		s.fleetStreams.wake("")
 	}
 	return result, nil
 }

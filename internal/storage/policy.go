@@ -104,6 +104,23 @@ func (s *Store) Sites() ([]model.Site, error) {
 		return nil
 	}, minuteOf(time.Now().Add(-24*time.Hour)))
 }
+
+// WaitingRoomSites is a projection for the live console. Avoid loading keys,
+// upstreams and 24-hour traffic buckets on each refresh.
+func (s *Store) WaitingRoomSites() ([]model.Site, error) {
+	return queryRows(s, `SELECT id, COALESCE(json_extract(data,'$.node_id'),''), waiting_room
+		FROM sites WHERE json_extract(data,'$.enabled') = 1
+		AND json_extract(data,'$.mode') <> 'bypass' AND json_extract(data,'$.stream') IS NULL
+		AND json_extract(waiting_room,'$.enabled') = 1 ORDER BY rowid`, func(rows *sql.Rows, site *model.Site) error {
+		var room []byte
+		if err := rows.Scan(&site.ID, &site.NodeID, &room); err != nil {
+			return err
+		}
+		site.Enabled = true
+		return json.Unmarshal(room, &site.WaitingRoom)
+	})
+}
+
 func (s *Store) SaveSite(site model.Site) error {
 	return saveSite(s.db, site)
 }

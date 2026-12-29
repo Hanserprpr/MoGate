@@ -121,6 +121,9 @@ function NodeRow({ node: n, onEdit, reload }: { node: FleetNode; onEdit: () => v
   const { pending, run } = useAction()
   const path = nodePath(n.id)
   const status = STATUS[n.status]
+  const transport = n.status === 'offline' ? '未连接'
+    : n.transport === 'wss' ? 'WSS 长连接'
+    : n.transport === 'heartbeat' ? 'HTTPS 心跳' : '连接方式未知'
   const failed = !!n.last_error || n.status === 'error'
   const syncing = n.sync_requested || n.applied_revision !== n.desired_revision
   const sync = async () => {
@@ -144,7 +147,10 @@ function NodeRow({ node: n, onEdit, reload }: { node: FleetNode; onEdit: () => v
           {n.group && <Badge><span className="break-all whitespace-normal">{n.group}</span></Badge>}
         </div>
         <p className="num text-xs break-all text-ink-2">{[n.ip, n.os_arch, n.version, n.engine_version && `引擎 ${n.engine_version}`].filter(Boolean).join(' · ') || '—'}</p>
-        <p className="text-xs text-ink-3">最近心跳 {dateTime(n.last_seen_at)}</p>
+        <p className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-ink-3">
+          <span className="text-ink-2">{transport}</span>
+          <span>最近心跳 {dateTime(n.last_seen_at)}</span>
+        </p>
       </div>
       <div className="space-y-2">
         <dl className="grid grid-cols-2 gap-2 text-xs text-ink-2 sm:grid-cols-4">

@@ -108,6 +108,9 @@ func (s *Server) startRoomClear(id string) (*pendingRoomClear, error) {
 		remaining: len(targets), done: make(chan error, 1),
 	}
 	reg.pending[id] = p
+	for node := range targets {
+		s.fleetStreams.wake(node)
+	}
 	return p, nil
 }
 

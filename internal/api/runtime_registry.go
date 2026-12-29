@@ -127,6 +127,7 @@ func (s *Server) remoteRuntime(site model.Site, q model.FleetRuntimeQuery, refre
 		meta.State, meta.Message = "unsupported", "节点暂不支持远程运行监控，请将节点升级至 v1.5.2 或更高版本。"
 		return view, nil
 	}
+	wake := e == nil || refresh && q.Logs
 	if e == nil {
 		count := 0
 		for key := range reg.entries {
@@ -157,11 +158,14 @@ func (s *Server) remoteRuntime(site model.Site, q model.FleetRuntimeQuery, refre
 		}
 	}
 	res := e.result
+	if wake || !q.Logs && now.Sub(e.sampled) >= 5*time.Second && now.Sub(e.sent) >= 5*time.Second {
+		s.fleetStreams.wake(n.ID)
+	}
 	if res == nil {
 		if now.Sub(e.started) > 30*time.Second {
 			meta.State, meta.Message = "error", "未收到运行报告，请检查节点版本及主控反向代理是否允许 POST /api/v1/fleet/runtime。"
 		} else {
-			meta.State, meta.Message = "pending", "等待节点通过心跳回传，通常需要约 10 秒。"
+			meta.State, meta.Message = "pending", "正在等待节点回传，使用 HTTPS 心跳时通常需要约 10 秒。"
 		}
 		return view, nil
 	}

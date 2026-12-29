@@ -300,3 +300,37 @@ func TestStripCookies(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestOccupancySignalCoalescesWithoutBlockingRequests(t *testing.T) {
+	m, site, advance := setup()
+	check := func(want bool) {
+		t.Helper()
+		select {
+		case <-m.Changes():
+			if !want {
+				t.Fatal("unexpected occupancy signal")
+			}
+		default:
+			if want {
+				t.Fatal("missing occupancy signal")
+			}
+		}
+	}
+	w, _ := visit(m, site, "/", "a")
+	pass := findCookie(t, w, passName)
+	check(true)
+	visit(m, site, "/", "a", pass)
+	check(false)
+	w, _ = visit(m, site, "/", "b")
+	ticket := findCookie(t, w, ticketName)
+	visit(m, site, "/", "c")
+	check(true)
+	check(false)
+	poll(t, m, site, "b", ticket)
+	check(false)
+	advance(11)
+	poll(t, m, site, "b", ticket)
+	check(true)
+	m.Clear(site.ID)
+	check(true)
+}

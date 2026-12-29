@@ -136,6 +136,8 @@ func (m *Manager) WaitingRoomStats(site model.Site) model.WaitingRoomStats {
 	return m.rooms.Stats(site)
 }
 
+func (m *Manager) WaitingRoomChanges() <-chan struct{} { return m.rooms.Changes() }
+
 // WaitingRoomSamples reads the installed policy and live rooms together.
 // Include idle rooms explicitly so a missing sample never means zero.
 func (m *Manager) WaitingRoomSamples(limit int) []model.WaitingRoomStats {

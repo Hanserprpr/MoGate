@@ -137,6 +137,11 @@ func run(ctx context.Context, cfg config.Config) (result error) {
 	pipeline := engine.New()
 	defer pipeline.Close()
 	telemetry := &api.Telemetry{Store: store, Hub: h}
+	newManager := proxy.New
+	if cfg.ProxyLoopback {
+		newManager = proxy.NewLoopback
+	}
+	manager := newManager(pipeline, telemetry)
 	var control *api.Server
 	var agent *fleet.Agent
 	if agentCfg != nil {
@@ -157,6 +162,7 @@ func run(ctx context.Context, cfg config.Config) (result error) {
 			ApplyGlobalBans: pipeline.SetFleetBans,
 			ApplySnapshot:   func(snap model.FleetSnapshot) error { return control.ApplyFleetSnapshot(snap) },
 			RoomReport:      func() *model.FleetRoomReport { return control.FleetRoomReport() },
+			RoomChanges:     manager.WaitingRoomChanges(),
 			ApplyRoomClears: func(cmds []model.FleetRoomClear) []model.FleetRoomAck {
 				return control.ApplyRoomClears(cmds)
 			},
@@ -169,11 +175,6 @@ func run(ctx context.Context, cfg config.Config) (result error) {
 		}
 		telemetry.OnEvent = agent.EnqueueEvent
 	}
-	newManager := proxy.New
-	if cfg.ProxyLoopback {
-		newManager = proxy.NewLoopback
-	}
-	manager := newManager(pipeline, telemetry)
 	if tlsConfig != nil {
 		host, _, _ := net.SplitHostPort(cfg.AdminAddr)
 		_, port, _ := net.SplitHostPort(listener.Addr().String())
@@ -239,6 +240,7 @@ serve:
 	}
 	shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
+	control.CloseFleetStreams()
 	h.Close() // End long-lived streams before waiting for HTTP handlers.
 	if err := server.Shutdown(shutdown); err != nil {
 		result = errors.Join(result, err)

@@ -32,6 +32,7 @@ type AgentOptions struct {
 	ApplyGlobalBans    func([]model.FleetBan) error
 	ApplySnapshot      func(model.FleetSnapshot) error
 	RoomReport         func() *model.FleetRoomReport
+	RoomChanges        <-chan struct{}
 	ApplyRoomClears    func([]model.FleetRoomClear) []model.FleetRoomAck
 	RuntimeReport      func(context.Context, model.FleetRuntimeQuery) (any, error)
 	TrafficPage        func(ctx context.Context, since, before int64, beforeSite string, limit int) ([]model.FleetTrafficBucket, error)
@@ -40,6 +41,7 @@ type AgentOptions struct {
 type Agent struct {
 	opts            AgentOptions
 	client          *http.Client
+	stream          streamClient
 	bans            chan struct{}
 	events          chan model.AttackEvent
 	queries         chan model.FleetRuntimeQuery
@@ -57,6 +59,8 @@ type Agent struct {
 	smartOut, smartIn string
 	retrySnapshot     bool
 	roomAcks          []model.FleetRoomAck
+	trafficScheduled  time.Time
+	trafficPolicy     int64
 }
 
 func NewAgent(opts AgentOptions) (*Agent, error) {
@@ -74,6 +78,7 @@ func NewAgent(opts AgentOptions) (*Agent, error) {
 		opts.EventFlushInterval = 3 * time.Second
 	}
 	a := &Agent{opts: opts, client: client, bans: make(chan struct{}, 1), events: make(chan model.AttackEvent, 512)}
+	a.stream.init(client, opts.Config)
 	if opts.TrafficPage != nil {
 		a.traffic = make(chan struct{}, 1)
 	}
@@ -88,6 +93,9 @@ func (a *Agent) Start(parent context.Context) {
 	a.once.Do(func() {
 		ctx, cancel := context.WithCancel(parent)
 		a.cancel = cancel
+		if a.stream.enabled != nil {
+			a.wg.Go(func() { a.stream.run(ctx) })
+		}
 		a.wg.Go(func() { a.heartbeats(ctx) })
 		a.wg.Go(func() { a.flushEvents(ctx) })
 		if a.traffic != nil {
@@ -144,42 +152,88 @@ func boundedError(err error) string {
 
 func (a *Agent) heartbeats(ctx context.Context) {
 	var warnings warningLimiter
-	var nextPush time.Time
-	timer := time.NewTimer(0)
+	var last, lastReport time.Time
+	changes := a.opts.RoomChanges
+	dirty := false
+	due := time.Now()
+	timer := time.NewTimer(time.Hour)
 	defer timer.Stop()
-	notify := a.bans
-	for {
+	notify, wake := a.bans, a.stream.wake
+	for ctx.Err() == nil {
+		now := time.Now()
+		if !due.After(now) {
+			notify, wake = a.bans, a.stream.wake
+			// Keep a single writer for all heartbeat state and snapshots.
+			// Notifications during an exchange remain queued for the next one.
+			select {
+			case <-notify:
+			default:
+			}
+			select {
+			case <-wake:
+			default:
+			}
+			last = now
+			before := a.appliedRevision
+			if err := a.heartbeat(ctx); err != nil && ctx.Err() == nil {
+				warnings.warn(err)
+			}
+			delay := a.opts.HeartbeatInterval
+			if len(a.roomAcks) > 0 {
+				delay = min(delay, time.Second)
+			}
+			if a.stream.active.Load() != nil && (before != a.appliedRevision || len(a.roomAcks) > 0) {
+				delay = min(delay, streamWakeInterval)
+			}
+			due = time.Now().Add(delay)
+			continue
+		}
+		delay := time.Until(due)
+		var changed <-chan struct{}
+		if ws := a.stream.active.Load(); ws != nil && now.UnixNano() < ws.watchUntil.Load() {
+			nextReport := lastReport.Add(time.Second)
+			if dirty {
+				nextReport = lastReport.Add(250 * time.Millisecond)
+			} else {
+				changed = changes
+			}
+			if !nextReport.After(now) {
+				select {
+				case <-changes: // Include changes queued before the lease began.
+				default:
+				}
+				dirty = false
+				a.sendWatchedRooms(ws)
+				lastReport = now
+				continue
+			}
+			delay = min(delay, time.Until(nextReport))
+		} else {
+			lastReport, dirty = time.Time{}, false
+		}
+		timer.Reset(delay)
 		select {
 		case <-ctx.Done():
 			return
 		case <-timer.C:
-		case <-notify:
-			// Keep the trailing edge of a burst so the newest bans are included.
-			if delay := time.Until(nextPush); delay > 0 {
-				timer.Reset(delay)
-				notify = nil
-				continue
+		case <-a.stream.watch:
+			// Re-evaluate the lease without postponing the normal heartbeat.
+		case _, ok := <-changed:
+			if !ok {
+				changes = nil
 			}
+			dirty = ok
+		case <-wake:
+			if next := last.Add(streamWakeInterval); next.Before(due) {
+				due = next
+			}
+			wake = nil
+		case <-notify:
+			if next := last.Add(time.Second); next.Before(due) {
+				due = next
+			}
+			notify = nil
 		}
-		if ctx.Err() != nil {
-			return
-		}
-		notify = a.bans
-		select {
-		case <-notify: // This heartbeat includes all changes already queued.
-		default:
-		}
-		nextPush = time.Now().Add(min(time.Second, a.opts.HeartbeatInterval))
-		if err := a.heartbeat(ctx); err != nil && ctx.Err() == nil {
-			warnings.warn(err)
-		}
-		delay := a.opts.HeartbeatInterval
-		if len(a.roomAcks) != 0 {
-			// Send acknowledgements and a post-clear sample promptly, while
-			// bounding retries if the Hub response was lost.
-			delay = min(delay, time.Second)
-		}
-		timer.Reset(delay)
 	}
 }
 
@@ -220,8 +274,8 @@ func (a *Agent) heartbeat(ctx context.Context) error {
 			return err
 		}
 	}
-	var resp model.FleetHeartbeatResponse
-	if err := send(ctx, a.client, a.opts.Config, "heartbeat", raw, &resp); err != nil {
+	resp, err := a.sendHeartbeat(ctx, raw)
+	if err != nil {
 		return err
 	}
 	a.roomAcks = nil
@@ -252,11 +306,7 @@ func (a *Agent) heartbeat(ctx context.Context) error {
 		a.retrySnapshot = syncErr != nil
 	}
 	if a.traffic != nil && resp.TrafficEnabled && syncErr == nil && a.appliedRevision > 0 && a.appliedRevision == resp.DesiredRevision {
-		a.trafficRevision.Store(a.appliedRevision)
-		select {
-		case a.traffic <- struct{}{}:
-		default: // A single pending wakeup reads the latest revision.
-		}
+		a.scheduleTraffic(time.Now())
 	}
 	// Sample the active configuration after the sync attempt, including
 	// the previous configuration when the new listeners could not bind.
@@ -272,6 +322,20 @@ func (a *Agent) heartbeat(ctx context.Context) error {
 		a.lastError = boundedError(err)
 	}
 	return err
+}
+
+// Interactive heartbeats must not re-run historical traffic uploads on
+// every wake. A newly applied policy always gets its first sample promptly.
+func (a *Agent) scheduleTraffic(now time.Time) {
+	a.trafficRevision.Store(a.appliedRevision)
+	if a.trafficPolicy == a.appliedRevision && now.Sub(a.trafficScheduled) < a.opts.HeartbeatInterval {
+		return
+	}
+	a.trafficScheduled, a.trafficPolicy = now, a.appliedRevision
+	select {
+	case a.traffic <- struct{}{}:
+	default: // A single pending wakeup reads the latest revision.
+	}
 }
 
 // An unavailable monitor must never block policy application or event delivery.

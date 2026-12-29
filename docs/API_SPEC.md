@@ -364,6 +364,8 @@ AttackEvent 详情（额外字段）：
   - 后端若收到 `auto_tls: true` 的新建/修改请求且 `auto_tls_open == false`，返回 HTTP 400 错误。
 
 ### 8.3 新增与扩展接口
+- `GET /api/v1/waiting-room/stats`（v1.6.0 起，需登录）
+  - 返回 `data.items`，每项为带 `site_id` 的站点统计。只包含启用等候室且已启用、未旁路的 HTTP 站点。统计范围与下方独立接口一致。一次读取续订相关节点的实时上报。控制台仅在等候室页面可见时每秒读取一批，前一次请求未结束时跳过。
 - `GET /api/v1/sites/:id/waiting-room/stats`
   - 示例 `{ "site_id": "...", "enabled": true, "state": "ready", "max_concurrent": 100, "active_users": 12, "queued_users": 5, "avg_wait_sec": 8, "promoted": 3, "sampled_at": "2026-12-29T10:00:00Z" }`
   - v1.5.16 起，站点列表的 `waiting_room_stats` 与此接口采用同一口径。`ready` 表示数据完整，`partial` 表示仅含有数据的节点。其他状态下不可把数值解释为真实人数。`disabled` 表示站点或等候室未启用，`bypass` 表示站点已旁路。`pending` 表示等待上报，`unsupported` 表示节点需升级，`missing` 表示目标节点不存在，`stale` 表示策略版本不符或样本超过 25 秒，`offline` 表示节点没有心跳或已超过 45 秒。
@@ -810,6 +812,24 @@ AttackEvent 详情（额外字段）：
 - 本地 SQLite 启动时自动创建 `smart_bans` 及索引。启动和决定写入时清理超过 30 天的旧记录。单进程的短期计分、网段和封禁历史各最多 16,384 项。达到容量后保留已有记录，不再为新来源分配相应状态，原检测规则仍然工作。配置备份含开关及已确认的 IP 规则，不含运行时计分和处罚历史。
 
 ## 14. Fleet 节点接入命令
+
+### 14.1 双向控制通道（v1.6.0 起）
+
+节点先向 `POST /api/v1/fleet/heartbeat` 发起 HTTPS 心跳。主控返回 `wss_capable: true` 时，节点使用同一主控地址、证书验证策略和节点凭据发起 `GET /api/v1/fleet/stream` WebSocket 升级。请求头使用 `X-MoGate-Node-ID` 和 `Authorization: Bearer <节点令牌>`，禁止浏览器 Origin 和查询参数。每个节点最多一条有效连接，替换连接、移除节点或关闭主控时会断开原连接。
+
+`GET /api/v1/fleet/nodes` 中，在线节点的 `transport` 为 `wss` 或 `heartbeat`。离线时省略。节点通过 WSS 交换常规心跳，HTTPS 请求仍用于拉取策略快照、回传运行报告与日志、批量上传事件和按分钟聚合的流量。
+
+| 方向 | JSON 文本帧 type | 行为 |
+|---|---|---|
+| 节点 → 主控 | `heartbeat` | `heartbeat` 对象沿用 HTTPS 心跳请求，最大 1 MiB，同一时间仅一份等待回复 |
+| 主控 → 节点 | `reply` | `reply` 对象沿用心跳响应，包含策略版本、运行查询与清空任务，响应帧最大 64 MiB |
+| 主控 → 节点 | `wake` | 要求尽快交换一次心跳。短时间内多次通知合并，节点按策略版本及站点归属处理任务 |
+| 主控 → 节点 | `watch` | `watch_seconds` 为 15 秒。查看等候室时每个节点最多每 5 秒续订一次 |
+| 节点 → 主控 | `rooms` | 含 `revision` 和 `rooms.sites`。订阅期间约每秒一次，占用变化合并至最快每 250 毫秒一次。只更新人数缓存，不更新节点在线时间，也不能作为清空回执 |
+
+WSS 心跳在 3 秒内未完成或连接失败时，节点回到 HTTPS 心跳，并以带抖动的指数退避重连，最长间隔约 60 秒。主控 45 秒未收到完整心跳会断开连接。降级沿用现有任务 ID、版本约束和回执校验，清空操作未收到确认时仍需核对结果，禁止自动重复清空。
+
+### 14.2 接入设置
 
 管理员在主控调用 `GET /api/v1/fleet/tokens`，响应的 `data.items` 为令牌记录，`data.join_defaults` 为主控保存的接入设置，包含 `hub_url`、`tls_mode` 及仅自定义模式使用的 `custom_pin`。首次读取时 `hub_url` 为空，控制台按浏览器当前域名和端口填入 HTTPS 地址。主控有管理端证书时初始模式为 `hub_pin`，否则为 `https`。列表不返回令牌明文或完整命令。
 

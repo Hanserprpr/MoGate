@@ -1,6 +1,9 @@
 package model
 
-import "time"
+import (
+	"encoding/json"
+	"time"
+)
 
 // FleetBan is a temporary deny rule. The hub attributes it to the reporting node.
 type FleetBan struct {
@@ -13,6 +16,7 @@ type FleetBan struct {
 
 // FleetNode combines registration details with the last reported heartbeat.
 type FleetNode struct {
+	Transport       string     `json:"transport,omitempty"`
 	ID              string     `json:"id"`
 	Name            string     `json:"name"`
 	Group           string     `json:"group"`
@@ -104,7 +108,19 @@ type FleetHeartbeatRequest struct {
 	KnownBansHash   string           `json:"known_bans_hash,omitempty"`
 }
 
+// FleetStreamFrame carries one request at a time, with independent Hub
+// notifications. A timed-out exchange closes the connection before retry.
+type FleetStreamFrame struct {
+	Type         string                  `json:"type"`
+	Heartbeat    json.RawMessage         `json:"heartbeat,omitempty"`
+	Reply        *FleetHeartbeatResponse `json:"reply,omitempty"`
+	Rooms        *FleetRoomReport        `json:"rooms,omitempty"`
+	Revision     int64                   `json:"revision,omitempty"`
+	WatchSeconds int                     `json:"watch_seconds,omitempty"`
+}
+
 type FleetHeartbeatResponse struct {
+	WSSCapable        bool                `json:"wss_capable,omitempty"`
 	RoomClears        []FleetRoomClear    `json:"room_clears,omitempty"`
 	Smart             *SmartPage          `json:"smart,omitempty"`
 	TrafficEnabled    bool                `json:"traffic_enabled,omitempty"`

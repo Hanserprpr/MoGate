@@ -1,6 +1,6 @@
 import { useSites } from '../../components/SiteSelect'
 import { DoorOpen, Hourglass, MonitorPlay, SlidersHorizontal, Users } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { confirmAction } from '../../components/Feedback'
 import { SaveBar } from '../../components/SaveBar'
@@ -13,11 +13,36 @@ import { duration, int, shortDateTime } from '../../lib/format'
 import { useAction, useDebounced, useForm, useQuery } from '../../lib/hooks'
 import { roomErrors, waitingRoom } from '../../lib/site'
 import { roomStats } from '../../lib/roomStats'
-import type { Settings, Site, WaitingRoomConfig, WaitingRoomStats } from '../../lib/types'
+import { watchRooms, type RoomFeed } from '../../lib/roomFeed'
+import type { Settings, Site, WaitingRoomConfig } from '../../lib/types'
 import { renderWaitingPage } from '../../lib/waitingpage'
+
+const isActive = (s: Site) => s.enabled && !!s.waiting_room?.enabled && s.mode !== 'bypass'
+
+function useRoomFeed(sites: Site[] | null | undefined) {
+  // Replacing a deployment must discard the previous node's measurements.
+  const scope = (sites ?? []).filter(isActive).map(s => JSON.stringify([s.id, s.node_id, s.updated_at])).join(',')
+  const [feed, setFeed] = useState<RoomFeed & { scope: string }>({ scope: '' })
+  const current = useRef<ReturnType<typeof watchRooms> | null>(null)
+  useEffect(() => {
+    if (!scope) {
+      setFeed({ scope: '' })
+      return
+    }
+    const watcher = watchRooms(api.get, next => setFeed({ scope, ...next }))
+    current.current = watcher
+    return () => {
+      watcher.dispose()
+      current.current = null
+    }
+  }, [scope])
+  const live: RoomFeed = scope && feed.scope === scope ? feed : {}
+  return { live, refresh: () => current.current?.refresh() }
+}
 
 export function WaitingRoomTab() {
   const q = useSites(30_000)
+  const { live, refresh } = useRoomFeed(q.data?.items)
   const [selected, setSelected] = useState<string | null>(null)
   const [draft, setDraft] = useState<WaitingRoomConfig | null>(null)
 
@@ -31,6 +56,13 @@ export function WaitingRoomTab() {
         return (
           <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_min(48%,30rem)]">
             <div className="space-y-4">
+              {live.error && (
+                <div role="alert" className="flex flex-wrap items-center gap-2 rounded-control bg-warn-soft px-3 py-2 text-[13px] text-warn-text">
+                  <span className="flex-1">无法刷新等候室人数。{live.error}</span>
+                  <Button small variant="ghost" onClick={refresh}>重试</Button>
+                </div>
+              )}
+              {live.legacy && <p className="text-xs text-ink-2">主控未提供实时统计，当前每 5 秒刷新站点数据。</p>}
               {items.map((s) => (
                 <RoomCard
                   key={s.id}
@@ -43,7 +75,8 @@ export function WaitingRoomTab() {
                   }}
                   onUpdate={update}
                   onDraft={setDraft}
-                  onReload={q.reload}
+                  live={live}
+                  onReload={refresh}
                 />
               ))}
             </div>
@@ -81,17 +114,17 @@ interface RoomCardProps {
   onSelect: () => void
   onUpdate: (s: Site) => void
   onDraft: (c: WaitingRoomConfig) => void
-  onReload: () => void
+  live: RoomFeed
+  onReload: () => Promise<void> | undefined
 }
 
-function RoomCard({ site: s, current, open, onSelect, onUpdate, onDraft, onReload }: RoomCardProps) {
+function RoomCard({ site: s, current, open, onSelect, onUpdate, onDraft, live, onReload }: RoomCardProps) {
   const { readOnly } = useAccess()
   const room = waitingRoom(s)
-  const enabled = room.enabled && s.enabled && s.mode !== 'bypass'
-  const live = useQuery<WaitingRoomStats>(enabled ? `/sites/${s.id}/waiting-room/stats` : null, { interval: 5000, resetOnChange: true })
+  const enabled = isActive(s)
   const { pending, run } = useAction()
-  const { data, label, partial, canClear } = roomStats(s, live.error ? null : live.data ?? null)
-  const status = !enabled ? '' : live.error ? '读取失败' : !live.data && live.loading ? '读取中' : label
+  const { data, label, partial, canClear } = roomStats(s, live.samples?.get(s.id) ?? null)
+  const status = !enabled ? '' : live.error ? '读取失败' : !live.samples ? '读取中' : label
   const capacity = data?.max_concurrent || room.max_concurrent
   const load = data ? data.active_users / capacity : 0
   const color = load >= 1 ? '--status-danger' : load >= 0.8 ? '--status-warning' : '--engine-waiting'
@@ -99,8 +132,6 @@ function RoomCard({ site: s, current, open, onSelect, onUpdate, onDraft, onReloa
   const put = async (waiting_room: WaitingRoomConfig) => {
     const next = await api.put<Site>(`/sites/${s.id}`, { waiting_room })
     onUpdate(next)
-    const sample = next.waiting_room_stats
-    if (sample) live.setData(() => sample)
   }
 
   const clear = async () => {
@@ -120,8 +151,7 @@ function RoomCard({ site: s, current, open, onSelect, onUpdate, onDraft, onReloa
         if (e instanceof ApiError && e.status >= 400 && e.status < 500) throw e
         throw new Error('未收到完整回执，清空结果未知。请先核对各节点人数，不要重复清空。')
       } finally {
-        onReload()
-        await live.reload()
+        await onReload()
       }
     }, `「${s.name}」的队列已清空`)
   }
@@ -152,7 +182,6 @@ function RoomCard({ site: s, current, open, onSelect, onUpdate, onDraft, onReloa
           <span role="status" className="text-warn-text empty:hidden">{status}{partial && ' · 仅含已上报节点'}</span>
           {data?.total_nodes != null && <span>已上报 {data.reporting_nodes} / {data.total_nodes} 个节点</span>}
           {data?.sampled_at && <span>{data.total_nodes ? '最早采样' : '采样'} {shortDateTime(data.sampled_at)}</span>}
-          {live.error && <Button small variant="ghost" disabled={live.loading} onClick={live.reload}>重试</Button>}
         </div>
       )}
       <div className={cx('grid grid-cols-2 gap-x-6 gap-y-4 px-5 py-4 @min-[31rem]:grid-cols-[1fr_auto_auto]', !room.enabled && 'grayscale')}>

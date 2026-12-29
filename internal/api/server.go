@@ -72,6 +72,7 @@ type Server struct {
 	hubCertPin     atomic.Pointer[string]
 	fleetManaged   atomic.Pointer[model.FleetAgentConfig]
 	fleetBans      fleetBanRegistry
+	fleetStreams   fleetStreamRegistry
 	runtimeReports runtimeRegistry
 	roomReports    roomReportRegistry
 	roomClears     roomClearRegistry
@@ -299,6 +300,7 @@ func (s *Server) routes() {
 					}
 				}
 				s.cluster.Load().Notify()
+				s.fleetStreams.wake("")
 			}
 			respond(w, data, err)
 		})
@@ -353,6 +355,7 @@ func (s *Server) routes() {
 	route("GET /sites/{id}/runtime", s.siteRuntime)
 	route("POST /sites/{id}/cache/clear", s.siteRuntime)
 	route("GET /sites/{id}/access-logs", s.accessLogs)
+	route("GET /waiting-room/stats", s.liveRoomStats)
 	route("GET /sites/{id}/waiting-room/stats", s.roomStats)
 	route("POST /sites/{id}/waiting-room/clear", s.clearRoom)
 	route("POST /sites/{id}/encrypt-preview", s.encryptPreview)

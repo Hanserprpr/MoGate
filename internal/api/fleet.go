@@ -101,6 +101,10 @@ func (s *Server) fleetNodes(*http.Request) (any, error) {
 				n.Status = "online"
 				summary.OnlineNodes++
 			}
+			n.Transport = "heartbeat"
+			if s.fleetStreams.connected(n.ID) {
+				n.Transport = "wss"
+			}
 			summary.TotalQPS += n.QPS
 			summary.TotalBlockedPS += n.BlockedPS
 			summary.TotalMemoryMB += n.MemoryRSSMB
@@ -317,7 +321,12 @@ func (s *Server) updateFleetNode(r *http.Request) (any, error) {
 func (s *Server) syncFleetNode(r *http.Request) (any, error) {
 	s.fleetBans.mu.Lock()
 	defer s.fleetBans.mu.Unlock()
-	return struct{}{}, s.Store.RequestFleetNodeSync(r.PathValue("id"))
+	id := r.PathValue("id")
+	if err := s.Store.RequestFleetNodeSync(id); err != nil {
+		return nil, err
+	}
+	s.fleetStreams.wake(id)
+	return struct{}{}, nil
 }
 
 func (s *Server) deleteFleetNode(r *http.Request) (any, error) {
@@ -332,6 +341,7 @@ func (s *Server) deleteFleetNode(r *http.Request) (any, error) {
 	}
 	delete(s.fleetBans.reports, id)
 	delete(s.fleetBans.networks, id)
+	s.fleetStreams.forget(id)
 	s.runtimeReports.forget(id)
 	s.roomReports.forget(id)
 	s.roomClears.forget(id)
@@ -348,6 +358,8 @@ func (s *Server) serveFleetNode(w http.ResponseWriter, r *http.Request) bool {
 		data, err := s.hubOnly(s.registerFleetNode)(r)
 		respond(w, data, err)
 		return true
+	case "GET /api/v1/fleet/stream":
+	// Authenticate the upgrade exactly like other node requests.
 	case "POST /api/v1/fleet/heartbeat":
 		fn = s.fleetHeartbeat
 	case "GET /api/v1/fleet/snapshot":
@@ -379,6 +391,10 @@ func (s *Server) serveFleetNode(w http.ResponseWriter, r *http.Request) bool {
 			err = unauthorized
 		}
 		respond(w, nil, err)
+		return true
+	}
+	if fn == nil {
+		s.serveFleetStream(w, r, node)
 		return true
 	}
 	data, err := fn(r, node)
@@ -622,6 +638,9 @@ func (s *Server) fleetHeartbeat(r *http.Request, node model.FleetNode) (any, err
 	reg := &s.fleetBans
 	reg.mu.Lock()
 	defer reg.mu.Unlock()
+	if !s.validFleetStream(r, node.ID) {
+		return nil, unauthorized
+	}
 	// A current revision clears sync_requested in SQLite. Capture the flag
 	// before acknowledging it, including syncs requested as the body arrived.
 	current, err := s.Store.FleetNode(node.ID)
@@ -639,6 +658,7 @@ func (s *Server) fleetHeartbeat(r *http.Request, node model.FleetNode) (any, err
 		return nil, err
 	}
 	resp := model.FleetHeartbeatResponse{
+		WSSCapable:      true,
 		TrafficEnabled:  true,
 		DesiredRevision: updated.DesiredRevision,
 		SyncRequired:    current.SyncRequested || hb.AppliedRevision != updated.DesiredRevision,

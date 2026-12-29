@@ -26,9 +26,10 @@ const (
 )
 
 type Manager struct {
-	mu    sync.RWMutex
-	rooms map[string]*room
-	now   func() time.Time
+	changes chan struct{}
+	mu      sync.RWMutex
+	rooms   map[string]*room
+	now     func() time.Time
 }
 
 type room struct {
@@ -63,7 +64,18 @@ type status struct {
 }
 
 func New() *Manager {
-	return &Manager{rooms: make(map[string]*room), now: time.Now}
+	return &Manager{rooms: make(map[string]*room), now: time.Now, changes: make(chan struct{}, 1)}
+}
+
+// Changes coalesces occupancy changes. The request path never waits for a
+// subscriber, and carries no site identifiers, client data or credentials.
+func (m *Manager) Changes() <-chan struct{} { return m.changes }
+
+func (m *Manager) notify() {
+	select {
+	case m.changes <- struct{}{}:
+	default:
+	}
 }
 
 func (m *Manager) get(id string) *room {
@@ -88,6 +100,7 @@ func (m *Manager) Clear(siteID string) {
 	m.mu.Lock()
 	delete(m.rooms, siteID)
 	m.mu.Unlock()
+	m.notify()
 }
 
 func (m *Manager) Retain(sites []model.Site) {
@@ -216,7 +229,14 @@ func (r *room) set(w http.ResponseWriter, req *http.Request, name, site, ip stri
 func (m *Manager) visit(w http.ResponseWriter, req *http.Request, site, ip string, c model.WaitingRoomConfig, poll bool) status {
 	r := m.get(site)
 	r.mu.Lock()
-	defer r.mu.Unlock()
+	active, queuedBefore, promoted := len(r.active), len(r.queue), r.promoted
+	defer func() {
+		changed := active != len(r.active) || queuedBefore != len(r.queue) || promoted != r.promoted
+		r.mu.Unlock()
+		if changed {
+			m.notify()
+		}
+	}()
 	now := m.now()
 	r.prune(now, c)
 	s := status{MaxConcurrent: c.MaxConcurrent, ActiveUsers: len(r.active)}
