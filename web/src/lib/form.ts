@@ -26,6 +26,20 @@ export function validIpCidr(v: string, needPrefix = false): boolean {
   return (v4 || v6) && (prefix === undefined || (/^\d{1,3}$/.test(prefix) && +prefix <= (v4 ? 32 : 128)))
 }
 
+// Reject only ranges entirely inside loopback. Normalize IPv6 spellings,
+// including ::ffff:127.x.y.z and the equivalent hexadecimal forms.
+export function isLoopback(value: string): boolean {
+  const [ip, prefix] = value.trim().split('/')
+  const bits = prefix === undefined ? 128 : Number(prefix)
+  if (!ip.includes(':')) return ip.startsWith('127.') && bits >= 8
+  try {
+    const host = new URL(`http://[${ip}]/`).hostname
+    return (bits === 128 && host === '[::1]') || (bits >= 104 && /^\[::ffff:7f[\da-f]{2}:/.test(host))
+  } catch {
+    return false
+  }
+}
+
 export function validHttpUrl(v: string): boolean {
   try {
     const u = new URL(v)

@@ -219,7 +219,7 @@ func (s *Store) initialize(dataDir string, opts InitOptions) error {
 		}
 		fallthrough
 	case schemaVersion:
-		if _, err = tx.Exec(fleetTrafficSchema + ";" + smartBanSchema); err != nil {
+		if _, err = tx.Exec(fleetTrafficSchema + ";" + timingSchema + ";" + smartBanSchema); err != nil {
 			return err
 		}
 		return tx.Commit()

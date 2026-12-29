@@ -8,7 +8,7 @@ import (
 )
 
 // Version is reported by both the management console and fleet agents.
-const Version = "1.6.0"
+const Version = "1.6.1"
 
 func NewID(prefix string) string { return prefix + "-" + uuid.NewString() }
 
@@ -475,14 +475,16 @@ type Geo struct {
 }
 
 type Overview struct {
-	TrafficState    string        `json:"traffic_state,omitempty"`
-	KPI             KPI           `json:"kpi"`
-	Timeline        []Bucket      `json:"timeline"`
-	AttackTypes     []AttackCount `json:"attack_types"`
-	EngineBreakdown []EngineCount `json:"engine_breakdown"`
-	TopIPs          []TopIP       `json:"top_ips"`
-	TopPaths        []TopPath     `json:"top_paths"`
-	GeoDistribution []Geo         `json:"geo_distribution"`
+	Timing          *TimingSummary `json:"timing,omitempty"`
+	ExcludedIPHits  int64          `json:"excluded_ip_hits"`
+	TrafficState    string         `json:"traffic_state,omitempty"`
+	KPI             KPI            `json:"kpi"`
+	Timeline        []Bucket       `json:"timeline"`
+	AttackTypes     []AttackCount  `json:"attack_types"`
+	EngineBreakdown []EngineCount  `json:"engine_breakdown"`
+	TopIPs          []TopIP        `json:"top_ips"`
+	TopPaths        []TopPath      `json:"top_paths"`
+	GeoDistribution []Geo          `json:"geo_distribution"`
 }
 
 type AttackEvent struct {

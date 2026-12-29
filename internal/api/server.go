@@ -39,6 +39,11 @@ func (t *Telemetry) Record(id string, blocked bool, d time.Duration) {
 	t.Hub.Record(blocked, d)
 	t.Store.Record(id, blocked, d)
 }
+func (t *Telemetry) RecordTiming(id string, blocked bool, sample model.RequestTiming) {
+	t.Hub.Record(blocked, sample.Total)
+	t.Store.RecordTiming(id, blocked, sample)
+}
+
 func (t *Telemetry) Dropped() uint64 { return t.dropped.Load() }
 
 func (t *Telemetry) Publish(e model.AttackEvent) { t.publish(&e, false) }

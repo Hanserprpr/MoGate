@@ -4,6 +4,7 @@ import (
 	"errors"
 	"math"
 	"net/http"
+	"net/netip"
 	"slices"
 	"strings"
 	"time"
@@ -137,10 +138,29 @@ func (s *Server) createIP(r *http.Request) (any, error) {
 	return s.addIP(rule, "manual")
 }
 
+// Only guard newly requested bans. Broader policies such as deny-all,
+// allowlists and previously saved rules retain their existing semantics.
+func validateNewIPRule(rule model.IPRule) error {
+	if err := ipfilter.Validate(rule); err != nil {
+		return bad(err.Error())
+	}
+	if rule.ListType == "blacklist" {
+		addr, err := netip.ParseAddr(rule.IPCIDR)
+		if err != nil {
+			prefix, _ := netip.ParsePrefix(rule.IPCIDR)
+			addr = prefix.Masked().Addr()
+		}
+		if addr.Unmap().IsLoopback() {
+			return bad("不能封禁本机回环地址或回环网段，请先核对真实客户端 IP。")
+		}
+	}
+	return nil
+}
+
 func (s *Server) addIP(rule model.IPRule, source string) (model.IPRule, error) {
 	rule.IPCIDR = strings.TrimSpace(rule.IPCIDR)
-	if err := ipfilter.Validate(rule); err != nil {
-		return model.IPRule{}, bad(err.Error())
+	if err := validateNewIPRule(rule); err != nil {
+		return model.IPRule{}, err
 	}
 	if rule.DurationSeconds < 0 || int64(rule.DurationSeconds) > math.MaxInt64/int64(time.Second) {
 		return model.IPRule{}, bad("invalid duration_seconds")

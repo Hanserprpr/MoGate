@@ -105,8 +105,28 @@ export interface LoginResult {
 
 export type TrafficState = 'ready' | 'partial' | 'unavailable'
 
+export interface RequestTiming {
+  normal: number
+  avg_ms: number
+  p50_ms: number
+  p95_ms: number
+  p99_ms: number
+  waf_samples: number
+  waf_ms: number
+  origin_samples: number
+  origin_ms: number
+  websocket: number
+  sse: number
+  long_poll: number
+  avg_long_ms: number
+  client_closed: number
+  gateway_timeout: number
+}
+
 export interface Overview {
   traffic_state?: TrafficState
+  timing?: RequestTiming | null
+  excluded_ip_hits?: number
   kpi: {
     total_requests: number
     blocked_requests: number

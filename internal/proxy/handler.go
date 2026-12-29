@@ -21,6 +21,12 @@ import (
 )
 
 type requestKey struct{}
+
+// A sink implementing timingSink replaces the legacy per-request Record call.
+type timingSink interface {
+	RecordTiming(siteID string, blocked bool, t model.RequestTiming)
+}
+
 type requestState struct {
 	panelDeny      model.Verdict
 	panel          bool
@@ -132,14 +138,32 @@ func (m *Manager) serve(key endpoint, w http.ResponseWriter, r *http.Request) {
 		resolver = m.resolver.Load()
 	}
 	ip := resolver.Resolve(r)
+	selfTest, err := m.consumeSelfTest(site.ID, r, ip)
+	if err != nil {
+		http.Error(w, "Self-test target changed", http.StatusMisdirectedRequest)
+		return
+	}
 	state := &requestState{ip: ip, request: r, start: start, sink: m.sink}
 	if site.Web != nil && site.Web.BaotaCompat {
 		state.panel = true
 		state.proxyChain = resolver.forwardedChain(r, ip)
 	}
 	status := http.StatusOK
-	writer := &statusWriter{ResponseWriter: w, status: &status}
+	writer := &statusWriter{ResponseWriter: w, status: &status, client: r.Context()}
 	w = writer
+	var timing model.RequestTiming
+	finalStatus := func() int {
+		if !writer.committed {
+			// A successful upgrade writes directly to the hijacked connection.
+			if state.upgraded {
+				return http.StatusSwitchingProtocols
+			}
+			if r.Context().Err() == context.Canceled {
+				return 499 // Client closed before a final response was sent.
+			}
+		}
+		return status
+	}
 	if site.Web != nil && site.Web.AccessLog != nil {
 		received := &countedBody{ReadCloser: r.Body}
 		if r.Body != nil && r.Body != http.NoBody {
@@ -156,10 +180,16 @@ func (m *Manager) serve(key endpoint, w http.ResponseWriter, r *http.Request) {
 		}()
 	}
 	defer func() {
-		if state.upgraded {
-			status = 101
+		status = finalStatus()
+		timing.Total = time.Since(start)
+		if sink, ok := m.sink.(timingSink); ok {
+			timing.Status = status
+			timing.Kind = requestKind(r, status, writer.Header())
+			timing.Origin, timing.OriginMeasured = state.upstreamTime, state.attempts > 0
+			sink.RecordTiming(site.ID, state.blocked, timing)
+		} else {
+			m.sink.Record(site.ID, state.blocked, timing.Total)
 		}
-		m.sink.Record(site.ID, state.blocked, time.Since(start))
 		m.pipeline.RecordEndpoint(site, r.Method, r.URL.Path, status, state.blocked)
 	}()
 	if site.ListenPort != port && r.TLS == nil {
@@ -224,6 +254,10 @@ func (m *Manager) serve(key endpoint, w http.ResponseWriter, r *http.Request) {
 	}
 	var verdict model.Verdict
 	if site.Mode != "bypass" {
+		// Time the actual request-side checks, including any body reads they
+		// require. Keep routing, queueing, origin and response work separate.
+		inspectStart := time.Now()
+		timing.WAFMeasured = true
 		if site.Hotlink.Enabled && !allowReferer(site, r) {
 			verdict = model.Verdict{Engine: "hotlink", AttackType: "Hotlink", Action: "block", StatusCode: http.StatusForbidden, RuleID: "hotlink-referer", RuleMsg: "禁止外部站点盗链"}
 		}
@@ -239,6 +273,7 @@ func (m *Manager) serve(key endpoint, w http.ResponseWriter, r *http.Request) {
 			// Capacity pressure is not a client violation. Do not emit an attack
 			// event or feed the adaptive ban list for this transient condition.
 			if verdict.Engine == "coraza" && verdict.RuleID == "inspection-capacity" {
+				timing.WAF = time.Since(inspectStart)
 				http.Error(w, "Service Unavailable", http.StatusServiceUnavailable)
 				return
 			}
@@ -251,13 +286,13 @@ func (m *Manager) serve(key endpoint, w http.ResponseWriter, r *http.Request) {
 		if site.BotChallenge.Enabled && site.BotChallenge.AlwaysOn && verdict.Action != "block" && verdict.Action != "challenge" && !challenge.Passed(r, site, ip) {
 			verdict = model.Verdict{Engine: "challenge", AttackType: "Bot", Action: "challenge", RuleID: site.BotChallenge.Mode + "-always", RuleMsg: "浏览器人机验证", StatusCode: http.StatusTooManyRequests}
 		}
+		timing.WAF = time.Since(inspectStart)
 	}
 	if state.panelDeny.Action != "" && site.Mode != "bypass" && (verdict.Action == "" || verdict.Action == "allow" || verdict.Action == "observe") {
 		verdict = state.panelDeny
 	}
 	// Terminate local exercises here, including bypass, allow and observe.
 	// A disabled rule must never turn an exercise into a probe of the origin.
-	selfTest := r.URL.Path == "/__mogate_selftest__" && r.Header.Get("X-MoGate-Self-Test") != "" && net.ParseIP(ip).IsLoopback()
 	forward := func(w http.ResponseWriter) {
 		if selfTest {
 			w.WriteHeader(http.StatusNoContent)
@@ -348,7 +383,7 @@ func (m *Manager) serve(key endpoint, w http.ResponseWriter, r *http.Request) {
 	} else {
 		// Preserve observations even when ReverseProxy aborts the stream.
 		defer func() {
-			event.StatusCode = status
+			event.StatusCode = finalStatus()
 			publish()
 		}()
 		event.Action = "observed"
@@ -360,25 +395,72 @@ func (m *Manager) serve(key endpoint, w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// Use protocol evidence and known polling routes, never request duration.
+func requestKind(r *http.Request, status int, headers http.Header) string {
+	if status == http.StatusSwitchingProtocols && strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
+		return "websocket"
+	}
+	if media, _, _ := strings.Cut(headers.Get("Content-Type"), ";"); strings.EqualFold(strings.TrimSpace(media), "text/event-stream") {
+		return "sse"
+	}
+	if r.Method == http.MethodGet || r.Method == http.MethodPost {
+		// Discourse can be mounted under a subdirectory. Keep the original
+		// path for cancelled polls where the backend sent no headers.
+		if _, tail, found := strings.Cut(r.URL.Path, "/message-bus/"); found {
+			if id, action, _ := strings.Cut(tail, "/"); id != "" && action == "poll" {
+				return "long_poll"
+			}
+		}
+	}
+	return ""
+}
+
 // Unwrap lets ReverseProxy retain ResponseController streaming and upgrade
 // support while logging the actual upstream status for observed requests.
 type statusWriter struct {
 	http.ResponseWriter
 	status     *int
+	client     context.Context
+	committed  bool
 	hideEngine bool
 	sent       int64
 }
 
 func (s *statusWriter) Write(p []byte) (int, error) {
+	if !s.committed && s.client.Err() == context.Canceled {
+		return 0, context.Canceled
+	}
+	s.committed = true // net/http implicitly commits 200 on the first Write.
 	n, err := s.ResponseWriter.Write(p)
 	s.sent += int64(n)
 	return n, err
 }
 
 func (s *statusWriter) Unwrap() http.ResponseWriter { return s.ResponseWriter }
+func (s *statusWriter) FlushError() error {
+	if !s.committed {
+		if s.client.Err() == context.Canceled {
+			return context.Canceled
+		}
+		// A successful flush can commit an implicit 200 before any body.
+		if err := http.NewResponseController(s.ResponseWriter).Flush(); err != nil {
+			return err
+		}
+		s.committed = true
+		return nil
+	}
+	return http.NewResponseController(s.ResponseWriter).Flush()
+}
+
 func (s *statusWriter) WriteHeader(code int) {
+	// The client can also disappear during body inspection, authorization,
+	// or initial buffering, before the reverse proxy takes over.
+	if s.committed || s.client.Err() == context.Canceled {
+		return
+	}
 	if code >= 200 || code == http.StatusSwitchingProtocols {
 		*s.status = code
+		s.committed = true
 	}
 	if s.hideEngine {
 		hideEngineHeaders(s.Header())

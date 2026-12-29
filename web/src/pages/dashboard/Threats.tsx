@@ -1,8 +1,10 @@
+import { ShieldCheck } from 'lucide-react'
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { BanMenu } from '../../components/BanMenu'
-import { Badge, Bar, Tabs } from '../../components/ui'
+import { Badge, Bar, Empty, Tabs } from '../../components/ui'
 import { int } from '../../lib/format'
+import { isLoopback } from '../../lib/form'
 import { ipRegion } from '../../lib/meta'
 import type { Overview } from '../../lib/types'
 import { NoHits } from './Breakdown'
@@ -11,9 +13,10 @@ type TopTab = 'ip' | 'path'
 
 export function Threats({ d, eventsURL, onBanned }: { d: Overview; eventsURL: string; onBanned: () => void }) {
   const [tab, setTab] = useState<TopTab>('ip')
-  const ipMax = d.top_ips?.[0]?.count || 1
+  const ips = (d.top_ips ?? []).filter(row => !isLoopback(row.ip))
+  const ipMax = ips[0]?.count || 1
   const pathMax = d.top_paths?.[0]?.count || 1
-  const ips = d.top_ips ?? []
+  const hidden = !!d.excluded_ip_hits || ips.length < (d.top_ips?.length ?? 0)
   const paths = d.top_paths ?? []
   const count = { ip: ips.length, path: paths.length }[tab]
   return (
@@ -30,8 +33,14 @@ export function Threats({ d, eventsURL, onBanned }: { d: Overview; eventsURL: st
         ]}
       />
       <div role="tabpanel" id="top-panel" aria-labelledby={`top-tab-${tab}`} className="max-h-[350px] overflow-y-auto">
+        {tab === 'ip' && hidden && (
+          <p className="border-b border-line px-5 py-2 text-xs text-ink-2">
+            {d.excluded_ip_hits ? `已排除本机回环与自测命中 ${int(d.excluded_ip_hits)} 次` : '已隐藏本机回环地址'}
+            <Link className="ml-2 text-accent-text underline underline-offset-2" to={eventsURL}>查看攻击日志</Link>
+          </p>
+        )}
         {count === 0 ? (
-          <NoHits />
+          tab === 'ip' && hidden ? <Empty icon={ShieldCheck} title="暂无可排名的攻击 IP" /> : <NoHits />
         ) : (
           <ul className="divide-y divide-line">
             {tab === 'ip' &&

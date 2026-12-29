@@ -1,7 +1,6 @@
 package storage
 
 import (
-	"database/sql"
 	"encoding/json"
 	"time"
 
@@ -149,30 +148,51 @@ func (s *Store) overviewTraffic(out *model.Overview, since time.Time, nodeID str
 	local := nodeID == "" || nodeID == "local"
 	var latency float64
 	k := &out.KPI
-	// Aggregate in SQLite by minute (not per node). Summing latency before
-	// dividing weights both busy and quiet origins by their request counts.
-	out.Timeline, err = queryRows(s, `SELECT minute,SUM(requests),SUM(blocked),TOTAL(latency_ns)
-  FROM (
-   SELECT minute,requests,blocked,latency_ns FROM metric_buckets
-    WHERE ? AND minute BETWEEN ? AND ?
-   UNION ALL
-   SELECT minute,requests,blocked,latency_ns FROM fleet_traffic
-    WHERE node_id IN (SELECT value FROM json_each(?)) AND minute BETWEEN ? AND ?
-  ) GROUP BY minute ORDER BY minute`, func(rows *sql.Rows, b *model.Bucket) error {
-		var minute int64
-		var ns float64
-		if err := rows.Scan(&minute, &b.Requests, &b.Blocked, &ns); err != nil {
-			return err
-		}
-		b.Timestamp = time.Unix(minute, 0).UTC()
-		k.TotalRequests += b.Requests
-		k.BlockedRequests += b.Blocked
-		latency += ns
-		return nil
-	}, local, minuteOf(since), minuteOf(now), scope.ids(), minuteOf(since), minuteOf(now))
+	// Read counters and their optional timing sidecars in one SQLite snapshot.
+	// Merge raw bins before computing percentiles, across both sites and nodes.
+	rows, err := s.db.Query(`
+ SELECT m.minute,m.requests,m.blocked,m.latency_ns,t.data
+ FROM metric_buckets m LEFT JOIN request_timing t ON t.node_id='' AND t.minute=m.minute AND t.site_id=m.site_id
+ WHERE ? AND m.minute BETWEEN ? AND ?
+ UNION ALL
+ SELECT f.minute,f.requests,f.blocked,f.latency_ns,t.data
+ FROM fleet_traffic f LEFT JOIN request_timing t USING(node_id,minute,site_id)
+ WHERE f.node_id IN (SELECT value FROM json_each(?)) AND f.minute BETWEEN ? AND ?
+ ORDER BY 1`, local, minuteOf(since), minuteOf(now), scope.ids(), minuteOf(since), minuteOf(now))
 	if err != nil {
 		return err
 	}
+	defer rows.Close()
+	totals := timingTotals{}
+	out.Timeline = []model.Bucket{}
+	for rows.Next() {
+		var minute, requests, blocked, ns int64
+		var raw []byte
+		if err := rows.Scan(&minute, &requests, &blocked, &ns, &raw); err != nil {
+			return err
+		}
+		if raw != nil {
+			var t model.TimingBucket
+			if err := json.Unmarshal(raw, &t); err != nil {
+				return err
+			}
+			totals.add(&t)
+		}
+		n := len(out.Timeline)
+		if n == 0 || out.Timeline[n-1].Timestamp.Unix() != minute {
+			out.Timeline = append(out.Timeline, model.Bucket{Timestamp: time.Unix(minute, 0).UTC()})
+		}
+		b := &out.Timeline[len(out.Timeline)-1]
+		b.Requests += requests
+		b.Blocked += blocked
+		k.TotalRequests += requests
+		k.BlockedRequests += blocked
+		latency += float64(ns)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	out.Timing = totals.summary()
 	k.QPS = scope.qps
 	out.TrafficState = scope.state(k.TotalRequests)
 	if k.TotalRequests > 0 {

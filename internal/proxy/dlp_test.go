@@ -346,16 +346,21 @@ func TestVibeGuardChallengeHeaderPrivacy(t *testing.T) {
 	for _, tc := range []struct {
 		path, remote string
 		status       int
+		marked       bool
 		visible      bool
 	}{
-		{"/swagger", "127.0.0.1:1234", 403, false},
-		{"/", "127.0.0.1:1234", 429, false},
-		{"/__mogate_selftest__", "192.0.2.1:1234", 429, false},
-		{"/__mogate_selftest__", "127.0.0.1:1234", 429, true},
+		{"/swagger", "127.0.0.1:1234", 403, false, false},
+		{"/", "127.0.0.1:1234", 429, false, false},
+		{"/__mogate_selftest__", "192.0.2.1:1234", 429, false, false},
+		{"/__mogate_selftest__", "127.0.0.1:1234", 429, false, false},
+		{"/__mogate_selftest__", "127.0.0.1:1234", 429, true, true},
 	} {
 		r := httptest.NewRequest("GET", "http://app.local"+tc.path, nil)
 		r.RemoteAddr = tc.remote
 		r.Header.Set("X-MoGate-Self-Test", "1")
+		if tc.marked {
+			defer m.MarkSelfTest(r, site.ID, "scanner")()
+		}
 		r.Header.Set("User-Agent", "GPTBot")
 		w := httptest.NewRecorder()
 		m.serve(endpoint{port: site.ListenPort}, w, r)

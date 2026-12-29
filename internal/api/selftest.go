@@ -110,9 +110,10 @@ func (s *Server) selfTest(r *http.Request) (any, error) {
 		probe.Host = net.JoinHostPort(host, port)
 		probe.Header.Set("User-Agent", agent)
 		probe.Header.Set("Accept", "*/*")
-		probe.Header.Set("X-MoGate-Self-Test", vector)
+		release := s.proxy.MarkSelfTest(probe, site.ID, vector)
 		start := time.Now()
 		resp, err := client.Do(probe)
+		release()
 		if err != nil {
 			return nil, fmt.Errorf("local data plane self-test: %w", err)
 		}

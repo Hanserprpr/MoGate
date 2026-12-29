@@ -4,6 +4,7 @@ import { Link } from 'react-router-dom'
 import { condense, Sparkline } from '../../components/Sparkline'
 import { Badge, tone } from '../../components/ui'
 import { dec1, int } from '../../lib/format'
+import { isLoopback } from '../../lib/form'
 import { bucketize } from '../../lib/timeline'
 import type { Overview, Range } from '../../lib/types'
 
@@ -14,7 +15,7 @@ export function Kpis({ d, range, rangeLabel }: { d: Overview; range: Range; rang
   }, [d.timeline, range])
   const missing = d.traffic_state === 'unavailable'
   const k = d.kpi
-  const top = d.top_ips ?? []
+  const top = (d.top_ips ?? []).filter(row => !isLoopback(row.ip))
   const banned = top.filter((t) => t.banned).length
   return (
     <div className="card grid grid-cols-2 divide-line xl:grid-cols-4">
@@ -25,7 +26,7 @@ export function Kpis({ d, range, rangeLabel }: { d: Overview; range: Range; rang
         {missing ? '暂无数据' : <Trend values={blocked} bad />}
       </Kpi>
       <Kpi label="独立攻击 IP" scope={rangeLabel} value={int(k.unique_attack_ips)} icon={Radar} color="--status-warning" chart={<IpBars counts={top.map((t) => t.count)} />}>
-        平均处理耗时 <span className="num text-ink">{missing ? '—' : dec1(k.avg_latency_ms)}</span> ms
+        {d.excluded_ip_hits == null ? '按来源地址去重' : '已排除回环与自测'}
       </Kpi>
       <Kpi
         label="生效封禁"
@@ -105,7 +106,7 @@ function IpBars({ counts }: { counts: number[] }) {
   return (
     <div className="flex h-9 items-end gap-1" aria-hidden>
       {counts.slice(0, 10).map((c, i) => (
-        <span key={i} className="flex-1 rounded-t-[2px] bg-(--tone)/45" style={{ height: `${Math.max(6, (c / max) * 100)}%` }} />
+        <span key={i} className="max-w-8 flex-1 rounded-t-[2px] bg-(--tone)/45" style={{ height: `${Math.max(6, (c / max) * 100)}%` }} />
       ))}
     </div>
   )

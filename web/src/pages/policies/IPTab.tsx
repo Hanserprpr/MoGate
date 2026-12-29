@@ -9,7 +9,7 @@ import { Async, Badge, Button, Empty, Field, IconButton, NumberInput, Segmented,
 import { FeedsTab } from './FeedsTab'
 import { useAccess, WriteOnly } from '../../lib/access'
 import { api } from '../../lib/api'
-import { collect, inRange, validIpCidr } from '../../lib/form'
+import { collect, inRange, isLoopback, validIpCidr } from '../../lib/form'
 import { dateTime, duration, toDate } from '../../lib/format'
 import { useAction, useNow, useQuery } from '../../lib/hooks'
 import type { IPRule } from '../../lib/types'
@@ -201,7 +201,8 @@ function AddIP({ list, site, onClose, onSaved }: { list: ListType; site: string;
       validate={(f) =>
         collect({
           confirmed: f.duration === '0' && f.list === 'blacklist' && (!admin || f.confirmed !== f.ip.trim()) && '请再次输入完整地址确认永久封禁',
-          ip: !validIpCidr(f.ip.trim()) && '请填写有效的 IP 或 CIDR，例如 203.0.113.7 或 203.0.113.0/24',
+          ip: !validIpCidr(f.ip.trim()) ? '请填写有效的 IP 或 CIDR，例如 203.0.113.7 或 203.0.113.0/24'
+            : f.list === 'blacklist' && isLoopback(f.ip) && '不能封禁本机回环地址或回环网段，请先核对真实客户端 IP。',
           hours: f.duration === 'custom' && !inRange(f.hours, 1, 87600) && '请填写 1 到 87600 的整数',
         })
       }

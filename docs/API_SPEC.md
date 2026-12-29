@@ -28,6 +28,11 @@
 ## 2. 实时态势大盘 (`/api/v1/dashboard` & SSE)
 - `GET /api/v1/dashboard/overview?range=24h` (`range`: `1h` | `6h` | `24h` | `7d`)
   - 可选 `node_id`。省略时统计本机和可用节点，`local` 仅统计主控本机，其他值定位到单一受管节点。流量与拦截量来自请求计数，攻击事件独立统计。平均延迟按请求量加权，QPS 显示所选范围内最近的采样总和。
+  - v1.6.1 起，`top_ips` 与 `kpi.unique_attack_ips` 排除本机回环（含 IPv4 映射地址）。`excluded_ip_hits` 按重复命中次数汇总被排除的事件。原始事件、路径、引擎和拦截总量保留。手动、事件快捷封禁和智能封禁确认拒绝回环 IP 及完全位于回环范围内的网段，返回 HTTP 400。
+  - `kpi.avg_latency_ms` 沿用全部请求的平均完整耗时。可选 `timing` 仅覆盖启用新采集后的已结束请求，覆盖数为 `normal + websocket + sse + long_poll`。无样本时省略整个对象，分母为零时对应的数值占位不代表实测为零。历史 504 不重新归类。
+  - `normal` 为普通请求数，`avg_ms` 是从匹配站点后到请求处理结束的完整平均。P50、P95、P99 取全范围合并直方图后对应分位的桶上界（微秒起步，每翻倍 16 桶）。`waf_ms` 按 `waf_samples` 计算请求侧检查平均值，含检查时的请求体读取。`origin_ms` 按 `origin_samples` 计算各次回源至响应头或失败的累计平均，含重试。两个阶段不包括响应正文转发，不能相加当作完整耗时。
+  - 成功升级的 WebSocket、响应类型为 `text/event-stream` 的 SSE 和 Discourse `/message-bus/{id}/poll` 长轮询单独计数，`avg_long_ms` 仅对这些连接计算平均持续时间。普通慢请求仍纳入普通请求统计。
+  - `client_closed` 和 `gateway_timeout` 统计所有新样本中的 499 与 504。下游在最终响应前取消时记录 499（仅日志和统计），该下游也可能是 CDN 或其他代理。回源超时或上游返回 504 时记录 504。最终响应已提交时保留已发送的状态码。
   - `traffic_state` 取值为 `ready`、`partial` 或 `unavailable`。分别表示统计范围完整、仅部分来源可用和暂无数据。最后一种状态下数值字段保留兼容占位值，请勿将其显示成实际零流量。节点心跳和完成上报时间均需在 45 秒内，统计策略版本需与主控一致。
   - Res `data`:
     ```json
@@ -41,6 +46,13 @@
         "qps": 34.5,
         "block_rate": 2.66,
         "avg_latency_ms": 2.4
+      },
+      "excluded_ip_hits": 14,
+      "timing": {
+        "normal": 1000, "avg_ms": 20, "p50_ms": 10.24, "p95_ms": 49.152, "p99_ms": 98.304,
+        "waf_samples": 980, "waf_ms": 0.48, "origin_samples": 954, "origin_ms": 16.8,
+        "websocket": 1, "sse": 2, "long_poll": 6, "avg_long_ms": 15200,
+        "client_closed": 4, "gateway_timeout": 1
       },
       "timeline": [
         { "timestamp": "2026-12-26T16:00:00Z", "requests": 4200, "blocked": 112 }
@@ -209,6 +221,8 @@ Site 对象：
   ]
 }
 ```
+
+v1.6.1 的分钟桶可附带 `timing`。它包含 `normal`、`normal_ns`、`waf_samples`、`waf_ns`、`origin_samples`、`origin_ns`、`websocket`、`sse`、`long_poll`、`long_ns`、`client_closed`、`gateway_timeout` 和 `histogram`。耗时为纳秒总量，直方图只统计普通请求，键为桶序号，值为样本数。令 `u = max(0, ceil(耗时纳秒 / 1000) - 1)`，`s = max(0, bit_length(u) - 5)`，则序号为 `16 * s + (u >> s)`。旧版无分项的分钟桶只参与原有总量。新数据跟随相应的流量行清理，不改变配置库版本。
 
 每个节点、站点、分钟只保留一份累计值，重复页面不会重复计数。最后一页标记 `complete: true`，无流量也发送完整空页。首次连接、长时间断线重连及每日校正时补发本地保留的近 7 天数据。平时按心跳增量同步。主控按本机保留期限存储，最多 7 天，移除节点会清除其流量统计。
 

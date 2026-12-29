@@ -48,7 +48,7 @@ func (s *Store) SaveFleetTraffic(nodeID string, report model.FleetTrafficReport,
 		if b.SiteID == "" || len(b.SiteID) > 512 || b.Minute%60 != 0 ||
 			b.Minute <= 0 || b.Minute > current+60 ||
 			b.Requests < 0 || b.Requests > 1_000_000_000 || b.Blocked < 0 || b.Blocked > b.Requests ||
-			b.LatencyNS < 0 || b.LatencyNS > 100_000_000_000_000_000 || b.Requests == 0 && b.LatencyNS != 0 {
+			b.LatencyNS < 0 || b.LatencyNS > 100_000_000_000_000_000 || b.Requests == 0 && b.LatencyNS != 0 || !validTiming(b) {
 			return ErrInvalidFleetTraffic
 		}
 	}
@@ -87,13 +87,24 @@ func (s *Store) SaveFleetTraffic(nodeID string, report model.FleetTrafficReport,
 		if b.Minute < cutoff || b.Requests == 0 {
 			continue
 		}
-		_, err = tx.Exec(`INSERT INTO fleet_traffic (node_id,minute,site_id,requests,blocked,latency_ns)
+		res, err := tx.Exec(`INSERT INTO fleet_traffic (node_id,minute,site_id,requests,blocked,latency_ns)
 		    VALUES(?,?,?,?,?,?) ON CONFLICT(node_id,minute,site_id) DO UPDATE SET
 		    requests=excluded.requests,blocked=excluded.blocked,latency_ns=excluded.latency_ns
 		    WHERE excluded.requests>requests AND excluded.blocked>=blocked AND excluded.latency_ns>=latency_ns`,
 			nodeID, b.Minute, b.SiteID, b.Requests, b.Blocked, b.LatencyNS)
 		if err != nil {
 			return err
+		}
+		if b.Timing != nil {
+			changed, err := res.RowsAffected()
+			if err != nil {
+				return err
+			}
+			if changed > 0 {
+				if err = writeTiming(tx, nodeID, minute{b.Minute, b.SiteID}, b.Timing); err != nil {
+					return err
+				}
+			}
 		}
 	}
 	// An empty completed report confirms measured zero traffic. A partial

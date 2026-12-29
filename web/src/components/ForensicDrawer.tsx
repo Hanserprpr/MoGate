@@ -4,6 +4,8 @@ import { useAccess, WriteOnly } from '../lib/access'
 import { api } from '../lib/api'
 import { highlight, rawRequest, toCurl } from '../lib/forensic'
 import { dateTime, dec1 } from '../lib/format'
+import { isLoopback } from '../lib/form'
+import { statusLabel } from '../lib/timing'
 import { useAction, useQuery } from '../lib/hooks'
 import { attackLabel, BAN_OPTIONS, engineMeta } from '../lib/meta'
 import type { AttackEventDetail, RulePreset } from '../lib/types'
@@ -30,7 +32,7 @@ export function ForensicDrawer({ id, nodeName, onClose, onChanged }: {
   const source = e?.node_name || nodeName
 
   const ban = async (seconds: number, label: string) => {
-    if (!e || pending) return
+    if (!e || pending || isLoopback(e.client_ip)) return
     const confirmed = await confirmAction({
       title: '确认封禁 IP？',
       body: `在所有站点封禁 ${e.client_ip}（${label}）。共用该出口的其他访客也将被拦截。`,
@@ -68,7 +70,7 @@ export function ForensicDrawer({ id, nodeName, onClose, onChanged }: {
               <Button icon={ShieldPlus} disabled={!!pending} onClick={() => setWhitelisting(true)}>
                 一键加白
               </Button>
-              <Menu
+              {isLoopback(e.client_ip) ? <Badge>本机回环，不可封禁</Badge> : <Menu
                 heading="选择封禁时长"
                 items={BAN_OPTIONS.filter((o) => o.seconds || admin).map((o) => ({ label: o.label, onSelect: () => ban(o.seconds, o.label) }))}
                 trigger={(p) => (
@@ -76,7 +78,7 @@ export function ForensicDrawer({ id, nodeName, onClose, onChanged }: {
                     {bannedFor ? `已封禁 ${bannedFor}` : '一键封禁 IP'}
                   </Button>
                 )}
-              />
+              />}
             </WriteOnly>
           </div>
         )
@@ -125,7 +127,7 @@ function Report({ e }: { e: AttackEventDetail }) {
             <span className="num">{e.rule_id || '—'}</span>
           </Fact>
           <Fact label="状态码">
-            <span className="num">{e.status_code || '—'}</span>
+            <span className="num">{e.status_code || '—'}</span> {statusLabel(e.status_code)}
           </Fact>
           <Fact label="处理耗时">
             <span className="num">{dec1(e.latency_ms)} ms</span>

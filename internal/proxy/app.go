@@ -159,6 +159,9 @@ func (r *route) callApp(req *http.Request, s *requestState) (*http.Response, err
 		network, address = "unix", socket
 	}
 	opts := s.policy.Proxy
+	start := time.Now()
+	s.upstream, s.attempts = a.Address, 1
+	defer func() { s.upstreamTime = time.Since(start) }()
 	dialer := net.Dialer{Timeout: timeoutSeconds(opts.ConnectTimeoutSec, 5)}
 	conn, err := dialer.DialContext(req.Context(), network, address)
 	if err != nil {

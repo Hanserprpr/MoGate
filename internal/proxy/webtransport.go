@@ -66,6 +66,12 @@ func (r *route) configureTransports(m *Manager, rpc *http.Transport, echo bool) 
 	}
 	r.proxy.Transport = gatewayTransport{r}
 	r.proxy.ErrorHandler = func(w http.ResponseWriter, req *http.Request, err error) {
+		// The outbound request here still carries the downstream context.
+		// There is no client to send an error page to. The outer handler
+		// records 499 only if it has not already committed a response.
+		if req.Context().Err() == context.Canceled {
+			return
+		}
 		code := 502
 		var timeout net.Error
 		switch {
@@ -113,14 +119,10 @@ func (g gatewayTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 			}
 			return nil, errRequestHeaders
 		}
-		start := time.Now()
-		s.upstream = s.location.App.Address
-		s.attempts = 1
 		resp, err := g.r.callApp(req, s)
 		if err == nil {
 			resp, err = bufferResponse(resp, p.Proxy)
 		}
-		s.upstreamTime = time.Since(start)
 		return resp, err
 	}
 	baseHeaders := req.Header.Clone()
@@ -161,7 +163,12 @@ func (g gatewayTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		s.upstream = req.URL.Host
 		start := time.Now()
 		resp, err = roundTripOnce(req, p)
+		// Sum attempts through their headers (or failure), excluding local
+		// buffering, downstream writes and the lifetime of streaming bodies.
 		s.upstreamTime += time.Since(start)
+		if err == nil {
+			resp, err = bufferResponse(resp, p.Proxy)
+		}
 		if !retryable(resp, err) || i+1 >= attempts || req.Context().Err() != nil {
 			break
 		}
@@ -230,10 +237,10 @@ func roundTripOnce(req *http.Request, p *compiledPolicy) (*http.Response, error)
 	var cancel context.CancelFunc
 	var timer *time.Timer
 	if (opt.SendTimeoutSec > 0 || opt.ReadTimeoutSec > 0) && req.Header.Get("Upgrade") == "" {
-		ctx, stop := context.WithCancel(req.Context())
-		cancel = stop
+		ctx, stop := context.WithCancelCause(req.Context())
+		cancel = func() { stop(nil) }
 		if opt.SendTimeoutSec > 0 {
-			timer = time.AfterFunc(time.Duration(opt.SendTimeoutSec)*time.Second, stop)
+			timer = time.AfterFunc(time.Duration(opt.SendTimeoutSec)*time.Second, func() { stop(context.DeadlineExceeded) })
 			ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{WroteRequest: func(httptrace.WroteRequestInfo) { timer.Stop() }})
 		}
 		req = req.WithContext(ctx)
@@ -244,7 +251,7 @@ func roundTripOnce(req *http.Request, p *compiledPolicy) (*http.Response, error)
 	}
 	if err != nil {
 		if cancel != nil {
-			if req.Context().Err() != nil && errors.Is(err, context.Canceled) {
+			if errors.Is(context.Cause(req.Context()), context.DeadlineExceeded) {
 				err = context.DeadlineExceeded
 			}
 			cancel()
@@ -254,7 +261,7 @@ func roundTripOnce(req *http.Request, p *compiledPolicy) (*http.Response, error)
 	if cancel != nil {
 		resp.Body = &timedBody{resp.Body, time.Duration(opt.ReadTimeoutSec) * time.Second, cancel}
 	}
-	return bufferResponse(resp, opt)
+	return resp, nil
 }
 
 func bufferResponse(resp *http.Response, opt model.ProxyOptions) (*http.Response, error) {

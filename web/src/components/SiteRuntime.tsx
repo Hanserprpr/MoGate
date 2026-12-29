@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react'
 import { WriteOnly } from '../lib/access'
 import { api, errorText, qs } from '../lib/api'
 import { dateTime, dec1, int } from '../lib/format'
+import { elapsed, statusLabel } from '../lib/timing'
 import { useAction, useQuery } from '../lib/hooks'
 import type { Site } from '../lib/types'
 import type { AccessEntry, AccessPage, RemoteRuntime, SiteRuntime } from '../lib/web'
@@ -30,15 +31,15 @@ function LogRow({ entry: e }: { entry: AccessEntry }) {
       <details>
         <summary className="cursor-pointer">
           <span className="mr-2 text-xs text-ink-2">{dateTime(e.time)}</span>
-          <Badge tone={e.status >= 500 || e.blocked ? 'danger' : e.status >= 400 ? 'warn' : 'accent'} mono>{e.status}</Badge>
+          <Badge tone={e.status >= 500 || e.blocked ? 'danger' : e.status >= 400 ? 'warn' : 'accent'} mono>{e.status} {statusLabel(e.status)}</Badge>
           <span className="ml-2 num">{e.method}</span>
-          <span className="ml-2 text-xs text-ink-2">{dec1(e.duration_ms)} ms · {bytes(e.sent)}</span>
+          <span className="ml-2 text-xs text-ink-2">{elapsed(e.duration_ms, 1)} · {bytes(e.sent)}</span>
           {e.cache && <span className="ml-2"><Badge>{e.cache}</Badge></span>}
           <code className="mt-1 block [overflow-wrap:anywhere]">{e.host}{e.uri}</code>
         </summary>
         <div className="mt-2 space-y-1 rounded-control bg-subtle p-3 text-ink-2 [overflow-wrap:anywhere]">
           <div>来源 {e.ip} · {e.protocol} · 接收 {bytes(e.received)}</div>
-          {e.origin && <div>上游 {e.origin} · {dec1(e.origin_ms)} ms · 尝试 {e.attempts ?? 1} 次</div>}
+          {e.origin && <div>上游 {e.origin} · {elapsed(e.origin_ms, 1)} · 尝试 {e.attempts ?? 1} 次</div>}
           {e.blocked && <Badge tone="danger">已拦截</Badge>}
           <div>请求 ID <code>{e.id}</code></div>
           {e.user_agent && <div>{e.user_agent}</div>}

@@ -32,7 +32,7 @@ func TestSmartBanLifecycle(t *testing.T) {
 	}
 	f.call("GET", endpoint, "", 200)
 	payload := fmt.Sprintf(`{"site_id":"site-1","address":%q,"changed":%d,"confirm":%q}`, b.IP, b.Changed, b.IP)
-	f.call("POST", endpoint+"/confirm", payload, 409)
+	f.call("POST", endpoint+"/confirm", payload, 400)
 	allow := f.call("POST", "/rules/ip", `{"list_type":"whitelist","ip_cidr":"127.0.0.1"}`, 200)
 	f.probe("/ok", 200)
 	if rows, err := f.s.activeSmart("local"); err != nil || len(rows) != 0 {
@@ -51,9 +51,10 @@ func TestSmartBanLifecycle(t *testing.T) {
 
 func TestSmartBanConfirmation(t *testing.T) {
 	f := setup(t)
+	f.call("PUT", "/system/settings", `{"real_ip_mode":"xff"}`, 200)
 	f.call("PUT", "/sites/site-1", `{"mode":"protect","smart_ban":true}`, 200)
 	now := time.Now().UnixMilli()
-	b := model.SmartBan{IP: "127.0.0.1", SiteID: "site-1", Changed: now, Until: now + 2592000000}
+	b := model.SmartBan{IP: "192.0.2.6", SiteID: "site-1", Changed: now, Until: now + 2592000000}
 	for i := 9; i >= 0; i-- {
 		b.History = append(b.History, now-int64(i)*86400000)
 	}
@@ -68,15 +69,15 @@ func TestSmartBanConfirmation(t *testing.T) {
 	if err != nil || len(rules) != 0 {
 		t.Fatal("automatic permanent", err, rules)
 	}
-	payload := fmt.Sprintf(`{"site_id":"site-1","address":"127.0.0.1","confirm":"127.0.0.1","changed":%d}`, now)
+	payload := fmt.Sprintf(`{"site_id":"site-1","address":%q,"confirm":%q,"changed":%d}`, b.IP, b.IP, now)
 	v := f.call("POST", endpoint, payload, 200)
 	if v["expires_at"] != nil || v["site_id"] != "site-1" || v["source"] != "smartban" {
 		t.Fatal(v)
 	}
 	f.call("POST", endpoint, payload, 409)
-	f.probe("/ok", 403)
+	f.visit("/ok", b.IP, "", nil, 403)
 	f.call("DELETE", "/rules/ip/"+v["id"].(string), "", 200)
-	f.probe("/ok", 200)
+	f.visit("/ok", b.IP, "", nil, 200)
 	g := smartban.New()
 	if err := g.Open(f.s.Store); err != nil || g.Rows()[0].Until != 0 {
 		t.Fatal("promotion not durable", err)

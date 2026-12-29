@@ -19,12 +19,19 @@ type minute struct {
 }
 
 type counts struct {
+	timing                       *model.TimingBucket
 	requests, blocked, latencyNS int64
 }
 
 func minuteOf(t time.Time) int64 { return t.Truncate(time.Minute).Unix() }
 
 func (s *Store) Record(siteID string, blocked bool, latency time.Duration) {
+	s.record(siteID, blocked, latency, nil)
+}
+func (s *Store) RecordTiming(siteID string, blocked bool, t model.RequestTiming) {
+	s.record(siteID, blocked, t.Total, &t)
+}
+func (s *Store) record(siteID string, blocked bool, latency time.Duration, t *model.RequestTiming) {
 	key := minute{minuteOf(time.Now()), siteID}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -37,6 +44,12 @@ func (s *Store) Record(siteID string, blocked bool, latency time.Duration) {
 		c.blocked++
 	}
 	c.latencyNS += latency.Nanoseconds()
+	if t != nil {
+		if c.timing == nil {
+			c.timing = &model.TimingBucket{}
+		}
+		addSample(c.timing, *t)
+	}
 	s.counters[key] = c
 }
 
@@ -248,6 +261,11 @@ func (s *Store) persist(batch []model.AttackEvent) error {
 			c.requests += current.requests
 			c.blocked += current.blocked
 			c.latencyNS += current.latencyNS
+			if c.timing == nil {
+				c.timing = current.timing
+			} else if current.timing != nil {
+				mergeTiming(c.timing, current.timing)
+			}
 			s.counters[k] = c
 		}
 		s.mu.Unlock()
@@ -291,6 +309,11 @@ func (s *Store) writeBatch(batch []model.AttackEvent, metrics map[minute]counts)
 			k.start, k.site, c.requests, c.blocked, c.latencyNS)
 		if err != nil {
 			return err
+		}
+		if c.timing != nil {
+			if err = writeTiming(tx, "", k, c.timing); err != nil {
+				return err
+			}
 		}
 	}
 	return tx.Commit()

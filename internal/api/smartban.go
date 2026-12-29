@@ -148,8 +148,8 @@ func (s *Server) confirmSmartBan(r *http.Request) (any, error) {
 	}
 	now := time.Now().UTC()
 	rule := model.IPRule{ID: model.NewID("ip"), IPCIDR: req.Address, SiteID: req.SiteID, ListType: "blacklist", Source: "smartban", CreatedAt: now}
-	if err := ipfilter.Validate(rule); err != nil {
-		return nil, bad(err.Error())
+	if err := validateNewIPRule(rule); err != nil {
+		return nil, err
 	}
 	for _, v := range p.IPRules {
 		if v.SiteID == rule.SiteID && v.IPCIDR == rule.IPCIDR && v.ListType == "blacklist" && (v.ExpiresAt == nil || v.ExpiresAt.After(now)) {

@@ -24,6 +24,7 @@ import { Pipeline } from './dashboard/Pipeline'
 import { StatusBar } from './dashboard/StatusBar'
 import { Stream } from './dashboard/Stream'
 import { Threats } from './dashboard/Threats'
+import { Timing } from './dashboard/Timing'
 import { Traffic } from './dashboard/Traffic'
 
 const ONBOARDING_KEY = 'mogate.onboarding_done'
@@ -119,6 +120,7 @@ function OverviewView({ nodeId, range }: { nodeId: string; range: Range }) {
                 <StatusBar onGuide={readOnly ? undefined : () => setOnboarding(true)} d={d} sites={scopedSites} rangeLabel={rangeLabel} localOnly={nodeId === 'local'} />
               )}
               <Kpis d={d} range={range} rangeLabel={rangeLabel} />
+              <Timing d={d} rangeLabel={rangeLabel} />
             </div>
             <div className="grid gap-4 xl:grid-cols-12">
               <Traffic d={d} range={range} remote={!!nodeId && nodeId !== 'local'} />

@@ -32,6 +32,7 @@ func backupSite(data map[string]any) map[string]any {
 
 func TestBackupReplaceMergeReloadAndAudit(t *testing.T) {
 	f := setup(t)
+	f.call("PUT", "/system/settings", `{"real_ip_mode":"xff"}`, 200)
 	base := f.call("GET", backupExportPath, "", 200)
 	if base["version"] != float64(3) || base["redacted"] != true {
 		t.Fatal("missing backup metadata")
@@ -44,17 +45,17 @@ func TestBackupReplaceMergeReloadAndAudit(t *testing.T) {
 			t.Fatalf("missing %s in backup", k)
 		}
 	}
-	f.call("POST", "/rules/ip", `{"confirm_permanent":true,"site_id":"site-1","list_type":"blacklist","ip_cidr":"127.0.0.1"}`, 200)
+	f.call("POST", "/rules/ip", `{"confirm_permanent":true,"site_id":"site-1","list_type":"blacklist","ip_cidr":"192.0.2.5"}`, 200)
 	f.call("POST", "/rules/custom", `{"name":"test custom","conditions":[{"field":"uri","operator":"prefix","value":"/restricted"}]}`, 200)
 	f.call("POST", "/rules/cc", `{"name":"test cc","path_pattern":"/checkout","window_seconds":45,"max_requests":10}`, 200)
 	f.call("PUT", "/rules/geo", `{"enabled":true,"mode":"blacklist","countries":["JP"],"action":"observe"}`, 200)
 	blocked := f.call("GET", backupExportPath, "", 200)
 	backupSite(blocked)["name"] = "restored"
 	blocked["settings"].(map[string]any)["block_page_title"] = "imported block page"
-	f.probe("/ordinary", 403)
+	f.visit("/ordinary", "192.0.2.5", "", nil, 403)
 
 	f.restore(base, "replace", 200)
-	f.probe("/ordinary", 200)
+	f.visit("/ordinary", "192.0.2.5", "", nil, 200)
 	for _, kind := range []string{"ip", "custom", "cc"} {
 		if len(f.call("GET", "/rules/"+kind, "", 200)["items"].([]any)) != 0 {
 			t.Fatalf("did not remove %s rules", kind)
@@ -83,13 +84,13 @@ func TestBackupReplaceMergeReloadAndAudit(t *testing.T) {
 		if f.call("GET", "/rules/geo", "", 200)["enabled"] != true {
 			t.Fatal("geo was not restored")
 		}
-		f.probe("/ordinary", 403)
+		f.visit("/ordinary", "192.0.2.5", "", nil, 403)
 	}
 	f.restore(base, "replace", 200)
 	if ports := f.s.proxy.Ports(); !slices.Equal(ports, []int{f.port}) {
 		t.Fatal("stale listeners", ports)
 	}
-	f.probe("/ordinary", 200)
+	f.visit("/ordinary", "192.0.2.5", "", nil, 200)
 	if count := f.call("GET", "/system/audit?action=backup.import&q=admin", "", 200)["total"]; count != float64(4) {
 		t.Fatal("missing import audit entries", count)
 	}

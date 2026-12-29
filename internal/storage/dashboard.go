@@ -2,6 +2,8 @@ package storage
 
 import (
 	"database/sql"
+	"net/netip"
+	"strings"
 	"time"
 
 	"mogate/internal/engine/geoip"
@@ -30,10 +32,6 @@ func (s *Store) OverviewForNode(since time.Time, nodeID string) (model.Overview,
 	var err error
 	kpi := &out.KPI
 	from, args := scopeEvents(" FROM attack_events WHERE timestamp>=?", []any{since.UnixNano()}, nodeID)
-	err = s.db.QueryRow("SELECT COUNT(DISTINCT client_ip)"+from+" AND client_ip<>''", args...).Scan(&kpi.UniqueAttackIPs)
-	if err != nil {
-		return out, err
-	}
 	out.AttackTypes, err = queryRows(s, `SELECT attack_type,SUM(repeat_count)`+from+`
         GROUP BY attack_type ORDER BY 2 DESC,1`, func(rows *sql.Rows, a *model.AttackCount) error {
 		return rows.Scan(&a.Type, &a.Count)
@@ -86,18 +84,36 @@ func (s *Store) OverviewForNode(since time.Time, nodeID string) (model.Overview,
 	if err = filter.Reload(rules); err != nil {
 		return out, err
 	}
-	out.TopIPs, err = queryRows(s, `SELECT client_ip,country,SUM(repeat_count),max(timestamp)`+from+` AND client_ip<>'' GROUP BY client_ip ORDER BY 3 DESC,1 LIMIT 10`,
-		func(rows *sql.Rows, ip *model.TopIP) error {
-			var last int64
-			if err := rows.Scan(&ip.IP, &ip.Country, &ip.Count, &last); err != nil {
-				return err
-			}
+	// Derive the distinct count and ranking from the same grouped samples.
+	// Self-tests always have a loopback source. A path or request header
+	// alone must never hide an external event, including in older databases.
+	rows, err := s.db.Query(`SELECT client_ip,country,SUM(repeat_count),max(timestamp)`+from+
+		` AND client_ip<>'' GROUP BY client_ip ORDER BY 3 DESC,1`, args...)
+	if err != nil {
+		return out, err
+	}
+	defer rows.Close()
+	out.TopIPs = make([]model.TopIP, 0, 10)
+	for rows.Next() {
+		var ip model.TopIP
+		var last int64
+		if err := rows.Scan(&ip.IP, &ip.Country, &ip.Count, &last); err != nil {
+			return out, err
+		}
+		addr, _ := netip.ParseAddr(strings.TrimSpace(ip.IP))
+		if addr.Unmap().IsLoopback() {
+			out.ExcludedIPHits += ip.Count
+			continue
+		}
+		kpi.UniqueAttackIPs++
+		if len(out.TopIPs) < 10 {
 			ip.LastSeen = time.Unix(0, last).UTC()
 			rule, ok := filter.Match(ip.IP)
 			ip.Banned = ok && rule.ListType == "blacklist"
-			return nil
-		}, args...)
-	return out, err
+			out.TopIPs = append(out.TopIPs, ip)
+		}
+	}
+	return out, rows.Err()
 }
 
 // EngineStats aggregates only the measured latency of recorded events.

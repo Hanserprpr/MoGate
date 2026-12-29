@@ -33,6 +33,7 @@ type Sink interface {
 }
 
 type Manager struct {
+	selfTests    sync.Map // single-use local probe tokens, removed when each request returns
 	bindHost     string
 	connections  connLimiter
 	access       accessLog

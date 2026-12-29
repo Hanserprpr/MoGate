@@ -191,9 +191,14 @@ func TestLiveActionsAndSelfTest(t *testing.T) {
 		}
 	}
 	path := "/__mogate_selftest__"
-	event := f.probe(path+"?sample=1", 403)
+	loopback := f.probe(path+"?local=1", 403)
+	f.call("POST", "/events/"+loopback+"/ban-ip", `{"duration_seconds":300}`, 400)
+	f.call("PUT", "/system/settings", `{"real_ip_mode":"xff"}`, 200)
+	const client = "192.0.2.7"
+	res, _ := f.visit(path+"?sample=1", client, "", nil, 403)
+	event := res.Header.Get("X-MoGate-Event-ID")
 	detail := f.call("GET", "/events/"+event, "", 200)
-	if detail["client_ip"] != "127.0.0.1" || !strings.Contains(detail["raw_request"].(string), "sample=1") {
+	if detail["client_ip"] != client || !strings.Contains(detail["raw_request"].(string), "sample=1") {
 		t.Fatal(detail)
 	}
 	list := f.call("GET", "/events?engine=custom&action=blocked&page_size=2&q=sample", "", 200)
@@ -201,17 +206,17 @@ func TestLiveActionsAndSelfTest(t *testing.T) {
 		t.Fatal(list)
 	}
 	f.call("POST", "/events/"+event+"/whitelist", `{"scope":"rule_path","note":"only this rule"}`, 200)
-	f.probe(path+"?sample=2", 200)
+	f.visit(path+"?sample=2", client, "", nil, 200)
 	ban := f.call("POST", "/events/"+event+"/ban-ip", `{"duration_seconds":300,"reason":"test"}`, 200)
 	if ban["expires_at"] == nil {
 		t.Fatal(ban)
 	}
-	f.probe(path, 403)
+	f.visit(path, client, "", nil, 403)
 	f.call("POST", "/events/"+event+"/whitelist", `{"scope":"path"}`, 200)
-	f.probe(path, 200)
-	f.probe("/other", 403)
+	f.visit(path, client, "", nil, 200)
+	f.visit("/other", client, "", nil, 403)
 	f.call("POST", "/events/"+event+"/whitelist", `{"scope":"ip"}`, 200)
-	f.probe("/other", 200)
+	f.visit("/other", client, "", nil, 200)
 	if rules, err := f.s.Store.IPRules(); err != nil || len(rules) != 2 {
 		t.Fatal(rules, err)
 	}
@@ -220,9 +225,10 @@ func TestLiveActionsAndSelfTest(t *testing.T) {
 	}
 	f.call("DELETE", "/rules/ip/"+ban["id"].(string), "", 200)
 	f.call("DELETE", "/rules/custom/"+id, "", 200)
-	kpi := f.call("GET", "/dashboard/overview?range=1h", "", 200)["kpi"].(map[string]any)
-	if kpi["blocked_requests"].(float64) < 8 || kpi["unique_attack_ips"] != float64(1) {
-		t.Fatal(kpi)
+	overview := f.call("GET", "/dashboard/overview?range=1h", "", 200)
+	kpi := overview["kpi"].(map[string]any)
+	if kpi["blocked_requests"].(float64) < 8 || kpi["unique_attack_ips"] != float64(1) || overview["excluded_ip_hits"] != float64(6) {
+		t.Fatal(kpi, overview["excluded_ip_hits"])
 	}
 }
 

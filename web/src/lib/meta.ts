@@ -22,6 +22,7 @@ import {
   type LucideIcon,
 } from 'lucide-react'
 import type { EngineKey, SiteMode } from './types'
+import { isLoopback } from './form'
 
 interface EngineMeta {
   label: string
@@ -194,7 +195,7 @@ export function countryName(code: string): string {
 const PRIVATE_IP = /^(10\.|127\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.|::1$|f[cd]|fe80)/i
 /** 来源地区；后端未给出国家时，内网地址仍可识别 */
 export const ipRegion = (ip: string, country: string) =>
-  !country && PRIVATE_IP.test(ip) ? '内网' : countryName(country)
+  isLoopback(ip) ? '本机回环' : !country && PRIVATE_IP.test(ip) ? '内网' : countryName(country)
 
 export const BAN_OPTIONS = [
   { seconds: 3600, label: '1 小时' },
