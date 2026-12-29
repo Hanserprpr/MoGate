@@ -135,6 +135,24 @@ func (m *Manager) SetSettings(s model.Settings) error {
 func (m *Manager) WaitingRoomStats(site model.Site) model.WaitingRoomStats {
 	return m.rooms.Stats(site)
 }
+
+// WaitingRoomSamples reads the installed policy and live rooms together.
+// Include idle rooms explicitly so a missing sample never means zero.
+func (m *Manager) WaitingRoomSamples(limit int) []model.WaitingRoomStats {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var samples []model.WaitingRoomStats
+	for _, site := range m.sites {
+		if len(samples) >= limit {
+			break
+		}
+		if site.Enabled && site.WaitingRoom.Enabled && site.Mode != "bypass" {
+			samples = append(samples, m.rooms.Stats(site))
+		}
+	}
+	return samples
+}
+
 func (m *Manager) ClearWaitingRoom(id string) { m.rooms.Clear(id) }
 
 func (m *Manager) Ports() []int {

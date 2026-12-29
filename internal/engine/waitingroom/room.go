@@ -134,6 +134,7 @@ func (m *Manager) Stats(site model.Site) model.WaitingRoomStats {
 		r.mu.Lock()
 		r.prune(m.now(), c)
 		s.ActiveUsers, s.QueuedUsers, s.AvgWaitSec = len(r.active), len(r.queue), r.avgWait
+		s.Promoted = r.promoted
 		r.mu.Unlock()
 	}
 	return s

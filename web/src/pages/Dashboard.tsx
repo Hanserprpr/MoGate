@@ -72,7 +72,7 @@ function OverviewView({ nodeId, range }: { nodeId: string; range: Range }) {
   const q = useQuery<Overview>(`/dashboard/overview${qs({ range, node_id: nodeId })}`, { interval: 15_000, resetOnChange: true })
   const engines = useQuery<EngineMap>('/engines', { interval: 60_000 })
   const recent = useQuery<EventPage>(`/events${qs({ page: 1, page_size: 30, node_id: nodeId })}`, { interval: nodeId ? 15_000 : undefined })
-  const siteQuery = useSites(30_000)
+  const siteQuery = useSites(30_000, nodeId)
   const { data: siteData, reload: reloadSites } = siteQuery
   const sites = siteData?.items ?? undefined
   const scopedSites = nodeId ? sites?.filter((s) => s.node_id === '*' || (s.node_id || 'local') === nodeId) : sites
@@ -150,7 +150,7 @@ function OverviewView({ nodeId, range }: { nodeId: string; range: Range }) {
                 </Async>
               </Panel>
             </div>
-            <Pipeline eventsURL={eventsURL} d={d} engines={engines.data} sites={scopedSites} rangeLabel={rangeLabel} />
+            <Pipeline eventsURL={eventsURL} d={d} engines={engines.data} sites={scopedSites} sitesStale={!!siteQuery.error} rangeLabel={rangeLabel} />
             <div className="grid gap-4 lg:grid-cols-2 min-[87.5rem]:grid-cols-3">
               <Contribution d={d} />
               <AttackTypes d={d} eventsURL={eventsURL} />

@@ -18,6 +18,7 @@ import { ImportReview } from '../components/ImportReview'
 import { NginxImportModal } from '../components/NginxImportModal'
 import { canAutoSlash, cleanNodes, hasAdvancedRoutes, hasStatic, managedSite, MAX_CACHE_SECONDS, MAX_ROUTES, routeErrors, routeInput, routeKind, routeLabel } from '../lib/routes'
 import { readStored } from '../lib/storage'
+import { roomStats } from '../lib/roomStats'
 import { MAX_SEMANTIC_EDITORS, semanticEditorErrors } from '../lib/semanticEditors'
 import { confirmAction, confirmDiscard } from '../components/Feedback'
 import { FormDialog } from '../components/FormDialog'
@@ -60,7 +61,6 @@ import {
   pathsError,
   powErrors,
   roomErrors,
-  roomStats,
   splitIps,
   splitPaths,
   upstreamErrors,
@@ -197,7 +197,11 @@ export default function Sites() {
     engines,
     peak,
     onUpdate: (next) => {
+      // A mutation returns the fleet total. Never show that as a single node's sample.
+      const scopedRoom = trafficNode && next.node_id === '*' && next.waiting_room?.enabled
+      if (scopedRoom) next = { ...next, waiting_room_stats: null }
       q.setData((d) => ({ items: (d.items ?? []).map((x) => (x.id === next.id ? next : x)) }))
+      if (scopedRoom) void reload()
       if (mode && next.mode !== mode && document.activeElement === document.body) searchBox.current?.focus()
     },
     onRuntime: () => setRuntime(s),
@@ -811,7 +815,10 @@ function Capabilities({ site: s, engines, pending, act, compact }: { site: Site;
   const enc = dynamicEncrypt(s)
   const pow = botChallenge(s)
   const dlp = dlpConfig(s)
-  const { active, queued } = roomStats(s)
+  const { data, label, partial } = roomStats(s)
+  const capacity = data?.max_concurrent || room.max_concurrent
+  const queueNote = !data ? label : partial ? `排队小计 ${int(data.queued_users)}`
+    : data.queued_users > 0 ? `排队 ${int(data.queued_users)}` : `${int(data.active_users)}/${int(capacity)}`
   const shared = { engines, pending, compact, site: s, onToggle: act.setEngine }
   return (
     <div role="group" aria-label="防护能力" className={compact ? 'flex flex-wrap gap-1' : 'grid grid-cols-[repeat(auto-fit,minmax(8.25rem,1fr))] gap-1.5'}>
@@ -845,8 +852,8 @@ function Capabilities({ site: s, engines, pending, act, compact }: { site: Site;
         on={room.enabled}
         pending={pending}
         compact={compact}
-        note={<span className={cx('num', queued > 0 ? 'text-warn-text' : 'text-ink-2')}>{queued > 0 ? `排队 ${int(queued)}` : `${int(active)}/${int(room.max_concurrent)}`}</span>}
-        title={room.enabled ? `等候室：${int(active)} 人访问中，上限 ${int(room.max_concurrent)}，排队 ${int(queued)} 人` : '等候室：已停用'}
+        note={<span className={cx('num', !data || partial || data.queued_users > 0 ? 'text-warn-text' : 'text-ink-2')}>{queueNote}</span>}
+        title={data ? `等候室${partial ? '（仅含已上报节点）' : ''}：${int(data.active_users)} 人访问中，上限 ${int(capacity)}，排队 ${int(data.queued_users)} 人` : `等候室：${label}`}
         onToggle={act.setRoom}
       />
       <Chip icon={FileLock2} color="--engine-encrypt" label="动态加密" on={enc.enabled} pending={pending} compact={compact} title={`页面动态加密：${enc.enabled ? '已启用' : '已停用'}`} onToggle={act.setEncrypt} />

@@ -59,11 +59,6 @@ export const dynamicEncrypt = (s: Pick<Site, 'dynamic_encrypt'>): DynamicEncrypt
   exclude_paths: s.dynamic_encrypt?.exclude_paths ?? (s.dynamic_encrypt ? [] : DEFAULT_ENCRYPT.exclude_paths),
 })
 
-export const roomStats = (s: Pick<Site, 'waiting_room_stats'>) => ({
-  active: s.waiting_room_stats?.active_users ?? 0,
-  queued: s.waiting_room_stats?.queued_users ?? 0,
-})
-
 export const DEFAULT_HEALTH_CHECK: HealthCheckConfig = { enabled: false, path: '/', interval_sec: 15, timeout_sec: 3 }
 export const DEFAULT_CRS: CRSOverride = {
   enabled: false, paranoia_level: 1, anomaly_threshold: 5, disabled_groups: [],

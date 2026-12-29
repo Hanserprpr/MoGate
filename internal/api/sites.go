@@ -240,15 +240,17 @@ func (s *Server) applySites(sites []model.Site, settings model.Settings, save fu
 }
 
 func (s *Server) listSites(r *http.Request) (any, error) {
-	sites, err := s.Store.SitesWithTraffic(r.URL.Query().Get("traffic_node_id"))
+	target := r.URL.Query().Get("traffic_node_id")
+	sites, err := s.Store.SitesWithTraffic(target)
 	if err != nil {
 		return nil, err
 	}
+	rooms := roomView{server: s}
 	for i := range sites {
 		s.proxy.CertStatus(r.Context(), sites[i].Site).Apply(&sites[i].Site)
 		sites[i].Upstreams = s.proxy.UpstreamStats(sites[i].Site)
 		sites[i].Routes = s.proxy.RouteStats(sites[i].Site)
-		sites[i].WaitingRoomStats = s.proxy.WaitingRoomStats(sites[i].Site)
+		sites[i].WaitingRoomStats = rooms.stats(sites[i].Site, target)
 		redactSite(&sites[i].Site)
 	}
 	return items(sites, nil)
@@ -267,16 +269,14 @@ func (s *Server) roomStats(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return s.proxy.WaitingRoomStats(site), nil
+	return s.waitingRoomStats(site), nil
 }
 
 func (s *Server) clearRoom(r *http.Request) (any, error) {
-	site, err := s.Store.Site(r.PathValue("id"))
-	if err != nil {
-		return nil, err
+	if r.URL.Query().Has("node_id") || r.URL.Query().Has("traffic_node_id") {
+		return nil, bad("清空等候室会影响该站点的全部部署，不支持按节点清空。")
 	}
-	s.proxy.ClearWaitingRoom(site.ID)
-	return struct{}{}, nil
+	return struct{}{}, s.clearWaitingRoom(r.Context(), r.PathValue("id"))
 }
 
 func (s *Server) encryptPreview(r *http.Request) (any, error) {

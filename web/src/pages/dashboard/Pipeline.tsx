@@ -5,7 +5,8 @@ import { engineStatus, type EngineMap } from '../../lib/engines'
 import { compact, int } from '../../lib/format'
 import { engineMeta } from '../../lib/meta'
 import { useQuery } from '../../lib/hooks'
-import { botChallenge, dlpConfig, dynamicEncrypt, geoRule, roomStats, waitingRoom } from '../../lib/site'
+import { botChallenge, dlpConfig, dynamicEncrypt, geoRule, waitingRoom } from '../../lib/site'
+import { roomQueue } from '../../lib/roomStats'
 import type { EngineKey, GeoRuleConfig, Overview, Site } from '../../lib/types'
 
 interface Node {
@@ -20,12 +21,13 @@ interface Node {
 }
 
 /** 按请求实际经过的顺序展示各层防御，数字为该层命中的事件数 */
-export function Pipeline({ d, engines, sites = [], rangeLabel, eventsURL }: { eventsURL: string; d: Overview; engines: EngineMap | undefined; sites?: Site[]; rangeLabel: string }) {
+export function Pipeline({ d, engines, sites = [], sitesStale, rangeLabel, eventsURL }: { eventsURL: string; d: Overview; engines: EngineMap | undefined; sites?: Site[]; sitesStale?: boolean; rangeLabel: string }) {
   const missing = d.traffic_state === 'unavailable'
   const hits = (key: string) => d.engine_breakdown?.find((e) => e.engine === key)?.count ?? 0
   const live = sites.filter((s) => s.enabled)
-  const rooms = live.filter((s) => waitingRoom(s).enabled)
-  const queued = rooms.reduce((n, s) => n + roomStats(s).queued, 0)
+  const rooms = live.filter((s) => s.mode !== 'bypass' && waitingRoom(s).enabled)
+  const { queued, partial } = roomQueue(sitesStale ? [] : rooms)
+  const queueNote = queued === null ? '排队数据不可用' : partial ? `排队小计 ${int(queued)} 人` : queued ? `排队 ${int(queued)} 人` : '无人排队'
   const encrypted = live.filter((s) => dynamicEncrypt(s).enabled).length
 
   const globalGeo = useQuery<GeoRuleConfig>('/rules/geo', { interval: 60_000 }).data
@@ -75,8 +77,8 @@ export function Pipeline({ d, engines, sites = [], rangeLabel, eventsURL }: { ev
       value: hits('cc') + verified,
       title: `CC 防护${rangeLabel}命中 ${int(hits('cc'))} 次，全站五秒盾要求验证 ${int(verified)} 次，${shields} 个站点已开启`,
       ...(rooms.length > 0 && {
-        note: queued ? `排队 ${int(queued)} 人` : '无人排队',
-        title: `CC 防护${rangeLabel}命中 ${int(hits('cc'))} 次，五秒盾要求验证 ${int(verified)} 次；${rooms.length} 个站点启用等候室，当前排队 ${int(queued)} 人`,
+        note: queueNote,
+        title: `CC 防护${rangeLabel}命中 ${int(hits('cc'))} 次，五秒盾要求验证 ${int(verified)} 次；${rooms.length} 个站点启用等候室，${queueNote}${partial && queued !== null ? '（仅含已上报节点）' : ''}`,
       }),
     }),
     engineNode('coraza', 'coraza', {

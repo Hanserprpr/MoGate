@@ -73,6 +73,8 @@ type Server struct {
 	fleetManaged   atomic.Pointer[model.FleetAgentConfig]
 	fleetBans      fleetBanRegistry
 	runtimeReports runtimeRegistry
+	roomReports    roomReportRegistry
+	roomClears     roomClearRegistry
 	fleetApplied   atomic.Int64
 	cluster        atomic.Pointer[cluster.Adapter]
 	feedSync       atomic.Bool
@@ -686,7 +688,7 @@ func (s *Server) changeSite(r *http.Request) (any, error) {
 	if r.Method == "DELETE" {
 		return struct{}{}, nil
 	}
-	edited.WaitingRoomStats = s.proxy.WaitingRoomStats(edited)
+	edited.WaitingRoomStats = s.waitingRoomStats(edited)
 	redactSite(&edited)
 	return edited, nil
 }

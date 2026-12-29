@@ -365,9 +365,13 @@ AttackEvent 详情（额外字段）：
 
 ### 8.3 新增与扩展接口
 - `GET /api/v1/sites/:id/waiting-room/stats`
-  - Res `data`: `{ "site_id": "...", "enabled": true, "max_concurrent": 100, "active_users": 12, "queued_users": 5, "avg_wait_sec": 8 }`
+  - 示例 `{ "site_id": "...", "enabled": true, "state": "ready", "max_concurrent": 100, "active_users": 12, "queued_users": 5, "avg_wait_sec": 8, "promoted": 3, "sampled_at": "2026-12-29T10:00:00Z" }`
+  - v1.5.16 起，站点列表的 `waiting_room_stats` 与此接口采用同一口径。`ready` 表示数据完整，`partial` 表示仅含有数据的节点。其他状态下不可把数值解释为真实人数。`disabled` 表示站点或等候室未启用，`bypass` 表示站点已旁路。`pending` 表示等待上报，`unsupported` 表示节点需升级，`missing` 表示目标节点不存在，`stale` 表示策略版本不符或样本超过 25 秒，`offline` 表示节点没有心跳或已超过 45 秒。
+  - 本机直接读取内存。远程节点默认每 10 秒通过认证心跳的 `rooms.sites` 上报最多 1024 个等候室的汇总数据，不传访客身份或票据。主控按节点和已应用策略版本接收，`sampled_at` 为主控接收时间。旧节点不发送 `rooms`，升级时先更新主控。
+  - 全节点站点的 `reporting_nodes` 和 `total_nodes` 包含主控。人数和 `max_concurrent` 为已统计节点之和，配置项 `waiting_room.max_concurrent` 仍为每节点上限。`avg_wait_sec` 按实际排队后获准通行的会话数 `promoted` 加权，时间取最早的远程样本。列表可用 `traffic_node_id` 选取单个节点，独立统计接口始终返回整个站点。
 - `POST /api/v1/sites/:id/waiting-room/clear`
-  - 清空当前站点等候室排队队列与活跃通行槽位。
+  - 清空站点所有部署节点的排队队列与活跃通行槽位。主控通过下一次心跳响应的 `room_clears` 下发一次性命令，节点校验身份、站点、版本与有效期后执行，并在后续心跳的 `room_acks` 返回回执。主控收到所有目标节点的成功回执后才返回成功。全节点站点最后清空主控本机。
+  - 不支持单节点清空，带 `node_id` 或 `traffic_node_id` 查询参数返回 400。数据不完整、配置变更、重复操作或节点拒绝时返回 409，同时处理的站点超过 8 个时返回 429。等待 25 秒仍未收到完整回执时返回 504。跨节点操作无法回滚，失败或超时后可能已有部分节点执行，请先核对最新统计，避免自动重试。
 - `POST /api/v1/sites/:id/encrypt-preview`
   - Req: `{ "sample_html": "<!doctype html><html><body><h1>Hello</h1></body></html>", "encrypt_html": true, "anti_debug": false }`
   - Res `data`: `{ "original_bytes": 58, "encrypted_bytes": 412, "key_fingerprint": "a9f3c1e2", "encrypted_html": "<!doctype html>..." }`

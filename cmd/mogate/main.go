@@ -156,6 +156,10 @@ func run(ctx context.Context, cfg config.Config) (result error) {
 			MergeSmart:      pipeline.Smart.Merge,
 			ApplyGlobalBans: pipeline.SetFleetBans,
 			ApplySnapshot:   func(snap model.FleetSnapshot) error { return control.ApplyFleetSnapshot(snap) },
+			RoomReport:      func() *model.FleetRoomReport { return control.FleetRoomReport() },
+			ApplyRoomClears: func(cmds []model.FleetRoomClear) []model.FleetRoomAck {
+				return control.ApplyRoomClears(cmds)
+			},
 			RuntimeReport: func(ctx context.Context, query model.FleetRuntimeQuery) (any, error) {
 				return control.FleetRuntimeReport(ctx, query)
 			},

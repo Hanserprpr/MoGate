@@ -31,6 +31,8 @@ type AgentOptions struct {
 	DynamicBans        func() []model.FleetBan
 	ApplyGlobalBans    func([]model.FleetBan) error
 	ApplySnapshot      func(model.FleetSnapshot) error
+	RoomReport         func() *model.FleetRoomReport
+	ApplyRoomClears    func([]model.FleetRoomClear) []model.FleetRoomAck
 	RuntimeReport      func(context.Context, model.FleetRuntimeQuery) (any, error)
 	TrafficPage        func(ctx context.Context, since, before int64, beforeSite string, limit int) ([]model.FleetTrafficBucket, error)
 }
@@ -54,6 +56,7 @@ type Agent struct {
 	knownBansHash     string
 	smartOut, smartIn string
 	retrySnapshot     bool
+	roomAcks          []model.FleetRoomAck
 }
 
 func NewAgent(opts AgentOptions) (*Agent, error) {
@@ -170,7 +173,13 @@ func (a *Agent) heartbeats(ctx context.Context) {
 		if err := a.heartbeat(ctx); err != nil && ctx.Err() == nil {
 			warnings.warn(err)
 		}
-		timer.Reset(a.opts.HeartbeatInterval)
+		delay := a.opts.HeartbeatInterval
+		if len(a.roomAcks) != 0 {
+			// Send acknowledgements and a post-clear sample promptly, while
+			// bounding retries if the Hub response was lost.
+			delay = min(delay, time.Second)
+		}
+		timer.Reset(delay)
 	}
 }
 
@@ -195,10 +204,27 @@ func (a *Agent) heartbeat(ctx context.Context) error {
 			req.Smart.Networks = nets[:min(512, len(nets))]
 		}
 	}
-	var resp model.FleetHeartbeatResponse
-	if err := request(ctx, a.client, a.opts.Config, "heartbeat", req, &resp); err != nil {
+	if a.opts.RoomReport != nil && a.opts.ApplyRoomClears != nil {
+		req.Rooms, req.RoomAcks = a.opts.RoomReport(), a.roomAcks
+	}
+	raw, err := json.Marshal(req)
+	if err != nil {
 		return err
 	}
+	// A large set of bans can already be near the Hub's 1 MiB limit.
+	// Drop the optional sample as a unit, never a subset of sites.
+	if len(raw) > 1<<20 && req.Rooms != nil {
+		req.Rooms = &model.FleetRoomReport{}
+		raw, err = json.Marshal(req)
+		if err != nil {
+			return err
+		}
+	}
+	var resp model.FleetHeartbeatResponse
+	if err := send(ctx, a.client, a.opts.Config, "heartbeat", raw, &resp); err != nil {
+		return err
+	}
+	a.roomAcks = nil
 
 	// A bad ban list must not prevent a policy update, or vice versa.
 	var banErr, syncErr error
@@ -237,7 +263,10 @@ func (a *Agent) heartbeat(ctx context.Context) error {
 	if a.queries != nil {
 		a.enqueueRuntime(resp.RuntimeQueries)
 	}
-	err := errors.Join(syncErr, banErr)
+	if len(resp.RoomClears) != 0 && req.Rooms != nil && !syncNeeded {
+		a.roomAcks = a.opts.ApplyRoomClears(resp.RoomClears[:min(len(resp.RoomClears), 8)])
+	}
+	err = errors.Join(syncErr, banErr)
 	a.lastError = ""
 	if err != nil {
 		a.lastError = boundedError(err)

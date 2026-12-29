@@ -170,6 +170,10 @@ export interface CertStatus {
 export interface WaitingRoomStats {
   site_id?: string
   enabled?: boolean
+  state?: 'ready' | 'offline' | 'unsupported' | 'stale' | 'pending' | 'partial' | 'missing'
+  sampled_at?: string
+  reporting_nodes?: number
+  total_nodes?: number
   max_concurrent?: number
   active_users: number
   queued_users: number

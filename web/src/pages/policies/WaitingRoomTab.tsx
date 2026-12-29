@@ -7,11 +7,12 @@ import { SaveBar } from '../../components/SaveBar'
 import { WaitingRoomFields } from '../../components/SiteFeatures'
 import { Async, Badge, Bar, Button, cx, Empty, Panel, Skeleton, Switch, tone } from '../../components/ui'
 import { useAccess, WriteOnly, WriteFields } from '../../lib/access'
-import { api } from '../../lib/api'
+import { api, ApiError } from '../../lib/api'
 import { collect } from '../../lib/form'
-import { duration, int } from '../../lib/format'
+import { duration, int, shortDateTime } from '../../lib/format'
 import { useAction, useDebounced, useForm, useQuery } from '../../lib/hooks'
-import { roomErrors, roomStats, waitingRoom } from '../../lib/site'
+import { roomErrors, waitingRoom } from '../../lib/site'
+import { roomStats } from '../../lib/roomStats'
 import type { Settings, Site, WaitingRoomConfig, WaitingRoomStats } from '../../lib/types'
 import { renderWaitingPage } from '../../lib/waitingpage'
 
@@ -86,27 +87,43 @@ interface RoomCardProps {
 function RoomCard({ site: s, current, open, onSelect, onUpdate, onDraft, onReload }: RoomCardProps) {
   const { readOnly } = useAccess()
   const room = waitingRoom(s)
-  const live = useQuery<WaitingRoomStats>(room.enabled ? `/sites/${s.id}/waiting-room/stats` : null, { interval: 5000 })
+  const enabled = room.enabled && s.enabled && s.mode !== 'bypass'
+  const live = useQuery<WaitingRoomStats>(enabled ? `/sites/${s.id}/waiting-room/stats` : null, { interval: 5000, resetOnChange: true })
   const { pending, run } = useAction()
-  const list = roomStats(s)
-  const active = room.enabled ? (live.data?.active_users ?? list.active) : 0
-  const queued = room.enabled ? (live.data?.queued_users ?? list.queued) : 0
-  const wait = live.data?.avg_wait_sec ?? 0
-  const load = active / room.max_concurrent
+  const { data, label, partial, canClear } = roomStats(s, live.error ? null : live.data ?? null)
+  const status = !enabled ? '' : live.error ? '读取失败' : !live.data && live.loading ? '读取中' : label
+  const capacity = data?.max_concurrent || room.max_concurrent
+  const load = data ? data.active_users / capacity : 0
   const color = load >= 1 ? '--status-danger' : load >= 0.8 ? '--status-warning' : '--engine-waiting'
 
-  const put = async (waiting_room: WaitingRoomConfig) => onUpdate(await api.put<Site>(`/sites/${s.id}`, { waiting_room }))
+  const put = async (waiting_room: WaitingRoomConfig) => {
+    const next = await api.put<Site>(`/sites/${s.id}`, { waiting_room })
+    onUpdate(next)
+    const sample = next.waiting_room_stats
+    if (sample) live.setData(() => sample)
+  }
 
   const clear = async () => {
+    if (!data || !canClear || pending) return
     const ok = await confirmAction({
       title: `清空「${s.name}」的等候队列？`,
-      body: `将移除 ${int(queued)} 位排队访客，并收回 ${int(active)} 位访客的通行资格。他们下次请求时会重新进入等候室。`,
+      body: `${s.node_id === '*' ? '此操作影响主控和全部节点。' : ''}最近统计有 ${int(data.queued_users)} 位访客排队，${int(data.active_users)} 位访客已通行。执行时将清空队列并收回全部通行资格，访客再次请求时需重新获取资格。`,
       action: '清空队列',
       danger: true,
     })
-    if (!ok || !(await run('clear', () => api.post(`/sites/${s.id}/waiting-room/clear`), `「${s.name}」的队列已清空`))) return
-    void live.reload()
-    onReload()
+    if (!ok) return
+    await run('clear', async () => {
+      try {
+        const result = await api.post(`/sites/${s.id}/waiting-room/clear`)
+        if (result == null) throw new Error()
+      } catch (e) {
+        if (e instanceof ApiError && e.status >= 400 && e.status < 500) throw e
+        throw new Error('未收到完整回执，清空结果未知。请先核对各节点人数，不要重复清空。')
+      } finally {
+        onReload()
+        await live.reload()
+      }
+    }, `「${s.name}」的队列已清空`)
   }
 
   return (
@@ -119,8 +136,9 @@ function RoomCard({ site: s, current, open, onSelect, onUpdate, onDraft, onReloa
           <h2 className="truncate font-semibold">{s.name}</h2>
           <p className="num truncate text-xs text-ink-2">{(s.domains ?? []).join(', ')}</p>
         </div>
-        {room.enabled && queued > 0 && <Badge tone="warn">正在排队</Badge>}
+        {!!data?.queued_users && <Badge tone="warn">正在排队</Badge>}
         {room.enabled && !s.enabled && <Badge>站点已停用</Badge>}
+        {room.enabled && s.enabled && s.mode === 'bypass' && <Badge>已旁路</Badge>}
         <Switch
           label={`为 ${s.name} 启用等候室`}
           checked={room.enabled}
@@ -129,21 +147,29 @@ function RoomCard({ site: s, current, open, onSelect, onUpdate, onDraft, onReloa
         />
       </header>
 
+      {enabled && (status || data?.sampled_at || data?.total_nodes) && (
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-5 pt-3 text-xs text-ink-2">
+          <span role="status" className="text-warn-text empty:hidden">{status}{partial && ' · 仅含已上报节点'}</span>
+          {data?.total_nodes != null && <span>已上报 {data.reporting_nodes} / {data.total_nodes} 个节点</span>}
+          {data?.sampled_at && <span>{data.total_nodes ? '最早采样' : '采样'} {shortDateTime(data.sampled_at)}</span>}
+          {live.error && <Button small variant="ghost" disabled={live.loading} onClick={live.reload}>重试</Button>}
+        </div>
+      )}
       <div className={cx('grid grid-cols-2 gap-x-6 gap-y-4 px-5 py-4 @min-[31rem]:grid-cols-[1fr_auto_auto]', !room.enabled && 'grayscale')}>
         <div className="self-end @max-[31rem]:col-span-full">
           <p className="mb-1.5 flex items-baseline justify-between gap-3 text-[13px] text-ink-2">
             活跃通行人数
             <span>
-              <b className="num text-xl font-semibold text-ink">{int(active)}</b>
-              <span className="num"> / {int(room.max_concurrent)}</span>
+              <b className="num text-xl font-semibold text-ink">{data ? int(data.active_users) : '—'}</b>
+              {(data || s.node_id !== '*') && <span className="num"> / {int(capacity)}</span>}
             </span>
           </p>
           <span className="block [&>span]:h-2.5">
-            <Bar ratio={load} color={color} />
+            {data ? <Bar ratio={load} color={color} /> : <span className="block" />}
           </span>
         </div>
-        <Stat label="当前排队人数" value={int(queued)} warn={queued > 0} />
-        <Stat label="平均等待" value={duration(wait)} />
+        <Stat label={partial ? '排队人数小计' : '当前排队人数'} value={data ? int(data.queued_users) : '—'} warn={!!data?.queued_users} />
+        <Stat label="平均等待" value={data?.avg_wait_sec == null ? '—' : duration(data.avg_wait_sec)} />
       </div>
 
       <footer className="flex flex-wrap items-center gap-2 border-t border-line px-5 py-3">
@@ -151,8 +177,8 @@ function RoomCard({ site: s, current, open, onSelect, onUpdate, onDraft, onReloa
           {open ? '收起配置' : readOnly ? '查看配置' : '编辑配置'}
         </Button>
         <WriteOnly>
-          <Button small icon={DoorOpen} loading={pending === 'clear'} disabled={!room.enabled || active + queued === 0} onClick={clear}>
-            一键清空队列
+          <Button small icon={DoorOpen} loading={pending === 'clear'} disabled={!!pending || !canClear} onClick={clear}>
+            {pending === 'clear' ? '等待清空回执…' : '一键清空队列'}
           </Button>
         </WriteOnly>
         <span className="ml-auto text-xs wrap-anywhere text-ink-2">
@@ -183,7 +209,7 @@ function Editor({ room, onSave, onDraft }: { room: WaitingRoomConfig; onSave: (c
       onSubmit={(e) => {
         e.preventDefault()
         // 启用状态由卡片上的开关单独保存，以最新值为准
-        void form.submit((v) => onSave({ ...v, path_pattern: v.path_pattern.trim(), enabled: room.enabled }), '等候室配置已保存并生效')
+        void form.submit((v) => onSave({ ...v, path_pattern: v.path_pattern.trim(), enabled: room.enabled }), '等候室配置已保存')
       }}
     >
       <WaitingRoomFields value={f} onChange={form.set} errors={form.errors} />

@@ -124,7 +124,7 @@ func TestFIFOPromotionAndRefresh(t *testing.T) {
 	}
 	advance(10)
 	s, _ = poll(t, m, site, "second", second)
-	if stats := m.Stats(site); !s.Admitted || stats.AvgWaitSec != 21 || stats.QueuedUsers != 1 || stats.ActiveUsers != 1 {
+	if stats := m.Stats(site); !s.Admitted || stats.Promoted != 2 || stats.AvgWaitSec != 21 || stats.QueuedUsers != 1 || stats.ActiveUsers != 1 {
 		t.Fatalf("promotion: %+v %+v", s, stats)
 	}
 }

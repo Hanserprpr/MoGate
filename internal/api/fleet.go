@@ -333,6 +333,8 @@ func (s *Server) deleteFleetNode(r *http.Request) (any, error) {
 	delete(s.fleetBans.reports, id)
 	delete(s.fleetBans.networks, id)
 	s.runtimeReports.forget(id)
+	s.roomReports.forget(id)
+	s.roomClears.forget(id)
 	_, _, err := s.refreshFleetBans()
 	return struct{}{}, err
 }
@@ -649,6 +651,13 @@ func (s *Server) fleetHeartbeat(r *http.Request, node model.FleetNode) (any, err
 		}
 	}
 	resp.RuntimeQueries = s.runtimeQueries(node.ID, hb.RuntimeCapable, now)
+	// Never retain a sample for a future revision. Publish the new sample
+	// before waking any administrator waiting for a clear acknowledgement.
+	if hb.Rooms != nil && resp.SyncRequired {
+		hb.Rooms.Sites = nil
+	}
+	s.recordRoomReport(node.ID, hb, now)
+	resp.RoomClears = s.roomClearHeartbeat(node.ID, hb, now)
 	if resp.GlobalBansChanged {
 		resp.GlobalBans = merged
 	}

@@ -1,10 +1,11 @@
 import { Select } from './Select'
+import { qs } from '../lib/api'
 import { useQuery } from '../lib/hooks'
 import type { Site } from '../lib/types'
 
 /** 四层转发不接入 HTTP 防护、演练与策略选择器。 */
-export function useSites(interval?: number) {
-  const q = useQuery<{ items: Site[] | null }>('/sites', { interval })
+export function useSites(interval?: number, nodeId?: string) {
+  const q = useQuery<{ items: Site[] | null }>('/sites' + qs({ traffic_node_id: nodeId }), { interval, resetOnChange: true })
   return { ...q, data: q.data && { items: q.data.items?.filter((s) => !s.stream) ?? null } }
 }
 
