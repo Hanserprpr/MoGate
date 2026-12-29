@@ -37,6 +37,7 @@ type room struct {
 	key    [32]byte
 	active map[uint64]*list.Element
 	expiry list.List // sessions in last-activity order
+	online list.List // subset of active sessions, ordered by last foreground heartbeat
 	// Only the head can leave the FIFO. Signed sequential IDs let us
 	// compute positions in constant time without a second map or IPs.
 	head                 uint64
@@ -47,8 +48,10 @@ type room struct {
 }
 
 type session struct {
-	id      uint64
-	expires int64
+	id           uint64
+	expires      int64
+	online       *list.Element
+	visibleUntil int64 // nonzero even after the first presence window expires
 }
 
 type ticket struct {
@@ -106,13 +109,14 @@ func (m *Manager) Clear(siteID string) {
 func (m *Manager) Retain(sites []model.Site) {
 	keep := make(map[string]bool, len(sites))
 	for _, site := range sites {
-		keep[site.ID] = site.Enabled && site.WaitingRoom.Enabled && site.Mode != "bypass"
+		keep[site.ID] = roomEnabled(site)
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for id := range m.rooms {
 		if !keep[id] {
 			delete(m.rooms, id)
+			m.notify()
 		}
 	}
 }
@@ -139,18 +143,36 @@ func defaults(c model.WaitingRoomConfig) model.WaitingRoomConfig {
 
 func (m *Manager) Stats(site model.Site) model.WaitingRoomStats {
 	c := defaults(site.WaitingRoom)
-	s := model.WaitingRoomStats{SiteID: site.ID, Enabled: c.Enabled, MaxConcurrent: c.MaxConcurrent}
+	s := model.WaitingRoomStats{SiteID: site.ID, Enabled: c.Enabled, MaxConcurrent: c.MaxConcurrent, OnlineUsers: new(int)}
 	m.mu.RLock()
 	r := m.rooms[site.ID]
 	m.mu.RUnlock()
 	if r != nil {
 		r.mu.Lock()
+		defer m.unlockRoom(r, r.counts())
 		r.prune(m.now(), c)
 		s.ActiveUsers, s.QueuedUsers, s.AvgWaitSec = len(r.active), len(r.queue), r.avgWait
 		s.Promoted = r.promoted
-		r.mu.Unlock()
+		*s.OnlineUsers = r.online.Len()
 	}
 	return s
+}
+
+type occupancy struct {
+	active, online, queued int
+	promoted               uint64
+}
+
+func (r *room) counts() occupancy {
+	return occupancy{len(r.active), r.online.Len(), len(r.queue), r.promoted}
+}
+
+func (m *Manager) unlockRoom(r *room, before occupancy) {
+	changed := before != r.counts()
+	r.mu.Unlock()
+	if changed {
+		m.notify()
+	}
 }
 
 func deadline(now time.Time, ttl int) int64 {
@@ -189,6 +211,17 @@ func (r *room) prune(now time.Time, c model.WaitingRoomConfig) {
 		}
 		delete(r.active, s.id)
 		r.expiry.Remove(e)
+		if s.online != nil {
+			r.online.Remove(s.online)
+		}
+	}
+	for e := r.online.Front(); e != nil; e = r.online.Front() {
+		s := e.Value.(*session)
+		if s.visibleUntil > now.UnixNano() {
+			break
+		}
+		r.online.Remove(e)
+		s.online = nil
 	}
 	for len(r.queue) > 0 && r.queue[0].expires <= now.UnixNano() {
 		r.pop()
@@ -229,22 +262,17 @@ func (r *room) set(w http.ResponseWriter, req *http.Request, name, site, ip stri
 func (m *Manager) visit(w http.ResponseWriter, req *http.Request, site, ip string, c model.WaitingRoomConfig, poll bool) status {
 	r := m.get(site)
 	r.mu.Lock()
-	active, queuedBefore, promoted := len(r.active), len(r.queue), r.promoted
-	defer func() {
-		changed := active != len(r.active) || queuedBefore != len(r.queue) || promoted != r.promoted
-		r.mu.Unlock()
-		if changed {
-			m.notify()
-		}
-	}()
+	defer m.unlockRoom(r, r.counts())
 	now := m.now()
 	r.prune(now, c)
 	s := status{MaxConcurrent: c.MaxConcurrent, ActiveUsers: len(r.active)}
 	if id, valid := r.read(req, passName, site, ip, now); valid {
 		if e := r.active[id]; e != nil {
-			e.Value.(*session).expires = deadline(now, c.SessionTTLSec)
-			r.expiry.MoveToBack(e)
-			r.set(w, req, passName, site, ip, id, now, c.SessionTTLSec)
+			// A tab that already reports visibility cannot stay active via
+			// background polling. Preserve dynamic requests for non-JS clients.
+			if !poll && (e.Value.(*session).visibleUntil == 0 || documentNavigation(req)) {
+				r.renew(w, req, site, ip, e, now)
+			}
 			s.Admitted = true
 			return s
 		}
@@ -269,7 +297,7 @@ func (m *Manager) visit(w http.ResponseWriter, req *http.Request, site, ip strin
 		} else {
 			r.head++
 		}
-		r.active[id] = r.expiry.PushBack(&session{id, deadline(now, c.SessionTTLSec)})
+		r.active[id] = r.expiry.PushBack(&session{id: id, expires: deadline(now, c.SessionTTLSec)})
 		r.set(w, req, passName, site, ip, id, now, c.SessionTTLSec)
 		s.ActiveUsers++
 		s.Admitted = true
@@ -313,12 +341,12 @@ func matches(pattern, path string) bool {
 	}
 }
 
-// Handle returns true if it wrote the response. An admitted request carries
-// the refreshed pass in w and must still be forwarded by the caller.
+// Handle returns true if it wrote the response. Otherwise the caller should
+// forward the request, preserving any new or refreshed pass in w.
 func (m *Manager) Handle(w http.ResponseWriter, req *http.Request, site model.Site, ip, pageTheme string) bool {
 	poll := req.URL.Path == StatusPath
-	enabled := site.WaitingRoom.Enabled && site.Mode != "bypass"
-	if !poll && (!enabled || !matches(site.WaitingRoom.PathPattern, req.URL.Path)) {
+	enabled := roomEnabled(site)
+	if !poll && !ProtectedRequest(req, site) {
 		return false
 	}
 	if poll && req.Method != http.MethodGet {

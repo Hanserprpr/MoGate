@@ -48,6 +48,8 @@ type requestState struct {
 	pool           *upstreamPool
 	sticky         *http.Cookie
 	cache          string
+	roomPass       bool
+	presence       bool
 	upstream       string
 	upstreamTime   time.Duration
 	attempts       int
@@ -179,7 +181,11 @@ func (m *Manager) serve(key endpoint, w http.ResponseWriter, r *http.Request) {
 			}
 		}()
 	}
+	presenceRequest := false
 	defer func() {
+		if presenceRequest {
+			return // Browser presence traffic is not application traffic.
+		}
 		status = finalStatus()
 		timing.Total = time.Since(start)
 		if sink, ok := m.sink.(timingSink); ok {
@@ -221,6 +227,16 @@ func (m *Manager) serve(key endpoint, w http.ResponseWriter, r *http.Request) {
 	}
 	if r.URL.Path == challenge.CaptchaVerifyPath {
 		challenge.VerifyCaptcha(w, r, site, ip)
+		return
+	}
+	switch r.URL.Path {
+	case waitingroom.PresenceScriptPath:
+		presenceRequest = true
+		waitingroom.ServePresenceScript(w, r, site)
+		return
+	case waitingroom.HeartbeatPath:
+		presenceRequest = true
+		m.rooms.Heartbeat(w, r, site, ip)
 		return
 	}
 	if r.URL.Path == waitingroom.StatusPath && m.rooms.Handle(w, r, site, ip, m.settings.Load().PageTheme) {
@@ -299,6 +315,12 @@ func (m *Manager) serve(key endpoint, w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if !m.rooms.Handle(w, r, site, ip, m.settings.Load().PageTheme) {
+			// Decide on the public URL, before any internal rewrite. Neither
+			// the queue page nor a bypassed route reaches this hook as admitted.
+			if waitingroom.ProtectedRequest(r, site) {
+				state.roomPass, writer.roomPass = true, true
+				state.presence = waitingroom.ProtectedDocument(r, site) && presenceNavigation(r)
+			}
 			if site.Mode != "bypass" {
 				stripDisallowedUpgrade(r.Header)
 			}
@@ -422,6 +444,7 @@ type statusWriter struct {
 	status     *int
 	client     context.Context
 	committed  bool
+	roomPass   bool
 	hideEngine bool
 	sent       int64
 }
@@ -429,6 +452,9 @@ type statusWriter struct {
 func (s *statusWriter) Write(p []byte) (int, error) {
 	if !s.committed && s.client.Err() == context.Canceled {
 		return 0, context.Canceled
+	}
+	if !s.committed && s.roomPass {
+		privateRoomHeaders(s.Header())
 	}
 	s.committed = true // net/http implicitly commits 200 on the first Write.
 	n, err := s.ResponseWriter.Write(p)
@@ -443,6 +469,9 @@ func (s *statusWriter) FlushError() error {
 			return context.Canceled
 		}
 		// A successful flush can commit an implicit 200 before any body.
+		if s.roomPass {
+			privateRoomHeaders(s.Header())
+		}
 		if err := http.NewResponseController(s.ResponseWriter).Flush(); err != nil {
 			return err
 		}
@@ -461,6 +490,9 @@ func (s *statusWriter) WriteHeader(code int) {
 	if code >= 200 || code == http.StatusSwitchingProtocols {
 		*s.status = code
 		s.committed = true
+		if s.roomPass {
+			privateRoomHeaders(s.Header())
+		}
 	}
 	if s.hideEngine {
 		hideEngineHeaders(s.Header())

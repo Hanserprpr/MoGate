@@ -93,6 +93,7 @@ func (s *Server) recordRoomReport(nodeID string, hb model.FleetHeartbeatRequest,
 		report.sites = make(map[string]model.WaitingRoomStats, len(hb.Rooms.Sites))
 		for _, v := range hb.Rooms.Sites {
 			if v.SiteID == "" || len(v.SiteID) > 512 || v.ActiveUsers < 0 || v.ActiveUsers > math.MaxInt32 ||
+				v.OnlineUsers != nil && (*v.OnlineUsers < 0 || *v.OnlineUsers > v.ActiveUsers) ||
 				v.QueuedUsers < 0 || v.QueuedUsers > 65536 || v.AvgWaitSec < 0 || v.AvgWaitSec > math.MaxInt32 ||
 				math.IsNaN(v.AvgWaitSec) || v.Promoted > 1<<53 || v.Promoted == 0 && v.AvgWaitSec != 0 {
 				continue
@@ -101,7 +102,12 @@ func (s *Server) recordRoomReport(nodeID string, hb model.FleetHeartbeatRequest,
 				report.sites = nil
 				break
 			}
-			report.sites[v.SiteID] = model.WaitingRoomStats{ActiveUsers: v.ActiveUsers, QueuedUsers: v.QueuedUsers,
+			var online *int
+			if v.OnlineUsers != nil {
+				n := *v.OnlineUsers
+				online = &n
+			}
+			report.sites[v.SiteID] = model.WaitingRoomStats{ActiveUsers: v.ActiveUsers, OnlineUsers: online, QueuedUsers: v.QueuedUsers,
 				Promoted: v.Promoted, AvgWaitSec: v.AvgWaitSec}
 		}
 	}
@@ -223,6 +229,16 @@ func (src roomSource) add(out *model.WaitingRoomStats, capacity int) string {
 	}
 	if out.SampledAt == nil || src.at.Before(*out.SampledAt) {
 		out.SampledAt = &src.at
+	}
+	// Never count a legacy node as zero, even if it reports last.
+	if sample.OnlineUsers == nil {
+		out.OnlineUsers = nil
+	} else if out.ReportingNodes == 0 || out.OnlineUsers != nil {
+		n := *sample.OnlineUsers
+		if out.OnlineUsers != nil {
+			n += *out.OnlineUsers
+		}
+		out.OnlineUsers = &n
 	}
 	out.ActiveUsers += sample.ActiveUsers
 	out.QueuedUsers += sample.QueuedUsers

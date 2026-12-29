@@ -815,10 +815,10 @@ function Capabilities({ site: s, engines, pending, act, compact }: { site: Site;
   const enc = dynamicEncrypt(s)
   const pow = botChallenge(s)
   const dlp = dlpConfig(s)
-  const { data, label, partial } = roomStats(s)
+  const { data, online, label, partial } = roomStats(s)
   const capacity = data?.max_concurrent || room.max_concurrent
   const queueNote = !data ? label : partial ? `排队小计 ${int(data.queued_users)}`
-    : data.queued_users > 0 ? `排队 ${int(data.queued_users)}` : `${int(data.active_users)}/${int(capacity)}`
+    : data.queued_users > 0 ? `排队 ${int(data.queued_users)}` : `通行 ${int(data.active_users)}/${int(capacity)}`
   const shared = { engines, pending, compact, site: s, onToggle: act.setEngine }
   return (
     <div role="group" aria-label="防护能力" className={compact ? 'flex flex-wrap gap-1' : 'grid grid-cols-[repeat(auto-fit,minmax(8.25rem,1fr))] gap-1.5'}>
@@ -853,7 +853,7 @@ function Capabilities({ site: s, engines, pending, act, compact }: { site: Site;
         pending={pending}
         compact={compact}
         note={<span className={cx('num', !data || partial || data.queued_users > 0 ? 'text-warn-text' : 'text-ink-2')}>{queueNote}</span>}
-        title={data ? `等候室${partial ? '（仅含已上报节点）' : ''}：${int(data.active_users)} 人访问中，上限 ${int(capacity)}，排队 ${int(data.queued_users)} 人` : `等候室：${label}`}
+        title={data ? `等候室${partial ? '（仅含已上报节点）' : ''}：前台在线 ${online == null ? '未上报' : int(online)}，有效通行 ${int(data.active_users)} / ${int(capacity)}，正在排队 ${int(data.queued_users)}` : `等候室：${label}`}
         onToggle={act.setRoom}
       />
       <Chip icon={FileLock2} color="--engine-encrypt" label="动态加密" on={enc.enabled} pending={pending} compact={compact} title={`页面动态加密：${enc.enabled ? '已启用' : '已停用'}`} onToggle={act.setEncrypt} />
@@ -1225,7 +1225,7 @@ function SiteForm({ initialSite, onClose, onSaved }: { initialSite: Site | NewSi
               icon={Hourglass}
               color="--engine-waiting"
               title="等候室限流"
-              hint="同时访问人数达到上限后，新访客进入排队页，有名额时自动放行。"
+              hint="有效通行会话占满名额后，新访客开始排队。静态资源不单独占用名额。"
               action={<Switch label="启用等候室" checked={f.waiting_room.enabled} onChange={(enabled) => set({ waiting_room: { ...f.waiting_room, enabled } })} />}
             >
               {f.waiting_room.enabled && <WaitingRoomFields value={f.waiting_room} errors={err} onChange={(patch) => set({ waiting_room: { ...f.waiting_room, ...patch } })} />}

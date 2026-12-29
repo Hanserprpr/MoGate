@@ -10,10 +10,10 @@ export function WaitingRoomFields({ value: w, onChange, errors }: { value: Waiti
   return (
     <>
       <div className="grid gap-4 sm:grid-cols-2">
-        <Field label="同时访问人数上限" required error={errors.max_concurrent} hint="达到上限后，新访客开始排队">
+        <Field label="有效通行会话上限" required error={errors.max_concurrent} hint="每个节点独立计数。名额用完后，新访客开始排队。">
           <NumberInput min={1} value={w.max_concurrent} onValue={(max_concurrent) => onChange({ max_concurrent })} />
         </Field>
-        <Field label="通行有效期（秒）" required error={errors.session_ttl_sec} hint="超过这段时间没有访问，名额自动释放">
+        <Field label="通行有效期（秒）" required error={errors.session_ttl_sec} hint="前台页面可通过心跳续期。切到后台后心跳停止，通行到期才释放名额。">
           <NumberInput min={1} value={w.session_ttl_sec} onValue={(session_ttl_sec) => onChange({ session_ttl_sec })} />
         </Field>
         <Field label="排队超时（秒）" required error={errors.queue_timeout_sec} hint="排队页面关闭后，保留位置的时长">

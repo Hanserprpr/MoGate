@@ -32,7 +32,8 @@ func validateSitePolicies(site model.Site) error {
 // prefix replacement. Static and upstream responses share the same checks.
 func (r *route) inspectResponse(resp *http.Response) error {
 	publicPath := resp.Request.URL.Path
-	if state, ok := resp.Request.Context().Value(requestKey{}).(*requestState); ok && state.request != nil {
+	state, _ := resp.Request.Context().Value(requestKey{}).(*requestState)
+	if state != nil && state.request != nil {
 		publicPath = state.request.URL.Path
 	}
 	err := inspectDLP(resp, r.site, r.dlpStats)
@@ -42,6 +43,12 @@ func (r *route) inspectResponse(resp *http.Response) error {
 	}
 	if err != nil || mark == "blocked" || mark == "blocked-strict" {
 		return err
+	}
+	if state != nil && state.presence {
+		cfg := r.site.DynamicEncrypt
+		if err := insertPresence(resp, state, cfg.Enabled && cfg.EncryptHTML); err != nil {
+			return err
+		}
 	}
 	return protectResponse(resp, r.site, publicPath)
 }

@@ -196,6 +196,7 @@ export interface WaitingRoomStats {
   reporting_nodes?: number
   total_nodes?: number
   max_concurrent?: number
+  online_users?: number
   active_users: number
   queued_users: number
   avg_wait_sec?: number

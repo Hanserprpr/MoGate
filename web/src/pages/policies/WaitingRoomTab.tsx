@@ -56,6 +56,10 @@ export function WaitingRoomTab() {
         return (
           <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_min(48%,30rem)]">
             <div className="space-y-4">
+              <div className="space-y-1 text-[13px] leading-5 text-ink-2">
+                <p><strong className="font-medium text-ink">前台在线</strong>只统计近 45 秒内收到可见页面心跳的有效通行会话。同一通行凭证只计一次，仅能检测支持脚本的页面，无法精确统计人数。</p>
+                <p><strong className="font-medium text-ink">有效通行</strong>决定名额占用。页面切到后台后停止心跳续期，凭证到期才释放名额。静态资源不单独占位。</p>
+              </div>
               {live.error && (
                 <div role="alert" className="flex flex-wrap items-center gap-2 rounded-control bg-warn-soft px-3 py-2 text-[13px] text-warn-text">
                   <span className="flex-1">无法刷新等候室人数。{live.error}</span>
@@ -123,7 +127,7 @@ function RoomCard({ site: s, current, open, onSelect, onUpdate, onDraft, live, o
   const room = waitingRoom(s)
   const enabled = isActive(s)
   const { pending, run } = useAction()
-  const { data, label, partial, canClear } = roomStats(s, live.samples?.get(s.id) ?? null)
+  const { data, online, label, partial, canClear } = roomStats(s, live.samples?.get(s.id) ?? null)
   const status = !enabled ? '' : live.error ? '读取失败' : !live.samples ? '读取中' : label
   const capacity = data?.max_concurrent || room.max_concurrent
   const load = data ? data.active_users / capacity : 0
@@ -138,7 +142,7 @@ function RoomCard({ site: s, current, open, onSelect, onUpdate, onDraft, live, o
     if (!data || !canClear || pending) return
     const ok = await confirmAction({
       title: `清空「${s.name}」的等候队列？`,
-      body: `${s.node_id === '*' ? '此操作影响主控和全部节点。' : ''}最近统计有 ${int(data.queued_users)} 位访客排队，${int(data.active_users)} 位访客已通行。执行时将清空队列并收回全部通行资格，访客再次请求时需重新获取资格。`,
+      body: `${s.node_id === '*' ? '此操作影响主控和全部节点。' : ''}最近统计有 ${int(data.queued_users)} 个排队会话、${int(data.active_users)} 个有效通行会话${online == null ? '（前台在线未上报）' : `（其中前台在线 ${int(online)} 个）`}。执行时将清空队列并收回全部有效通行凭证，包括后台页面的凭证。再次访问时需重新获取通行资格。`,
       action: '清空队列',
       danger: true,
     })
@@ -153,7 +157,7 @@ function RoomCard({ site: s, current, open, onSelect, onUpdate, onDraft, live, o
       } finally {
         await onReload()
       }
-    }, `「${s.name}」的队列已清空`)
+    }, `「${s.name}」的队列已清空，通行凭证已收回`)
   }
 
   return (
@@ -166,7 +170,7 @@ function RoomCard({ site: s, current, open, onSelect, onUpdate, onDraft, live, o
           <h2 className="truncate font-semibold">{s.name}</h2>
           <p className="num truncate text-xs text-ink-2">{(s.domains ?? []).join(', ')}</p>
         </div>
-        {!!data?.queued_users && <Badge tone="warn">正在排队</Badge>}
+        {!!data?.queued_users && <Badge tone="warn">排队中</Badge>}
         {room.enabled && !s.enabled && <Badge>站点已停用</Badge>}
         {room.enabled && s.enabled && s.mode === 'bypass' && <Badge>已旁路</Badge>}
         <Switch
@@ -184,22 +188,25 @@ function RoomCard({ site: s, current, open, onSelect, onUpdate, onDraft, live, o
           {data?.sampled_at && <span>{data.total_nodes ? '最早采样' : '采样'} {shortDateTime(data.sampled_at)}</span>}
         </div>
       )}
-      <div className={cx('grid grid-cols-2 gap-x-6 gap-y-4 px-5 py-4 @min-[31rem]:grid-cols-[1fr_auto_auto]', !room.enabled && 'grayscale')}>
-        <div className="self-end @max-[31rem]:col-span-full">
-          <p className="mb-1.5 flex items-baseline justify-between gap-3 text-[13px] text-ink-2">
-            活跃通行人数
-            <span>
-              <b className="num text-xl font-semibold text-ink">{data ? int(data.active_users) : '—'}</b>
-              {(data || s.node_id !== '*') && <span className="num"> / {int(capacity)}</span>}
-            </span>
-          </p>
-          <span className="block [&>span]:h-2.5">
-            {data ? <Bar ratio={load} color={color} /> : <span className="block" />}
-          </span>
+      <dl className={cx('grid grid-cols-[1fr_1.3fr] gap-x-4 gap-y-3 px-5 py-4 @min-[31rem]:grid-cols-[1fr_1.5fr_1fr_1fr]', !room.enabled && 'grayscale')}>
+        <div>
+          <dt className="text-[13px] text-ink-2">前台在线</dt>
+          <dd className="flex flex-wrap items-baseline gap-x-1">
+            <span className="num text-xl font-semibold">{online == null ? '—' : int(online)}</span>
+            {data && online == null && <span className="text-xs text-ink-2">未上报</span>}
+          </dd>
         </div>
-        <Stat label={partial ? '排队人数小计' : '当前排队人数'} value={data ? int(data.queued_users) : '—'} warn={!!data?.queued_users} />
+        <div>
+          <dt className="text-[13px] text-ink-2">有效通行 / 上限</dt>
+          <dd className="num text-xl font-semibold">
+            {data ? int(data.active_users) : '—'}
+            {(data || s.node_id !== '*') && <span className="text-sm font-normal text-ink-2"> / {int(capacity)}</span>}
+            {data && <span className="mt-1 block"><Bar ratio={load} color={color} /></span>}
+          </dd>
+        </div>
+        <Stat label={partial ? '排队小计' : '正在排队'} value={data ? int(data.queued_users) : '—'} warn={!!data?.queued_users} />
         <Stat label="平均等待" value={data?.avg_wait_sec == null ? '—' : duration(data.avg_wait_sec)} />
-      </div>
+      </dl>
 
       <footer className="flex flex-wrap items-center gap-2 border-t border-line px-5 py-3">
         <Button small icon={SlidersHorizontal} aria-expanded={open} onClick={onSelect}>
@@ -220,9 +227,9 @@ function RoomCard({ site: s, current, open, onSelect, onUpdate, onDraft, live, o
 }
 
 const Stat = ({ label, value, warn }: { label: string; value: string; warn?: boolean }) => (
-  <div className="min-w-24 self-end">
-    <p className="text-[13px] text-ink-2">{label}</p>
-    <p className={cx('num text-xl leading-snug font-semibold', warn && 'text-warn-text')}>{value}</p>
+  <div>
+    <dt className="text-[13px] text-ink-2">{label}</dt>
+    <dd className={cx('num text-xl font-semibold', warn && 'text-warn-text')}>{value}</dd>
   </div>
 )
 

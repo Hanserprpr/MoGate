@@ -25,7 +25,10 @@ export function roomStats(site: RoomSite, sample = site.waiting_room_stats) {
   const data = (state === 'ready' || state === 'partial') && sample && validCount(sample.active_users) && validCount(sample.queued_users)
     ? sample : null
   const label = state === 'ready' && !data ? labels.missing : labels[state] ?? labels.missing
-  return { data, label, partial: state === 'partial', canClear: state === 'ready' && !!data && data.active_users + data.queued_users > 0 }
+  // Foreground heartbeats measure a subset of the occupied slots. Older
+  // agents still report capacity and queues without this optional measure.
+  const online = data?.online_users != null && validCount(data.online_users) && data.online_users <= data.active_users ? data.online_users : null
+  return { data, online, label, partial: state === 'partial', canClear: state === 'ready' && !!data && data.active_users + data.queued_users > 0 }
 }
 
 const validCount = (n: number) => Number.isSafeInteger(n) && n >= 0

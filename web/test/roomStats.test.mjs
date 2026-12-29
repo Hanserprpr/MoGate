@@ -39,3 +39,24 @@ test('Dashboard distinguishes unavailable, partial and complete queue counts', (
   assert.deepEqual(roomQueue([missing, idle]), { queued: 0, partial: true })
   assert.deepEqual(roomQueue([site, partial]), { queued: 4, partial: true })
 })
+
+test('Visible sessions are a subset of valid passes, not a capacity or queue counter', () => {
+  const snapshot = { ...sample, online_users: 2 }
+  const fresh = roomStats(site, snapshot)
+  assert.equal(fresh.online, 2)
+  assert.equal(fresh.data.active_users, 5)
+  assert.equal(fresh.data.queued_users, 2)
+  assert.equal(roomStats(site, { ...sample, online_users: 0, queued_users: 0 }).canClear, true)
+  assert.equal(roomStats(site, { ...sample, online_users: 0 }).online, 0)
+  assert.equal(roomStats(site, { ...snapshot, state: 'partial' }).online, 2)
+  assert.equal(roomStats(site, { ...snapshot, state: 'stale' }).online, null)
+})
+
+test('Old or inconsistent online counters neither invent zero nor hide valid pass usage', () => {
+  for (const online_users of [undefined, null, -1, 1.5, 6]) {
+    const stats = roomStats(site, { ...sample, online_users })
+    assert.equal(stats.online, null)
+    assert.equal(stats.data.active_users, 5)
+    assert.equal(stats.canClear, true)
+  }
+})

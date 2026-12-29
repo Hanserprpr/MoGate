@@ -189,7 +189,8 @@ func (r *route) serveStatic(w http.ResponseWriter, req *http.Request, t *pathTar
 	if r.site.AuthGate.Enabled {
 		h.Set("Cache-Control", "private, no-cache")
 	}
-	if inspect && dlpMediaType(contentType) {
+	state, _ := req.Context().Value(requestKey{}).(*requestState)
+	if inspect && dlpMediaType(contentType) || state != nil && state.presence && presenceHTML(h) {
 		r.serveInspected(w, req, f, info.Size())
 		return
 	}

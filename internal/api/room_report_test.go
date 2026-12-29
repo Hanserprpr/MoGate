@@ -154,3 +154,42 @@ func TestRoomReportDisabledAndBypass(t *testing.T) {
 		}
 	}
 }
+
+func TestRoomOnlineCoverage(t *testing.T) {
+	f := setup(t)
+	a, b := joinPeer(f, "east"), joinPeer(f, "west")
+	f.call("PUT", "/sites/site-1", `{"node_id":"*","waiting_room":{"enabled":true,"max_concurrent":3}}`, 200)
+	rev, err := f.s.Store.PolicyRevision()
+	if err != nil {
+		t.Fatal(err)
+	}
+	send := func(node fleetPeer, n *int) {
+		heartbeat(f, node, model.FleetHeartbeatRequest{AppliedRevision: rev, Rooms: &model.FleetRoomReport{Sites: []model.WaitingRoomStats{
+			{SiteID: "site-1", ActiveUsers: 2, OnlineUsers: n},
+		}}})
+	}
+	check := func(node, state string, want any) {
+		t.Helper()
+		v := listedRoom(t, f, node)
+		if v["state"] != state || v["online_users"] != want {
+			t.Fatalf("node %q want %s online=%v got %v", node, state, want, v)
+		}
+	}
+	send(a, new(1))
+	send(b, nil)
+	check(a.NodeID, "ready", float64(1))
+	check(b.NodeID, "ready", nil)
+	check("", "ready", nil)
+	send(b, new(0))
+	check(b.NodeID, "ready", float64(0))
+	check("", "ready", float64(1))
+	send(b, new(2))
+	check("", "ready", float64(3))
+	for _, bad := range []int{-1, 3} {
+		send(a, &bad)
+		check(a.NodeID, "pending", nil)
+		check("", "partial", float64(2))
+	}
+	send(a, nil)
+	check("", "ready", nil)
+}

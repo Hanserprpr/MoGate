@@ -226,7 +226,7 @@ func (m *Manager) SiteCache(siteID string, clearAll bool) CacheStats {
 
 func cacheKey(req *http.Request, s *requestState, site model.Site) string {
 	c := s.policy.cache
-	if c == nil || req.Method != "GET" || req.ContentLength != 0 || req.Body != nil && req.Body != http.NoBody ||
+	if c == nil || s.roomPass || req.Method != "GET" || req.ContentLength != 0 || req.Body != nil && req.Body != http.NoBody ||
 		site.AuthGate.Enabled || s.policy.Auth != nil || site.DLP.Enabled || site.DynamicEncrypt.Enabled ||
 		site.Web != nil && site.Web.ClientCAPEM != "" ||
 		site.LBStrategy == "sticky" || s.pool == nil || s.node.echo || s.policy.Proxy.Buffering == "off" {

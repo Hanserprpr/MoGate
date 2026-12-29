@@ -356,6 +356,7 @@ AttackEvent 详情（额外字段）：
   },
   "waiting_room_stats": {
     "active_users": 0,
+    "online_users": 0,
     "queued_users": 0
   }
 }
@@ -381,7 +382,9 @@ AttackEvent 详情（额外字段）：
 - `GET /api/v1/waiting-room/stats`（v1.6.0 起，需登录）
   - 返回 `data.items`，每项为带 `site_id` 的站点统计。只包含启用等候室且已启用、未旁路的 HTTP 站点。统计范围与下方独立接口一致。一次读取续订相关节点的实时上报。控制台仅在等候室页面可见时每秒读取一批，前一次请求未结束时跳过。
 - `GET /api/v1/sites/:id/waiting-room/stats`
-  - 示例 `{ "site_id": "...", "enabled": true, "state": "ready", "max_concurrent": 100, "active_users": 12, "queued_users": 5, "avg_wait_sec": 8, "promoted": 3, "sampled_at": "2026-12-29T10:00:00Z" }`
+  - 示例 `{ "site_id": "...", "enabled": true, "state": "ready", "max_concurrent": 100, "active_users": 12, "online_users": 8, "queued_users": 5, "avg_wait_sec": 8, "promoted": 3, "sampled_at": "2026-12-29T10:00:00Z" }`
+  - v1.6.2 起，`online_users` 为最近 45 秒收到过前台心跳的有效通行会话数，同一节点按通行证去重，跨节点相加。统计范围内任一节点未提供该字段时汇总也省略，显示未上报。明确返回 0 表示当前未观察到有效前台心跳。
+  - `active_users` 是占用容量的有效通行证数，包含前台在线会话。`queued_users` 是仍在队列中的票据数。三者均按会话统计。同一用户使用多个浏览器可能分别计数。
   - v1.5.16 起，站点列表的 `waiting_room_stats` 与此接口采用同一口径。`ready` 表示数据完整，`partial` 表示仅含有数据的节点。其他状态下不可把数值解释为真实人数。`disabled` 表示站点或等候室未启用，`bypass` 表示站点已旁路。`pending` 表示等待上报，`unsupported` 表示节点需升级，`missing` 表示目标节点不存在，`stale` 表示策略版本不符或样本超过 25 秒，`offline` 表示节点没有心跳或已超过 45 秒。
   - 本机直接读取内存。远程节点默认每 10 秒通过认证心跳的 `rooms.sites` 上报最多 1024 个等候室的汇总数据，不传访客身份或票据。主控按节点和已应用策略版本接收，`sampled_at` 为主控接收时间。旧节点不发送 `rooms`，升级时先更新主控。
   - 全节点站点的 `reporting_nodes` 和 `total_nodes` 包含主控。人数和 `max_concurrent` 为已统计节点之和，配置项 `waiting_room.max_concurrent` 仍为每节点上限。`avg_wait_sec` 按实际排队后获准通行的会话数 `promoted` 加权，时间取最早的远程样本。列表可用 `traffic_node_id` 选取单个节点，独立统计接口始终返回整个站点。
@@ -394,6 +397,9 @@ AttackEvent 详情（额外字段）：
 - `GET /api/v1/sites/:id/cert/status`
   - Res `data`: `{ "auto_tls": true, "cert_status": "active", "cert_issuer": "Let's Encrypt", "cert_expires_at": "2027-03-26T00:00:00Z", "last_error": "" }`
 - 数据面内部路由（无需登录）：
+  - `GET /__mogate_wr/presence.js` 由符合条件的受保护 HTML 页面加载。顶层页面可见时立即发送心跳，间隔为通行期的三分之一，最长 15 秒。隐藏或离开时暂停，恢复可见后立即重试。禁用脚本、CSP 限制、跳过改写的文档及纯 API 客户端可能没有在线记录。
+  - `POST /__mogate_wr/heartbeat` 要求同源请求、`X-MoGate-Presence: 1` 和有效通行 Cookie，成功续期返回 204。不匹配的来源或标头返回 403，方法错误返回 405，通行失效返回 409，等候室关闭或旁路返回 410。心跳不会获取新名额、排队、自动重载页面或重放表单。上述两条内部路由不计入业务请求量和处理耗时。
+  - 已发过心跳的会话通过心跳或文档导航续期，普通后台轮询不延长原通行期。通行失效后新的业务请求仍须重新通过等候室。未发过心跳的会话保留动态请求续期。常见资源目录（如 `/assets/`、`/static/`）下可明确识别的 GET/HEAD 静态文件以及常用图标等跳过等候室，不占位也不续期。含业务参数或类型不明的请求仍按配置判断，其他防护照常生效。
   - `GET /__mogate_wr/status`：等候室排队页轮询接口，返回 `{ "admitted": bool, "position": int, "estimated_wait_sec": int, "active_users": int, "max_concurrent": int }`，获准放行时同时写入签名 Cookie `__mogate_wr_pass`。
 
 
