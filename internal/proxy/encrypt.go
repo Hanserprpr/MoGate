@@ -121,6 +121,9 @@ func protectResponse(resp *http.Response, site model.Site, originalPath string) 
 	if err != nil || len(payload) == 0 || !utf8.Valid(payload) {
 		return err
 	}
+	if html {
+		payload = presenceInProtectedHTML(resp, payload)
+	}
 	wrapped, _ := wrapPayload(payload, html, cfg.AntiDebug)
 	replacePayload(resp, wrapped)
 	h.Set("X-MoGate-Dynamic-Protect", "1")

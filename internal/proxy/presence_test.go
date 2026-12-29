@@ -131,6 +131,12 @@ func TestPresenceStaticAndQueue(t *testing.T) {
 }
 
 func TestPresenceDynamicGzip(t *testing.T) {
+	for _, buffering := range []string{"on", "off"} {
+		t.Run(buffering, func(t *testing.T) { checkPresenceDynamicGzip(t, buffering) })
+	}
+}
+
+func checkPresenceDynamicGzip(t *testing.T, buffering string) {
 	m, _ := setup(t)
 	compressed := gzipPayload(t, roomHTML)
 	site := admittedSite(t, localOrigin(t, func(w http.ResponseWriter, r *http.Request) {
@@ -140,7 +146,7 @@ func TestPresenceDynamicGzip(t *testing.T) {
 	}))
 	site.DynamicEncrypt = model.DefaultDynamicEncrypt()
 	site.DynamicEncrypt.Enabled = true
-	site.Web = &model.WebConfig{HTTPPolicy: model.HTTPPolicy{Compression: &model.Compression{Gzip: true}}}
+	site.Web = &model.WebConfig{HTTPPolicy: model.HTTPPolicy{Proxy: model.ProxyOptions{Buffering: buffering}, Compression: &model.Compression{Gzip: true}}}
 	load(t, m, site)
 	h, raw := fetchPath(t, site, "GET", "/", 200, "Accept-Encoding", "gzip", "Accept", "text/html")
 	if h.Get("Content-Encoding") != "gzip" || h.Get("X-MoGate-Dynamic-Protect") != "1" {
@@ -214,4 +220,30 @@ func TestPresenceBoundedAndSafe(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestPresenceUnbufferedExclusions(t *testing.T) {
+	m, _ := setup(t)
+	site := admittedSite(t, localOrigin(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		if r.URL.Path == "/csp" {
+			w.Header().Set("Content-Security-Policy", "script-src 'none'")
+		}
+		if r.URL.Path == "/deny" {
+			w.Header().Set("Cache-Control", "no-transform")
+		}
+		io.WriteString(w, roomHTML)
+	}))
+	site.Web = &model.WebConfig{HTTPPolicy: model.HTTPPolicy{Proxy: model.ProxyOptions{Buffering: "off"}}}
+	site.DynamicEncrypt = model.DefaultDynamicEncrypt()
+	site.DynamicEncrypt.Enabled = true
+	load(t, m, site)
+	for _, path := range []string{"/api/excluded", "/csp"} {
+		_, body := fetchPath(t, site, "GET", path, 200, "Accept", "text/html")
+		if body != roomHTML {
+			t.Fatal("unbuffered response changed", path)
+		}
+	}
+	_, body := fetchPath(t, site, "GET", "/deny", 200, "Accept", "text/html")
+	checkPayload(t, body, roomHTML)
 }

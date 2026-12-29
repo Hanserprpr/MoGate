@@ -99,21 +99,47 @@ func presenceAllowed(value string) bool {
 	return true
 }
 
-func insertPresence(resp *http.Response, s *requestState, encryptHTML bool) error {
+func canInsertPresence(resp *http.Response, s *requestState) bool {
 	if resp.StatusCode != http.StatusOK || resp.Body == nil || resp.ContentLength == 0 || len(resp.Trailer) != 0 ||
 		s.blocked || !presenceHTML(resp.Header) {
-		return nil
+		return false
 	}
 	if s.policy != nil {
-		if s.policy.Proxy.Buffering == "off" {
-			return nil
-		}
 		if rules := s.policy.ResponseHeaders; len(rules) != 0 {
 			final := resp.Header.Clone()
 			if s.headers(final, nil, rules) != nil || !presenceHTML(final) {
-				return nil
+				return false
 			}
 		}
+	}
+	return true
+}
+
+func (s *requestState) unbuffered() bool {
+	return s.policy != nil && s.policy.Proxy.Buffering == "off"
+}
+
+// Dynamic HTML protection already has the complete, validated UTF-8 document.
+// Reuse that buffer on immediate-flush routes without reading any extra bytes
+// from an origin stream or opting excluded paths into buffering.
+func presenceInProtectedHTML(resp *http.Response, payload []byte) []byte {
+	if resp.Request == nil || len(payload) > protectLimit-len(presenceTag) {
+		return payload
+	}
+	s, _ := resp.Request.Context().Value(requestKey{}).(*requestState)
+	if s == nil || !s.presence || !s.unbuffered() || !canInsertPresence(resp, s) {
+		return payload
+	}
+	offset, err := presencePosition(bytes.NewReader(payload))
+	if err != nil || offset < 0 {
+		return payload
+	}
+	return slices.Insert(payload, offset, []byte(presenceTag)...)
+}
+
+func insertPresence(resp *http.Response, s *requestState, encryptHTML bool) error {
+	if s.unbuffered() || !canInsertPresence(resp, s) {
+		return nil
 	}
 
 	encoding := strings.TrimSpace(strings.Join(resp.Header.Values("Content-Encoding"), ","))
