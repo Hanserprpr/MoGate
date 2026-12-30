@@ -27,7 +27,8 @@
 
 ## 2. 实时态势大盘 (`/api/v1/dashboard` & SSE)
 - `GET /api/v1/dashboard/overview?range=24h` (`range`: `1h` | `6h` | `24h` | `7d`)
-  - 可选 `node_id`。省略时统计本机和可用节点，`local` 仅统计主控本机，其他值定位到单一受管节点。流量与拦截量来自请求计数，攻击事件独立统计。平均延迟按请求量加权，QPS 显示所选范围内最近的采样总和。
+  - 可选 `node_id`。省略时统计本机和可用节点，`local` 仅统计主控本机，其他值定位到单一受管节点。流量与拦截量来自请求计数，攻击事件独立统计。平均延迟按请求量加权，`kpi.qps` 为本机和所选节点约 2 秒的完成请求速率之和。远端按最近一次有效心跳取样，节点之间的采样时刻可能不同。
+  - `kpi.minute_at` 为上一自然分钟的起点。`minute_qps` 为该分钟已上报的请求数除以 60，`peak_minute_qps` 为所选范围内已结束分钟的最高平均速率。`traffic_state=partial` 时只代表可用来源，`unavailable` 时不展示速率。
   - v1.6.1 起，`top_ips` 与 `kpi.unique_attack_ips` 排除本机回环（含 IPv4 映射地址）。`excluded_ip_hits` 按重复命中次数汇总被排除的事件。原始事件、路径、引擎和拦截总量保留。手动、事件快捷封禁和智能封禁确认拒绝回环 IP 及完全位于回环范围内的网段，返回 HTTP 400。
   - `kpi.avg_latency_ms` 沿用全部请求的平均完整耗时。可选 `timing` 仅覆盖启用新采集后的已结束请求，覆盖数为 `normal + websocket + sse + long_poll`。无样本时省略整个对象，分母为零时对应的数值占位不代表实测为零。历史 504 不重新归类。
   - `normal` 为普通请求数，`avg_ms` 是从匹配站点后到请求处理结束的完整平均。P50、P95、P99 取全范围合并直方图后对应分位的桶上界（微秒起步，每翻倍 16 桶）。`waf_ms` 按 `waf_samples` 计算请求侧检查平均值，含检查时的请求体读取。`origin_ms` 按 `origin_samples` 计算各次回源至响应头或失败的累计平均，含重试。两个阶段不包括响应正文转发，不能相加当作完整耗时。
@@ -235,7 +236,8 @@ v1.6.1 的分钟桶可附带 `timing`。它包含 `normal`、`normal_ns`、`waf_
 | `POST /api/v1/sites/:id/cache/clear` | 管理员或运维员清空本机站点缓存与命中统计，返回与 runtime 相同的结构，不修改策略版本 |
 | `GET /api/v1/sites/:id/access-logs` | `items` 为按时间倒序读取的访问记录，`limited` 表示达到读取上限，`dropped` 和 `write_errors` 为进程级丢弃和写入失败计数 |
 
-日志查询参数 `limit` 默认 100，范围 1–500。`status` 精确匹配 100–599。`q` 最长 512 字节，忽略大小写查询 IP、域名、URI、方法、上游或请求 ID。每次最多读取最近 8 MiB。远程日志最多 100 条，筛选前去掉查询参数、自定义行及 User-Agent。缓存清理仅限本机 HTTP 站点。
+日志查询参数 `limit` 默认 100，范围 1–500。`status` 精确匹配 100–599。`q` 最长 512 字节，忽略大小写查询 IP、域名、URI、方法、上游或请求 ID。每次最多读取 8 MiB。`country` 为地区代码（按所记录 IP 查询，`LOCAL` 表示内网或本机，`ZZ` 表示未知），`method` 和 `event_id` 精确匹配。`start`、`end` 使用含时区的 RFC 3339 时间，包含边界。
+返回 `next_cursor` 时，保持原站点、节点及筛选条件，原样传回 `cursor` 查询更早记录。即使当前页没有命中，也要检查下一页标记。日志轮转导致位置失效时从第一页重查。`windowed=true` 表示节点支持上述新参数。远程日志最多 100 条，筛选前去掉查询参数、自定义行及 User-Agent。缓存清理仅限本机 HTTP 站点。
 
 #### 远程运行监控（v1.5.2）
 
@@ -281,7 +283,9 @@ AttackEvent 详情（额外字段）：
 }
 ```
 - `GET /api/v1/events?page=1&page_size=20&engine=&attack_type=&action=&ip=&site_id=&q=&start=&end=`
-  - Res `data`: `{ "items": AttackEvent[], "total": 3412, "page": 1, "page_size": 20 }`
+  - `country`、`method`、`rule_id`、`status`、`ja3_hash`、`ja4`、`id` 和 `path` 精确匹配。`path` 不含查询串。`min_latency_ms` 是耗时下界，`engine` 可传最多 16 个逗号分隔的引擎，`order=asc|desc` 指定所有匹配结果的时间顺序。`start`、`end` 为 RFC 3339 时间，包含边界。
+  - `total` 统计记录条数，`repeat_count` 表示一条记录累计的命中次数。`watermark` 是当前库的插入位置。`after` 只查在指定位置之后入库的新记录，`through` 限制到指定位置（含），适用于导出时固定范围。两者都不冻结已有记录的累计次数。恢复数据库后应重新读取位置。
+  - Res `data`: `{ "items": AttackEvent[], "total": 3412, "page": 1, "page_size": 20, "watermark": 4523 }`
 - `GET /api/v1/events/:id` -> `AttackEventDetail`
 - `POST /api/v1/events/:id/whitelist`
   - Req: `{ "scope": "rule_path"|"ip"|"path", "note": "误报加白" }`
@@ -542,7 +546,8 @@ AttackEvent 详情（额外字段）：
 
 ### 9.7 管理员操作审计日志 (`/api/v1/system/audit`)
 - 自动记录所有写操作与登录事件（登录、改密、站点增删改/切模式、规则变更、一键加白/拉黑、引擎配置、系统设置、备份导入）。
-- `GET /api/v1/system/audit?page=1&page_size=20&action=&q=`
+- `GET /api/v1/system/audit?page=1&page_size=20&action=&q=&username=&start=&end=`
+  - `username` 精确匹配操作人。`start` 和 `end` 是含时区的 RFC 3339 时间，包含边界。
   - Res `data`:
     ```json
     {

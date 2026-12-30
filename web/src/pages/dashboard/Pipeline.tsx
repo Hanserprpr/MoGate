@@ -75,6 +75,7 @@ export function Pipeline({ d, engines, sites = [], sitesStale, rangeLabel, event
     engineNode('cc', 'cc', {
       label: 'CC/PoW',
       value: hits('cc') + verified,
+      to: eventsURL + '&engine=cc,challenge',
       title: `CC 防护${rangeLabel}命中 ${int(hits('cc'))} 次，全站五秒盾要求验证 ${int(verified)} 次，${shields} 个站点已开启`,
       ...(rooms.length > 0 && {
         note: queueNote,
@@ -85,6 +86,7 @@ export function Pipeline({ d, engines, sites = [], sitesStale, rangeLabel, event
       label: 'Coraza',
       // 自定义规则与 CRS 在同一引擎内执行，合并展示但单独注明命中数
       value: hits('coraza') + custom,
+      to: eventsURL + '&engine=coraza,custom',
       ...(custom > 0 && {
         note: `自定义 ${int(custom)}`,
         title: `Coraza${rangeLabel}命中 ${int(hits('coraza'))} 次，自定义规则命中 ${int(custom)} 次`,

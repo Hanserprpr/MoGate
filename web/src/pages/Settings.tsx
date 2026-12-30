@@ -55,6 +55,7 @@ export default function SettingsPage() {
   const ready = !admin || !!q.data || !!q.error
   useEffect(() => {
     if (!ready) return
+    if (hash === '#audit') document.getElementById('audit')?.scrollIntoView({ block: 'start' })
     if (hash === '#acme') acme.current?.scrollIntoView({ block: 'start' })
     if (hash !== '#password') return
     password.current?.scrollIntoView({ block: 'start' })
@@ -143,7 +144,7 @@ export default function SettingsPage() {
         </Async>
       )}
       {section === 'security' && admin && <Users key={revision} />}
-      {section === 'security' && <Audit key={`audit-${revision}`} />}
+      {section === 'security' && <div id="audit" className="scroll-mt-20"><Audit key={`audit-${revision}`} /></div>}
     </div>
   )
 }

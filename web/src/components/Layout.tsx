@@ -4,6 +4,7 @@ import {
   Crosshair,
   Cpu,
   Globe,
+  ListFilter,
   LayoutDashboard,
   LogOut,
   Menu as MenuIcon,
@@ -42,6 +43,7 @@ const NAV_GROUPS = [
     label: '监控',
     items: [
       { to: '/dashboard', label: '态势大盘', icon: LayoutDashboard },
+      { to: '/access-logs', label: '访问日志', icon: ListFilter },
       { to: '/events', label: '攻击日志', icon: ScrollText },
     ],
   },

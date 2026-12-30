@@ -155,6 +155,7 @@ func (m *Manager) wrapWebSocket(w http.ResponseWriter, r *http.Request, site mod
 		}
 		attachFingerprint(r, &e)
 		publishEvent(state.sink, &e)
+		state.eventID.Store(&e.ID)
 		return block
 	}
 	return ws

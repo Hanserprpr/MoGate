@@ -172,7 +172,7 @@ func TestEventDetailFiltersAndOverview(t *testing.T) {
 	}
 	o, err := s.Overview(now.Add(-time.Hour))
 	check(t, err)
-	if o.KPI != (model.KPI{TotalRequests: 2, BlockedRequests: 1, UniqueAttackIPs: 1, ActiveBans: 1, BlockRate: 50, AvgLatencyMS: 2}) ||
+	if o.KPI.MinuteAt.IsZero() || o.KPI != (model.KPI{MinuteAt: o.KPI.MinuteAt, TotalRequests: 2, BlockedRequests: 1, UniqueAttackIPs: 1, ActiveBans: 1, BlockRate: 50, AvgLatencyMS: 2}) ||
 		len(o.TopIPs) != 1 || !o.TopIPs[0].Banned || !o.TopIPs[0].LastSeen.Equal(now) || len(o.TopPaths) != 1 || o.TopPaths[0].Path != "/login" || o.TopPaths[0].Count != 2 ||
 		len(o.Timeline) == 0 || len(o.AttackTypes) != 1 || o.AttackTypes[0].Count != 2 || len(o.EngineBreakdown) != 1 || len(o.GeoDistribution) != 1 {
 		t.Fatalf("%+v", o)
@@ -300,5 +300,19 @@ func TestRuleRoundTrips(t *testing.T) {
 	check(t, err)
 	if ccList == nil || rules == nil || len(ccList)+len(rules) != 0 {
 		t.Fatal("expected empty arrays")
+	}
+}
+
+func TestMinuteQPSScope(t *testing.T) {
+	s := openStore(t, t.TempDir())
+	now := time.Now().UTC().Truncate(time.Minute)
+	for i, n := range []int{600, 3, 120} {
+		_, err := s.db.Exec("INSERT INTO metric_buckets(minute,site_id,requests,blocked,latency_ns) VALUES(?,?,?,0,0)", now.Add(-time.Duration(i)*time.Minute).Unix(), "site-1", n)
+		check(t, err)
+	}
+	o, err := s.Overview(now.Add(-time.Hour))
+	check(t, err)
+	if !o.KPI.MinuteAt.Equal(now.Add(-time.Minute)) || o.KPI.MinuteQPS != .05 || o.KPI.PeakMinuteQPS != 2 {
+		t.Fatal(o.KPI)
 	}
 }

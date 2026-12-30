@@ -379,6 +379,10 @@ func (s *scan) inspectURL(f field) {
 // A missing match location cannot justify ignoring another field. Check every
 // value, allowing only inert routing/transport metadata alongside the proof.
 func (a *Adapter) VerifyCorazaFP(r *http.Request, ids []int) bool {
+	return a.verifyCorazaFP(r, ids, field{})
+}
+
+func (a *Adapter) verifyCorazaFP(r *http.Request, ids []int, text field) bool {
 	c := a.Config()
 	if !c.Enabled || !c.VerifyCorazaFP || len(ids) == 0 {
 		return false
@@ -412,6 +416,10 @@ func (a *Adapter) VerifyCorazaFP(r *http.Request, ids []int) bool {
 	full.Threshold = min(c.Threshold, 50)
 	s := scan{cfg: full}
 	safe := true
+	bound := text.Location == ""
+	if !bound {
+		s.protocol(r)
+	}
 	var payload, urlProof, tagProof, unionProof, scriptProof bool
 	complete := extract(r, func(f field) {
 		// Extraction must finish for body replay. Once any field vetoes
@@ -465,12 +473,22 @@ func (a *Adapter) VerifyCorazaFP(r *http.Request, ids []int) bool {
 		if f.Location == "path" && route.MatchString(v) || f.Location == "header" && transportHeader(f.Name, v) {
 			return
 		}
+		// Only the independently bound canonical argument may use the
+		// Unicode proof. All alternate views and other fields retain vetoes.
+		if text.Location != "" && f.Location == text.Location && f.Name == text.Name && v == text.Value {
+			safe = !bound
+			bound, payload = true, true
+			return
+		}
 		if sql && !VerifySafe942100(v) || cmd && !VerifySafe932236(f.Name, v) {
 			safe = false
 			return
 		}
 		payload = payload || f.Location != "header"
 	})
+	if !bound || text.Location != "" && s.signals != 0 {
+		return false
+	}
 	return complete && safe && (!script || scriptProof) && (!union || unionProof) && (!sql && !cmd || payload) && (!remote || urlProof) && (!tags || tagProof)
 }
 

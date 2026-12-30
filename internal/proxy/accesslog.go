@@ -21,10 +21,13 @@ import (
 	"sync/atomic"
 	"time"
 
+	"mogate/internal/engine/geoip"
 	"mogate/internal/model"
 )
 
 type AccessEntry struct {
+	EventID        string `json:"event_id,omitempty"`
+	Country        string `json:"country,omitempty"`
 	path, originID string
 	Time           time.Time `json:"time"`
 	ID             string    `json:"id"`
@@ -47,6 +50,9 @@ type AccessEntry struct {
 }
 
 type AccessPage struct {
+	cursors     []string
+	Windowed    bool          `json:"windowed,omitempty"`
+	Next        string        `json:"next_cursor,omitempty"`
 	Items       []AccessEntry `json:"items"`
 	Dropped     uint64        `json:"dropped"`
 	WriteErrors uint64        `json:"write_errors"`
@@ -159,6 +165,9 @@ func (a *accessLog) record(target *route, s *requestState, code int, sent, recei
 		Protocol: req.Proto, Status: code, Sent: sent, Received: received, DurationMS: float64(time.Since(s.start)) / 1e6,
 		Origin: s.upstream, OriginMS: float64(s.upstreamTime) / 1e6, Attempts: s.attempts, Cache: s.cache,
 		Blocked: s.blocked, UserAgent: strings.Clone(clip(req.UserAgent(), 512))}
+	if id := s.eventID.Load(); id != nil {
+		entry.EventID = *id
+	}
 	item := logItem{dir: accessDir(target.dataDir, target.site.ID), cfg: *target.site.Web.AccessLog, entry: entry}
 	a.submit(item)
 }
@@ -446,14 +455,14 @@ func (a *accessLog) write() {
 
 // Recent-window queries avoid unbounded scans of an active log. Older
 // segments are available to local log collectors as newline-delimited JSON.
-func (m *Manager) AccessLogs(ctx context.Context, dataDir, siteID, query string, status, limit int) (AccessPage, error) {
-	return m.readAccessLogs(ctx, dataDir, siteID, query, status, limit, false)
+func (m *Manager) AccessLogs(ctx context.Context, dataDir, siteID, query string, status, limit int, window ...model.LogWindow) (AccessPage, error) {
+	return m.readAccessLogs(ctx, dataDir, siteID, query, status, limit, false, window...)
 }
 
 // RemoteAccessLogs filters the redacted records, not the original query
 // strings. A search must not reveal whether a hidden parameter was present.
-func (m *Manager) RemoteAccessLogs(ctx context.Context, dataDir, siteID, query string, status, limit int) (AccessPage, error) {
-	return m.readAccessLogs(ctx, dataDir, siteID, query, status, limit, true)
+func (m *Manager) RemoteAccessLogs(ctx context.Context, dataDir, siteID, query string, status, limit int, window ...model.LogWindow) (AccessPage, error) {
+	return m.readAccessLogs(ctx, dataDir, siteID, query, status, limit, true, window...)
 }
 
 func (e *AccessEntry) RedactRemote() {
@@ -462,9 +471,16 @@ func (e *AccessEntry) RedactRemote() {
 	e.Line, e.UserAgent = "", ""
 }
 
-func (m *Manager) readAccessLogs(ctx context.Context, dataDir, siteID, query string, status, limit int, remote bool) (AccessPage, error) {
+func (m *Manager) readAccessLogs(ctx context.Context, dataDir, siteID, query string, status, limit int, remote bool, windows ...model.LogWindow) (AccessPage, error) {
 	a := &m.access
-	page := AccessPage{Items: []AccessEntry{}}
+	page := AccessPage{Items: []AccessEntry{}, Windowed: true}
+	var window model.LogWindow
+	if len(windows) > 0 {
+		window = windows[0]
+	}
+	if !ValidLogWindow(window) {
+		return page, errors.New("invalid log window")
+	}
 	var barrier chan struct{}
 	a.mu.Lock()
 	if a.queue != nil && !a.closed {
@@ -491,14 +507,24 @@ func (m *Manager) readAccessLogs(ctx context.Context, dataDir, siteID, query str
 	}
 	query = strings.ToLower(query)
 	budget := int64(8 << 20)
-	for _, path := range files {
+
+	// The cursor is a position within a segment, never a user-provided path.
+	// Appends and rotation do not shift the next page. Re-read the boundary
+	// line if an 8 MiB scan stops in the middle of a JSON record.
+	name, off, _ := strings.Cut(window.Cursor, ":")
+	offset, _ := strconv.ParseInt(off, 10, 64)
+	if name != "" {
+		i := slices.IndexFunc(files, func(path string) bool { return filepath.Base(path) == name })
+		if i < 0 {
+			return page, errors.New("访问日志已轮转过期，请重新查询")
+		}
+		files = files[i:]
+	}
+	for index, path := range files {
 		if err := ctx.Err(); err != nil {
 			return page, err
 		}
 		f, err := os.Open(path)
-		if errors.Is(err, fs.ErrNotExist) {
-			continue
-		}
 		if err != nil {
 			return page, err
 		}
@@ -507,15 +533,36 @@ func (m *Manager) readAccessLogs(ctx context.Context, dataDir, siteID, query str
 			f.Close()
 			return page, err
 		}
-		start := max(int64(0), info.Size()-budget)
-		buf, err := io.ReadAll(io.NewSectionReader(f, start, info.Size()-start))
+		stop := info.Size()
+		if index == 0 && name != "" && offset >= 0 {
+			if offset > stop {
+				f.Close()
+				return page, errors.New("访问日志已变更，请重新查询")
+			}
+			stop = offset
+		}
+		start := max(int64(0), stop-budget)
+		buf, err := io.ReadAll(io.NewSectionReader(f, start, stop-start))
 		f.Close()
 		if err != nil {
 			return page, err
 		}
 		budget -= int64(len(buf))
+		cursor := func(pos int64) string { return filepath.Base(path) + ":" + strconv.FormatInt(pos, 10) }
 		for len(buf) > 0 {
+			if err := ctx.Err(); err != nil {
+				return page, err
+			}
+			before := start + int64(len(buf))
 			end := bytes.LastIndexByte(buf, '\n')
+			if end < 0 && start > 0 {
+				if before == stop && budget == 0 && stop-start == 8<<20 {
+					return page, errors.New("访问日志单行过长")
+				}
+				page.Next = cursor(before)
+				page.Limited = true
+				return page, nil
+			}
 			line := buf[end+1:]
 			if end < 0 {
 				buf = nil
@@ -532,19 +579,53 @@ func (m *Manager) readAccessLogs(ctx context.Context, dataDir, siteID, query str
 			if remote {
 				e.RedactRemote()
 			}
-			if query != "" && !strings.Contains(strings.ToLower(e.IP+" "+e.Host+" "+e.URI+" "+e.Method+" "+e.Origin+" "+e.ID), query) {
+			if window.Start != 0 && e.Time.UnixNano() < window.Start || window.End != 0 && e.Time.UnixNano() > window.End ||
+				window.Method != "" && window.Method != e.Method || window.EventID != "" && window.EventID != e.EventID {
+				continue
+			}
+			if query != "" && !strings.Contains(strings.ToLower(e.IP+" "+e.Host+" "+e.URI+" "+e.Method+" "+e.Origin+" "+e.ID+" "+e.EventID), query) {
+				continue
+			}
+			if e.IP != "" {
+				e.Country, _ = geoip.Lookup(e.IP)
+			} else {
+				e.Country = "ZZ"
+			}
+			if window.Country != "" && e.Country != window.Country {
 				continue
 			}
 			if len(page.Items) >= limit {
+				page.Next = cursor(before)
 				page.Limited = true
 				return page, nil
 			}
+			page.cursors = append(page.cursors, cursor(before))
 			page.Items = append(page.Items, e)
 		}
-		if budget <= 0 {
+		if budget <= 0 && index+1 < len(files) {
+			page.Next = filepath.Base(files[index+1]) + ":-1"
 			page.Limited = true
 			break
 		}
 	}
 	return page, nil
+}
+
+func ValidLogWindow(w model.LogWindow) bool {
+	if len(w.Country) > 16 || len(w.Method) > 64 || len(w.EventID) > 256 || w.Start != 0 && w.End != 0 && w.Start > w.End {
+		return false
+	}
+	if w.Cursor == "" {
+		return true
+	}
+	name, pos, _ := strings.Cut(w.Cursor, ":")
+	n, err := strconv.ParseInt(pos, 10, 64)
+	return segmentName.MatchString(name) && err == nil && n >= -1 && len(pos) <= 20
+}
+
+// Preserve a continuation when a remote report hits its byte budget.
+func (p *AccessPage) Trim(n int) {
+	p.Next = p.cursors[n]
+	p.Items = p.Items[:n]
+	p.Limited = true
 }

@@ -133,6 +133,9 @@ export interface Overview {
     unique_attack_ips: number
     active_bans: number
     qps: number
+    minute_qps?: number
+    peak_minute_qps?: number
+    minute_at?: string
     block_rate: number
     avg_latency_ms: number
   }
@@ -140,7 +143,7 @@ export interface Overview {
   attack_types: { type: string; count: number }[] | null
   engine_breakdown: { engine: string; label: string; count: number }[] | null
   top_ips: { ip: string; country: string; city: string; count: number; last_seen: string; banned: boolean }[] | null
-  top_paths: { site_name: string; path: string; count: number }[] | null
+  top_paths: { site_id: string; site_name: string; path: string; count: number }[] | null
   geo_distribution: { code: string; name: string; count: number }[] | null
 }
 
@@ -492,6 +495,7 @@ export interface AttackEventDetail extends AttackEvent {
 }
 
 export interface EventPage {
+  watermark?: number
   items: AttackEvent[] | null
   total: number
   page: number

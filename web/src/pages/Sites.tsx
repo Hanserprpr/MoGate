@@ -122,7 +122,9 @@ export default function Sites() {
   const nodes = useFleet().data?.items ?? []
   const [nodeId, setNodeId] = useState('')
   const trafficNode = nodeId === '*' ? '' : nodeId
-  const q = useQuery<{ items: Site[] | null }>('/sites' + qs({ traffic_node_id: trafficNode }), { interval: 30_000, resetOnChange: true })
+  const q = useQuery<{ items: Site[] | null }>('/sites' + qs({ traffic_node_id: trafficNode }), {
+    interval: 30_000, resetOnChange: true, retryOnTimeoutMs: 5_000,
+  })
   const sites = q.data?.items ?? []
   const names = new Map(nodes.map((n) => [n.id, n.name || n.id]))
   // 节点列表暂不可用时，仍可按已有部署 ID 筛选站点。
@@ -165,6 +167,14 @@ export default function Sites() {
     </WriteOnly>
   )
   const { reload } = q
+  useEffect(() => {
+    if (q.data && !q.error) return
+    const resume = () => {
+      if (document.visibilityState === 'visible') void reload()
+    }
+    document.addEventListener('visibilitychange', resume)
+    return () => document.removeEventListener('visibilitychange', resume)
+  }, [q.data, q.error, reload])
   const created = () => {
     clearFilters()
     if (nodeId) setNodeId('')
@@ -256,7 +266,12 @@ export default function Sites() {
         />
       </div>}
 
-      <Async q={q} skeleton={<div className="grid gap-4 lg:grid-cols-2 2xl:grid-cols-3">{[0, 1, 2].map((i) => <Skeleton key={i} className="h-96" />)}</div>}>
+      <Async q={q} skeleton={
+        <div role="status" className="space-y-3">
+          <p className="text-[13px] text-ink-2">正在读取防护站点…</p>
+          <div className="grid gap-4 lg:grid-cols-2 2xl:grid-cols-3">{[0, 1, 2].map((i) => <Skeleton key={i} className="h-96" />)}</div>
+        </div>
+      }>
         {() =>
           kind === 'stream' ? (
             <StreamPanel sites={streams} nodeLabel={nodeLabel} runtime={setRuntime} edit={setStreamForm} remove={remove} />

@@ -82,9 +82,9 @@ export function StatusBar({ d, sites, localOnly, rangeLabel, onGuide }: StatusBa
       </div>
       <div className="flex flex-wrap items-center gap-x-6 gap-y-3 max-sm:w-full">
         <dl className="flex items-center gap-6 max-sm:w-full max-sm:justify-between max-sm:border-b max-sm:border-line max-sm:pb-3">
-          <Metric label="实时 QPS">{dec1(live?.qps ?? d.kpi.qps)}</Metric>
+          <Metric label="瞬时 QPS" title="约 2 秒内每秒完成的请求数">{dec1(live?.qps ?? d.kpi.qps)}</Metric>
           <Metric label="实时拦截" unit="次/秒">
-            {dec1(live?.blocked_ps)}
+            {live ? dec1(live.blocked_ps) : '—'}
           </Metric>
           <Metric label="拦截率" title={`${rangeLabel}拦截量占全部请求的比例`}>
             {dec2(d.kpi.block_rate)}%

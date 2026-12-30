@@ -1,7 +1,7 @@
 import { Select } from '../../components/Select'
 import { ClipboardList, RefreshCw } from 'lucide-react'
 import { useState } from 'react'
-import { Async, Badge, Button, Empty, IconButton, Pagination, Panel, SkeletonRows } from '../../components/ui'
+import { Async, Badge, Button, Empty, Field, IconButton, Pagination, Panel, SkeletonRows } from '../../components/ui'
 import { qs } from '../../lib/api'
 import { dateTime } from '../../lib/format'
 import { useDebounced, useQuery } from '../../lib/hooks'
@@ -14,9 +14,15 @@ export function Audit() {
   const [page, setPage] = useState(1)
   const [action, setAction] = useState('')
   const [search, setSearch] = useState('')
+  const [user, setUser] = useState('')
+  const [start, setStart] = useState('')
+  const [end, setEnd] = useState('')
+  const username = useDebounced(user.trim(), 300)
+  const invalid = !!(start && end && Date.parse(start) > Date.parse(end))
   const text = useDebounced(search.trim(), 300)
-  const q = useQuery<AuditPage>(`/system/audit${qs({ page, page_size: SIZE, action, q: text })}`)
-  const filtered = !!(action || text)
+  const q = useQuery<AuditPage>(invalid ? null : `/system/audit${qs({ page, page_size: SIZE, action, q: text, username,
+    start: start ? new Date(start).toISOString() : '', end: end ? new Date(end).toISOString() : '' })}`, { resetOnChange: true })
+  const filtered = !!(action || text || username || start || end)
 
   return (
     <Panel
@@ -55,7 +61,12 @@ export function Audit() {
           ))}
         </Select>
       </div>
-      <Async q={q} skeleton={<div className="p-5"><SkeletonRows /></div>}>
+      <div className="grid gap-3 border-b border-line px-5 py-3 md:grid-cols-3">
+        <Field label="操作人"><input className="input" placeholder="完整用户名" value={user} onChange={e => { setUser(e.target.value); setPage(1) }} /></Field>
+        <Field label="开始时间"><input className="input" type="datetime-local" value={start} onChange={e => { setStart(e.target.value); setPage(1) }} /></Field>
+        <Field label="结束时间" error={invalid ? '结束时间不能早于开始时间' : undefined}><input className="input" type="datetime-local" value={end} onChange={e => { setEnd(e.target.value); setPage(1) }} /></Field>
+      </div>
+      {!invalid && <Async q={q} skeleton={<div className="p-5"><SkeletonRows /></div>}>
         {(d) =>
           d.items?.length ? (
             <>
@@ -119,6 +130,9 @@ export function Audit() {
                   <Button
                     onClick={() => {
                       setSearch('')
+                      setUser('')
+                      setStart('')
+                      setEnd('')
                       setAction('')
                       setPage(1)
                     }}
@@ -132,7 +146,7 @@ export function Audit() {
             </Empty>
           )
         }
-      </Async>
+      </Async>}
     </Panel>
   )
 }

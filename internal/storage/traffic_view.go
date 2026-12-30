@@ -194,6 +194,17 @@ func (s *Store) overviewTraffic(out *model.Overview, since time.Time, nodeID str
 	}
 	out.Timing = totals.summary()
 	k.QPS = scope.qps
+	k.MinuteAt = now.UTC().Truncate(time.Minute).Add(-time.Minute)
+	for _, point := range out.Timeline {
+		if point.Timestamp.After(k.MinuteAt) {
+			continue
+		}
+		rate := float64(point.Requests) / 60
+		if point.Timestamp.Equal(k.MinuteAt) {
+			k.MinuteQPS = rate
+		}
+		k.PeakMinuteQPS = max(k.PeakMinuteQPS, rate)
+	}
 	out.TrafficState = scope.state(k.TotalRequests)
 	if k.TotalRequests > 0 {
 		k.BlockRate = 100 * float64(k.BlockedRequests) / float64(k.TotalRequests)

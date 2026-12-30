@@ -13,6 +13,7 @@ import (
 // A demand is scoped to an assignment, configuration and exact log filter.
 // Runtime subscriptions renew while the drawer is open; logs are one-shot.
 type runtimeKey struct {
+	model.LogWindow
 	node, site    string
 	stamp         int64
 	logs          bool
@@ -95,7 +96,7 @@ func (s *Server) runtimeQueries(node string, capable bool, now time.Time) []mode
 		}
 		e.sent = now
 		e.requestID = model.NewID("runtime")
-		queries = append(queries, model.FleetRuntimeQuery{ID: e.requestID, SiteID: k.site, Logs: k.logs, Keyword: k.keyword, Status: k.status, Limit: k.limit})
+		queries = append(queries, model.FleetRuntimeQuery{ID: e.requestID, SiteID: k.site, Logs: k.logs, Keyword: k.keyword, Status: k.status, Limit: k.limit, LogWindow: k.LogWindow})
 	}
 	return queries
 }
@@ -117,7 +118,7 @@ func (s *Server) remoteRuntime(site model.Site, q model.FleetRuntimeQuery, refre
 	reg.mu.Lock()
 	defer reg.mu.Unlock()
 	reg.prune(now)
-	k := runtimeKey{node: n.ID, site: site.ID, stamp: site.UpdatedAt.UnixNano(), logs: q.Logs, keyword: q.Keyword, status: q.Status, limit: q.Limit}
+	k := runtimeKey{node: n.ID, site: site.ID, stamp: site.UpdatedAt.UnixNano(), logs: q.Logs, keyword: q.Keyword, status: q.Status, limit: q.Limit, LogWindow: q.LogWindow}
 	e := reg.entries[k]
 	if n.LastSeenAt == nil || now.Sub(*n.LastSeenAt) > 45*time.Second {
 		meta.Status, meta.State, meta.Message = "offline", "offline", "节点离线，请检查节点服务与主控连接。"
@@ -183,6 +184,11 @@ func (s *Server) remoteRuntime(site model.Site, q model.FleetRuntimeQuery, refre
 		meta.State, meta.Message = "stale", "报告已过期或策略版本与主控不一致。"
 	}
 	if q.Logs {
+		if q.LogWindow != (model.LogWindow{}) && !res.Logs.Windowed {
+			meta.State = "unsupported"
+			meta.Message = "节点不支持访问日志分页和高级筛选，请先升级节点。"
+			return view, nil
+		}
 		return remoteLogView{Remote: meta, AccessPage: res.Logs}, nil
 	}
 	view.runtimeMetrics = res.Metrics

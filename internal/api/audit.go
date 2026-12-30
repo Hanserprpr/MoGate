@@ -24,7 +24,11 @@ func (s *Server) audit(r *http.Request) (any, error) {
 			*dst = n
 		}
 	}
-	return s.Store.AuditLogs(page, size, q.Get("action"), q.Get("q"))
+	start, end, err := logRange(r)
+	if err != nil {
+		return nil, err
+	}
+	return s.Store.AuditRange(page, size, q.Get("action"), q.Get("q"), q.Get("username"), start, end)
 }
 
 // These keys are part of the audit filter API. Never derive actions from a

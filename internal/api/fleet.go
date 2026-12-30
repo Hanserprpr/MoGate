@@ -833,9 +833,9 @@ func (s *Server) fleetEvents(r *http.Request, node model.FleetNode) (any, error)
 	}
 	for _, e := range req.Events {
 		e.NodeID, e.NodeName = node.ID, node.Name
-		if e.ID = auditLabel(e.ID); e.ID == "" {
-			e.ID = model.NewID("evt")
-		}
+		// EnqueueLive assigns missing IDs after distinguishing legacy samples
+		// from node-side cumulative counts.
+		e.ID = auditLabel(e.ID)
 		if e.Timestamp.IsZero() || !time.Unix(0, e.Timestamp.UnixNano()).Equal(e.Timestamp) {
 			e.Timestamp = time.Now().UTC()
 		}
@@ -860,6 +860,7 @@ func (s *Server) fleetEvents(r *http.Request, node model.FleetNode) (any, error)
 			}
 		}
 		e.Headers = headers
+		e.MaskOriginHeader()
 		s.Telemetry.Publish(e)
 	}
 	return map[string]int{"accepted": len(req.Events)}, nil

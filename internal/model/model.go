@@ -8,7 +8,7 @@ import (
 )
 
 // Version is reported by both the management console and fleet agents.
-const Version = "1.6.5"
+const Version = "1.6.6"
 
 func NewID(prefix string) string { return prefix + "-" + uuid.NewString() }
 
@@ -202,10 +202,11 @@ type AttackSummary struct {
 }
 
 type EventPage struct {
-	Items    []AttackEvent `json:"items"`
-	Total    int64         `json:"total"`
-	Page     int           `json:"page"`
-	PageSize int           `json:"page_size"`
+	Watermark int64         `json:"watermark"`
+	Items     []AttackEvent `json:"items"`
+	Total     int64         `json:"total"`
+	Page      int           `json:"page"`
+	PageSize  int           `json:"page_size"`
 }
 
 type WhitelistRequest struct {
@@ -428,13 +429,16 @@ type MetricsTick struct {
 }
 
 type KPI struct {
-	TotalRequests   int64   `json:"total_requests"`
-	BlockedRequests int64   `json:"blocked_requests"`
-	UniqueAttackIPs int64   `json:"unique_attack_ips"`
-	ActiveBans      int64   `json:"active_bans"`
-	QPS             float64 `json:"qps"`
-	BlockRate       float64 `json:"block_rate"`
-	AvgLatencyMS    float64 `json:"avg_latency_ms"`
+	MinuteQPS       float64   `json:"minute_qps"`
+	PeakMinuteQPS   float64   `json:"peak_minute_qps"`
+	MinuteAt        time.Time `json:"minute_at"`
+	TotalRequests   int64     `json:"total_requests"`
+	BlockedRequests int64     `json:"blocked_requests"`
+	UniqueAttackIPs int64     `json:"unique_attack_ips"`
+	ActiveBans      int64     `json:"active_bans"`
+	QPS             float64   `json:"qps"`
+	BlockRate       float64   `json:"block_rate"`
+	AvgLatencyMS    float64   `json:"avg_latency_ms"`
 }
 
 type Bucket struct {
@@ -464,6 +468,7 @@ type TopIP struct {
 }
 
 type TopPath struct {
+	SiteID   string `json:"site_id"`
 	SiteName string `json:"site_name"`
 	Path     string `json:"path"`
 	Count    int64  `json:"count"`
@@ -542,6 +547,11 @@ func (e AttackEvent) Summary() AttackSummary {
 }
 
 type EventFilter struct {
+	After, Through                                    int64
+	Country, Method, RuleID, Path, JA3, JA4, ID       string
+	Status                                            int
+	MinLatency                                        float64
+	Ascending                                         bool
 	Page, PageSize                                    int
 	Engine, AttackType, Action, IP, SiteID, NodeID, Q string
 	Start, End                                        time.Time

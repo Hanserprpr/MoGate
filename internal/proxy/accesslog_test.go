@@ -105,3 +105,69 @@ func TestWebAccessLogRestartAndErrorStatus(t *testing.T) {
 		t.Fatal(page, err)
 	}
 }
+
+func TestAccessWindowPagination(t *testing.T) {
+	dir := t.TempDir()
+	m := new(Manager)
+	folder := accessDir(dir, "site")
+	if err := os.MkdirAll(folder, 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(folder, "2026-01-01-0000000000000000001.jsonl")
+	appendRow := func(id string) {
+		f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		if err := json.NewEncoder(f).Encode(AccessEntry{ID: id, IP: "127.0.0.1", Method: "GET", URI: "/path?sample=1", Status: 200, Time: time.Unix(200, 0), Line: "sample", UserAgent: "sample"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, id := range []string{"a", "b", "c", "d"} {
+		appendRow(id)
+	}
+	w := model.LogWindow{Start: time.Unix(199, 0).UnixNano(), Country: "LOCAL", Method: "GET"}
+	first, err := m.RemoteAccessLogs(t.Context(), dir, "site", "", 200, 2, w)
+	if err != nil || first.Next == "" || len(first.Items) != 2 || first.Items[0].ID != "d" || first.Items[0].URI != "/path" {
+		t.Fatal(first, err)
+	}
+	appendRow("e")
+	w.Cursor = first.Next
+	second, err := m.AccessLogs(t.Context(), dir, "site", "", 0, 2, w)
+	if err != nil || len(second.Items) != 2 || second.Items[0].ID != "b" || second.Items[1].ID != "a" || second.Next != "" {
+		t.Fatal(second, err)
+	}
+	first.Trim(1)
+	w.Cursor = first.Next
+	next, err := m.RemoteAccessLogs(t.Context(), dir, "site", "", 0, 1, w)
+	if err != nil || len(next.Items) != 1 || next.Items[0].ID != "c" {
+		t.Fatal(next, err)
+	}
+	for _, w := range []model.LogWindow{{Country: "CN"}, {Method: "POST"}, {Start: time.Unix(210, 0).UnixNano()}, {End: time.Unix(199, 0).UnixNano()}} {
+		page, err := m.AccessLogs(t.Context(), dir, "site", "", 0, 3, w)
+		if err != nil || len(page.Items) > 0 {
+			t.Fatal(page, err)
+		}
+	}
+	if err := os.WriteFile(path, []byte("{\"id\":\"old\"}\n"+strings.Repeat("{\"id\":\"new\"}\n", 650000)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	page, err := m.AccessLogs(t.Context(), dir, "site", "old", 0, 1)
+	if err != nil || len(page.Items) != 0 || page.Next == "" {
+		t.Fatal(page, err)
+	}
+	page, err = m.AccessLogs(t.Context(), dir, "site", "old", 0, 1, model.LogWindow{Cursor: page.Next})
+	if err != nil || len(page.Items) != 1 || page.Items[0].ID != "old" {
+		t.Fatal(page, err)
+	}
+}
+
+func TestOriginHeaderMaskedAtCapture(t *testing.T) {
+	req, _ := http.NewRequest("GET", "http://sample.test/", nil)
+	req.Header.Set("X-Origin-Verify", "sensitive")
+	var event model.AttackEvent
+	if err := snapshot(req, &event, false); err != nil || strings.Contains(event.RawRequest, "sensitive") || event.Headers["X-Origin-Verify"] != "[redacted]" || req.Header.Get("X-Origin-Verify") != "sensitive" {
+		t.Fatal("origin header not isolated")
+	}
+}

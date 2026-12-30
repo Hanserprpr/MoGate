@@ -31,9 +31,15 @@ type DocumentMatch struct {
 // atomically. Verify is required, including when Display is provided.
 // Optional checks never expand the scope of the other callbacks.
 type DocumentChecks struct {
+	// JSONNames independently checks the original request and binds the complete
+	// list of flattened argument names. It cannot authorize other rule classes.
+	JSONNames    func(model.Site, *http.Request, []string) bool
 	Verify       func(model.Site, *http.Request, []DocumentMatch) bool
 	Aggregate    func(string) bool
 	CanonicalXML bool
+	// UnicodeText receives the original value only after proving an isolated
+	// 942100 match on a lossy transformation of that argument.
+	UnicodeText func(model.Site, *http.Request, string, string) bool
 	// Display independently verifies the complete numeric presentation and
 	// rescans the original request. Verify never receives display evidence.
 	Display func(model.Site, *http.Request, []DocumentMatch) bool
@@ -107,6 +113,14 @@ func (verify *DocumentChecks) review(tx types.Transaction, site model.Site, r *h
 		node = documentXMLNode(ct, body, v, display)
 		if node == nil {
 			return false
+		}
+	}
+	if verify.JSONNames != nil && !display && !site.MergedPlain && !site.CRSOverride.Enabled &&
+		v.RequestBodyProcessor().Get() == "JSON" && documentCarrier(ct, body, v) {
+		if names := projectedNames(tx.ID(), rules, v); len(names) > 0 {
+			request := r.Clone(r.Context())
+			request.Body = io.NopCloser(bytes.NewReader(body))
+			return verify.JSONNames(site, request, names)
 		}
 	}
 	matches := documentContributions(tx.ID(), rules, v, node, display)

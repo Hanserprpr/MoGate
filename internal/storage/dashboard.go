@@ -53,14 +53,14 @@ func (s *Store) OverviewForNode(since time.Time, nodeID string) (model.Overview,
 	if err != nil {
 		return out, err
 	}
-	out.TopPaths, err = queryRows(s, `SELECT site_name,substr(uri,1,instr(uri||'?','?')-1),SUM(repeat_count)`+from+` GROUP BY site_id,2 ORDER BY 3 DESC,1,2 LIMIT 10`, func(rows *sql.Rows, p *model.TopPath) error {
-		return rows.Scan(&p.SiteName, &p.Path, &p.Count)
+	out.TopPaths, err = queryRows(s, `SELECT site_id, site_name,substr(uri,1,instr(uri||'?','?')-1),SUM(repeat_count)`+from+` GROUP BY site_id,3 ORDER BY 4 DESC,2,3 LIMIT 10`, func(rows *sql.Rows, p *model.TopPath) error {
+		return rows.Scan(&p.SiteID, &p.SiteName, &p.Path, &p.Count)
 	}, args...)
 	if err != nil {
 		return out, err
 	}
-	out.GeoDistribution, err = queryRows(s, `SELECT country,SUM(repeat_count)`+from+` AND country<>''
-        GROUP BY country ORDER BY 2 DESC,1`, func(rows *sql.Rows, g *model.Geo) error {
+	out.GeoDistribution, err = queryRows(s, `SELECT COALESCE(NULLIF(upper(country),''),'ZZ'),SUM(repeat_count)`+from+`
+        GROUP BY 1 ORDER BY 2 DESC,1`, func(rows *sql.Rows, g *model.Geo) error {
 		if err := rows.Scan(&g.Code, &g.Count); err != nil {
 			return err
 		}

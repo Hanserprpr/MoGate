@@ -1,5 +1,5 @@
 import { Select } from '../components/Select'
-import { ArrowDown, ArrowUp, ChevronRight, Crosshair, RotateCw, ScrollText, Server, SlidersHorizontal, X } from 'lucide-react'
+import { ArrowDown, ArrowUp, ChevronRight, Crosshair, Download, RotateCw, ScrollText, Server, SlidersHorizontal, X } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import '../styles/events-next.css'
 import { useSearchParams } from 'react-router-dom'
@@ -10,7 +10,10 @@ import { useFleet } from '../components/Layout'
 import { useSites } from '../components/SiteSelect'
 import { Async, Badge, Button, cx, Empty, Field, Pagination, SkeletonRows } from '../components/ui'
 import { WriteOnly } from '../lib/access'
-import { qs } from '../lib/api'
+import { COUNTRIES } from '../lib/countries'
+import { toast } from '../lib/toast'
+import { saveLines } from '../lib/logs'
+import { api, errorText, qs } from '../lib/api'
 import { dateTime, dec1, int, shortDateTime } from '../lib/format'
 import { useQuery } from '../lib/hooks'
 import { useLive } from '../lib/live'
@@ -18,7 +21,11 @@ import { ACTION_KEYS, actionMeta, ATTACK_TYPES, attackLabel, ENGINES } from '../
 import { RANGES, rangeStart } from '../lib/timeline'
 import type { EventPage, Range } from '../lib/types'
 
-const FILTERS = ['q', 'engine', 'attack_type', 'action', 'ip', 'site_id', 'node_id', 'range', 'start', 'end']
+const extraFields = [
+  ['状态码', 'status', '如 403'], ['规则 ID', 'rule_id', '精确匹配'], ['请求路径', 'path', '不含查询串'],
+  ['最小耗时（ms）', 'min_latency_ms', '如 100'], ['JA3', 'ja3_hash', '完整指纹'], ['JA4', 'ja4', '完整指纹'],
+] as const
+const FILTERS = ['country', 'method', ...extraFields.map(([,key]) => key), 'q', 'engine', 'attack_type', 'action', 'ip', 'site_id', 'node_id', 'range', 'start', 'end']
 
 const toIso = (local: string) => {
   const d = new Date(local)
@@ -44,6 +51,10 @@ export default function Events() {
     return `/events${qs({
       page,
       page_size: size,
+      order: ascending ? 'asc' : 'desc',
+      country: get('country'),
+      method: get('method'),
+      ...Object.fromEntries(extraFields.map(([,key]) => [key, get(key)])),
       engine: get('engine'),
       attack_type: get('attack_type'),
       action: get('action'),
@@ -54,7 +65,7 @@ export default function Events() {
       start: range ? start : '',
       end,
     })}`
-  }, [filterKey, page, size, stamp])
+  }, [filterKey, page, size, stamp, ascending])
   const badTime = range === 'custom' && Date.parse(get('start')) > Date.parse(get('end'))
   const q = useQuery<EventPage>(badTime ? null : path, { resetOnChange: true })
   const updatedAt = useMemo(() => q.data ? new Date().toLocaleTimeString('zh-CN', { hour12: false }) : '', [q.data])
@@ -64,7 +75,7 @@ export default function Events() {
       (prev) => {
         const next = new URLSearchParams(prev)
         for (const [k, v] of Object.entries(changes)) v ? next.set(k, v) : next.delete(k)
-        if (!('page' in changes) && !('event' in changes) && !('page_order' in changes)) next.delete('page')
+        if (!('page' in changes) && !('event' in changes)) next.delete('page')
         return next
       },
       { replace: opts?.replace ?? true },
@@ -78,15 +89,63 @@ export default function Events() {
 
   // 列表不自动插入新行，避免正在查看的内容移位；只提示有新事件
   const live = useLive((s) => s.events)
-  const newest = live.find((e) => !nodeId || (e.node_id || 'local') === nodeId)?.id
+  const newest = live[0]?.id
   const counts = useMemo(() => new Map(live.map((e) => [e.id, e.repeat_count ?? 1])), [live])
-  const seen = useRef(newest)
+  // SSE summaries omit payloads and User-Agent. Confirm new matches against
+  // the same server filter, coalescing bursts into one query by insertion order.
   const [arrived, setArrived] = useState(0)
+  const latest = useRef(newest)
+  latest.current = newest
+  const last = useRef(newest)
   useEffect(() => {
-    if (newest && newest !== seen.current) setArrived((n) => n + 1)
-    seen.current = newest
-  }, [newest])
-  useEffect(() => setArrived(0), [q.data])
+    setArrived(0)
+    last.current = newest
+    if (!q.data || badTime) return
+    const query = new URLSearchParams(path.split('?')[1])
+    if (q.data.watermark === undefined) return
+    query.set('after', String(q.data.watermark))
+    query.set('page', '1')
+    query.set('page_size', '1')
+    const ctl = new AbortController()
+    let pending = false
+    const timer = setInterval(async () => {
+      const id = latest.current
+      if (pending || !id || id === last.current || document.hidden) return
+      pending = true
+      try {
+        const data = await api.get<EventPage>('/events?' + query, ctl.signal)
+        if (!ctl.signal.aborted) {
+          last.current = id
+          setArrived(data.total)
+        }
+      } catch { /* Retry on the next tick without moving the list. */ }
+      finally { pending = false }
+    }, 3000)
+    return () => { clearInterval(timer); ctl.abort() }
+  }, [path, q.data, badTime])
+  const [exporting, setExporting] = useState(false)
+  const exportRows = async () => {
+    if (!q.data || exporting) return
+    const query = new URLSearchParams(path.split('?')[1])
+    query.set('page_size', '500')
+    if (q.data.watermark) query.set('through', String(q.data.watermark))
+    setExporting(true)
+    try {
+      const rows = new Map<string, NonNullable<EventPage['items']>[number]>()
+      for (let page = 1; page <= 20; page++) {
+        query.set('page', String(page))
+        const data = await api.get<EventPage>('/events?' + query)
+        if (data.total > 10000) throw new Error('超过 10,000 条，请缩小时间范围后导出')
+        for (const row of data.items ?? []) rows.set(row.id, row)
+        if (page * 500 >= data.total) {
+          if (rows.size !== data.total) throw new Error('数据已变化，请刷新后重新导出')
+          saveLines('events', [...rows.values()])
+          break
+        }
+      }
+    } catch (err) { toast.error(errorText(err)) }
+    finally { setExporting(false) }
+  }
 
   const active = FILTERS.some((k) => get(k))
   const [reset, setReset] = useState(0)
@@ -104,16 +163,21 @@ export default function Events() {
             {q.data && !badTime && <span>共 <strong className="num text-ink">{int(q.data.total)}</strong> 条</span>}
             {badTime ? '请调整查询范围' : q.loading ? '正在查询…' : arrived > 0 ? <span className="text-accent-text">收到 {arrived} 条新事件</span> : updatedAt && `更新于 ${updatedAt}`}
           </span>
+          <Button small icon={Download} disabled={!q.data?.total || badTime || q.loading} loading={exporting}
+            title="导出筛选范围内的事件摘要，最多 10,000 条 JSONL" onClick={exportRows}>导出筛选结果</Button>
           <Button small variant="ghost" icon={ascending ? ArrowUp : ArrowDown} aria-pressed={ascending}
-            title="仅调整当前页的时间顺序" onClick={() => update({ page_order: ascending ? '' : 'asc' })}>
-            {ascending ? '本页最早优先' : '本页最新优先'}
+            title="按全部筛选结果的时间排序" onClick={() => update({ page_order: ascending ? '' : 'asc' })}>
+            {ascending ? '最早优先' : '最新优先'}
           </Button>
           {active && (
             <Button small variant="ghost" icon={X} onClick={clear}>
               清除筛选
             </Button>
           )}
-          <Button small icon={RotateCw} disabled={badTime || q.loading} loading={!badTime && q.loading && !!q.data} onClick={refresh}>
+          <Button small icon={RotateCw} disabled={badTime || q.loading} loading={!badTime && q.loading && !!q.data} onClick={() => {
+            if (arrived && (page !== 1 || ascending)) update({page: '', page_order: ''})
+            else refresh()
+          }}>
             {arrived > 0 ? '显示新事件' : '刷新'}
           </Button>
           <Select aria-label="每页条数" disabled={badTime} className="w-auto! py-0.5! text-[13px] md:min-h-7" value={size} onValue={(choice) => update({ size: choice })}>
@@ -133,7 +197,7 @@ export default function Events() {
           }
         >
           {(d) => {
-            const items = ascending ? [...(d.items ?? [])].reverse() : d.items ?? []
+            const items = d.items ?? []
             if (!items.length)
               return d.total > 0 ? (
                 <Empty icon={ScrollText} title="这一页没有数据" action={<Button onClick={() => update({ page: '' })}>回到第一页</Button>} />
@@ -159,7 +223,7 @@ export default function Events() {
             return (
               <>
                 <table className={cx('tbl events-table table-fixed transition-opacity', q.loading && 'opacity-70')}>
-                  <caption className="sr-only">攻击事件，本页按时间{ascending ? '升序' : '降序'}</caption>
+                  <caption className="sr-only">攻击事件，按时间{ascending ? '升序' : '降序'}</caption>
                   <thead>
                     <tr>
                       <th scope="col" className="w-25">时间</th>
@@ -222,7 +286,7 @@ export default function Events() {
                         <td className="events-action">
                           <span className="flex items-center justify-between gap-1">
                             <span className="grid justify-items-start gap-1">
-                              <ActionTag action={e.action} />
+                              <span className="flex items-center gap-1"><ActionTag action={e.action} />{e.status_code > 0 && <span className="num text-xs">{e.status_code}</span>}</span>
                               <span className="num text-xs text-ink-2">{dec1(e.latency_ms)} ms</span>
                             </span>
                             <ChevronRight size={15} className="text-ink-3" aria-hidden />
@@ -255,12 +319,14 @@ function Filters({ get, update, badTime, reset }: {
   const showNodes = nodes.length > 0 || !!get('node_id')
   const range = get('range')
   const advanced: [string, string, [string, string][]][] = [
-    ['引擎', 'engine', Object.entries(ENGINES).map(([k, m]) => [k, m.label])],
+    ['来源国家 / 地区', 'country', COUNTRIES.map(c => [c.code, c.name + ' · ' + c.code])],
+    ['请求方法', 'method', ['GET','POST','PUT','DELETE','PATCH','OPTIONS','HEAD','CONNECT','TRACE'].map(v => [v,v])],
+    ['引擎', 'engine', [['coraza,custom','Coraza 与自定义规则'], ['cc,challenge','CC 与人机验证'], ...Object.entries(ENGINES).map(([k, m]): [string,string] => [k, m.label])]],
     ['攻击类型', 'attack_type', ATTACK_TYPES.map((t) => [t, attackLabel(t)])],
     ['动作', 'action', [...ACTION_KEYS, 'challenged', 'allowed'].map((a) => [a, actionMeta(a).label])],
   ]
   if (showNodes) advanced.push(['来源节点', 'node_id', [['local', '主控本机'], ...nodes.map((n): [string, string] => [n.id, n.name || n.id])]])
-  const active = [['源 IP', 'ip', get('ip')], ...advanced.map(([label, key, options]) =>
+  const active = [['源 IP', 'ip', get('ip')], ...extraFields.map(([label,key]) => [label,key,get(key)]), ...advanced.map(([label, key, options]) =>
     [label, key, options.find(([v]) => v === get(key))?.[1] ?? get(key)]
   )].filter(([,key]) => get(key))
   const select = (label: string, key: string, options: [string, string][]) => (
@@ -307,6 +373,7 @@ function Filters({ get, update, badTime, reset }: {
         <div className={cx('grid grid-cols-2 gap-3', showNodes ? 'lg:grid-cols-5' : 'lg:grid-cols-4')}>
           <TextFilter key={reset} label="源 IP" placeholder="完整 IP 地址" value={get('ip')} onCommit={(v) => update({ ip: v })} mono />
           {advanced.map(([label, key, options]) => select(label, key, options))}
+          {extraFields.map(([label,key,placeholder]) => <TextFilter key={reset + key} label={label} placeholder={placeholder} value={get(key)} onCommit={v => update({ [key]: v })} mono />)}
         </div>
       </div>
       {!expanded && active.length > 0 && (

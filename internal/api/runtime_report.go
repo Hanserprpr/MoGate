@@ -64,7 +64,7 @@ func (s *Server) FleetRuntimeReport(ctx context.Context, q model.FleetRuntimeQue
 	}
 	s.write.Unlock()
 	if q.Logs && out.Failure == "" {
-		page, err := s.proxy.RemoteAccessLogs(ctx, s.Store.DataDir(), site.ID, q.Keyword, q.Status, q.Limit)
+		page, err := s.proxy.RemoteAccessLogs(ctx, s.Store.DataDir(), site.ID, q.Keyword, q.Status, q.Limit, q.LogWindow)
 		if err != nil {
 			out.Failure = "logs"
 		} else {
@@ -81,7 +81,7 @@ func (s *Server) FleetRuntimeReport(ctx context.Context, q model.FleetRuntimeQue
 			return out, nil
 		}
 		if out.Logs != nil && len(out.Logs.Items) > 0 {
-			out.Logs.Items = out.Logs.Items[:len(out.Logs.Items)/2]
+			out.Logs.Trim(len(out.Logs.Items) / 2)
 			out.Logs.Limited = true
 		} else if out.Metrics != nil && len(out.Metrics.Origins) > 0 {
 			out.Metrics.Origins = out.Metrics.Origins[:len(out.Metrics.Origins)/2]

@@ -306,7 +306,7 @@ func (s *state) inspect(verify *fpVerifier, document *DocumentChecks, rules *com
 		// A document cannot explain a header interruption, a partial write,
 		// or an incomplete transaction. Only the phase-2 score can qualify.
 		if err == nil && document != nil && in.RuleID == 949110 && in.Status == http.StatusForbidden &&
-			document.review(tx, site, r, body.data) {
+			(document.review(tx, site, r, body.data) || document.reviewUnicode(tx, site, r, body.data)) {
 			return model.Verdict{}
 		}
 		return verdict(tx, in, except, verify, site, r, body.data)
@@ -546,6 +546,11 @@ func verdict(tx types.Transaction, in *types.Interruption, except func(string) b
 		}
 		if specific {
 			v.MatchedPayload = payload(best, body)
+			// Libinjection may only supply a fingerprint. Record the variable
+			// category, never copy a private argument name or its value to RuleMsg.
+			if id == 942100 && len(best.MatchedDatas()) > 0 {
+				v.RuleMsg += " · " + best.MatchedDatas()[0].Variable().Name()
+			}
 		}
 	}
 	return v
@@ -556,7 +561,7 @@ var externalDTD = regexp.MustCompile(
 		`|<(?:xsd?:(?:include|import)\s(?:[^<>]*\s)?(?:namespace|schemaLocation)|[^<>]*\sxsi:schemaLocation)\s*=\s*` +
 		`(?:"(?:[^"<>]*\s)?|'(?:[^'<>]*\s)?)(?:(?:https?|ftp|file):)?//`)
 
-var sensitive = regexp.MustCompile(`(?i)authorization|cookie|token|password|passwd|passphrase|secret|api[-_]?key|session|credential|csrf|signature|referer|\b(auth|pwd|key)\b`)
+var sensitive = regexp.MustCompile(`(?i)x[-_]origin[-_]verify|authorization|cookie|token|password|passwd|passphrase|secret|api[-_]?key|session|credential|csrf|signature|referer|\b(auth|pwd|key)\b`)
 
 func payload(match types.MatchedRule, body []byte) string {
 	// A narrow capture can omit the marker that makes a value private.

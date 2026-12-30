@@ -52,7 +52,10 @@ func scanEvent(row scanner, e *model.AttackEvent, detail bool) error {
 	}
 	e.Timestamp = time.Unix(0, timestamp).UTC()
 	if detail {
-		return json.Unmarshal(headers, &e.Headers)
+		if err := json.Unmarshal(headers, &e.Headers); err != nil {
+			return err
+		}
+		e.MaskOriginHeader()
 	}
 	return nil
 }
@@ -92,13 +95,46 @@ func (s *Store) Events(f model.EventFilter) (model.EventPage, error) {
 		f.PageSize = 500
 	}
 	page := model.EventPage{Page: f.Page, PageSize: f.PageSize, Items: []model.AttackEvent{}}
-	where := []string{"1=1"}
-	var args []any
-	for _, pair := range [][2]string{{"engine", f.Engine}, {"attack_type", f.AttackType}, {"action", f.Action}, {"client_ip", f.IP}, {"site_id", f.SiteID}} {
+	// Use ingestion order for live notifications. A remote event may have
+	// started before the last refresh and arrived after it.
+	if err := s.db.QueryRow("SELECT COALESCE(MAX(rowid),0) FROM attack_events").Scan(&page.Watermark); err != nil {
+		return page, err
+	}
+	if f.Through > 0 {
+		page.Watermark = min(page.Watermark, f.Through)
+	}
+	where := []string{"rowid<=?"}
+	args := []any{page.Watermark}
+	if f.After > 0 {
+		where = append(where, "rowid>?")
+		args = append(args, f.After)
+	}
+	for _, pair := range [][2]string{
+		{"id", f.ID}, {"method", f.Method}, {"rule_id", f.RuleID},
+		{"ja3_hash", f.JA3}, {"ja4", f.JA4}, {"attack_type", f.AttackType},
+		{"action", f.Action}, {"client_ip", f.IP}, {"site_id", f.SiteID},
+		{"substr(uri,1,instr(uri||'?', '?')-1)", f.Path},
+		{"COALESCE(NULLIF(upper(country),''),'ZZ')", strings.ToUpper(f.Country)},
+	} {
 		if pair[1] != "" {
 			where = append(where, pair[0]+"=?")
 			args = append(args, pair[1])
 		}
+	}
+	if f.Engine != "" {
+		keys := strings.Split(f.Engine, ",")
+		where = append(where, "engine IN (?"+strings.Repeat(",?", len(keys)-1)+")")
+		for _, key := range keys {
+			args = append(args, key)
+		}
+	}
+	if f.Status != 0 {
+		where = append(where, "status_code=?")
+		args = append(args, f.Status)
+	}
+	if f.MinLatency > 0 {
+		where = append(where, "latency_ms>=?")
+		args = append(args, f.MinLatency)
 	}
 	if !f.Start.IsZero() {
 		where = append(where, "timestamp>=?")
@@ -110,7 +146,7 @@ func (s *Store) Events(f model.EventFilter) (model.EventPage, error) {
 	}
 	if f.Q != "" {
 		// Literal substring matching, including underscores and percent signs.
-		where = append(where, `instr(lower(id||' '||site_name||' '||host||' '||client_ip||' '||method||' '||
+		where = append(where, `instr(lower(id||' '||site_name||' '||host||' '||client_ip||' '||country||' '||method||' '||
              uri||' '||attack_type||' '||rule_id||' '||rule_msg||' '||matched_payload||' '||user_agent||' '||node_name),lower(?))>0`)
 		args = append(args, f.Q)
 	}
@@ -120,7 +156,11 @@ func (s *Store) Events(f model.EventFilter) (model.EventPage, error) {
 		return page, err
 	}
 	args = append(args, f.PageSize, (f.Page-1)*f.PageSize)
-	page.Items, err = queryRows(s, "SELECT "+summaryColumns+from+" ORDER BY timestamp DESC, rowid DESC LIMIT ? OFFSET ?", func(rows *sql.Rows, e *model.AttackEvent) error {
+	order := " ORDER BY timestamp DESC, rowid DESC"
+	if f.Ascending {
+		order = " ORDER BY timestamp ASC, rowid ASC"
+	}
+	page.Items, err = queryRows(s, "SELECT "+summaryColumns+from+order+" LIMIT ? OFFSET ?", func(rows *sql.Rows, e *model.AttackEvent) error {
 		return scanEvent(rows, e, false)
 	}, args...)
 	return page, err

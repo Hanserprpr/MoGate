@@ -477,11 +477,25 @@ func (s *Server) accessLogs(r *http.Request) (any, error) {
 	if len(q.Get("q")) > 512 {
 		return nil, bad("查询关键词过长")
 	}
+	start, end, err := logRange(r)
+	if err != nil {
+		return nil, err
+	}
+	window := model.LogWindow{Cursor: q.Get("cursor"), Country: strings.ToUpper(q.Get("country")), Method: q.Get("method"), EventID: q.Get("event_id")}
+	if !start.IsZero() {
+		window.Start = start.UnixNano()
+	}
+	if !end.IsZero() {
+		window.End = end.UnixNano()
+	}
+	if !proxy.ValidLogWindow(window) {
+		return nil, bad("无效的访问日志筛选或分页位置")
+	}
 	if !isLocalSite(site) {
 		if limit > 100 {
 			return nil, bad("远程访问日志每次最多查询 100 条")
 		}
-		return s.remoteRuntime(site, model.FleetRuntimeQuery{SiteID: site.ID, Logs: true, Keyword: q.Get("q"), Status: status, Limit: limit}, q.Get("refresh") == "1")
+		return s.remoteRuntime(site, model.FleetRuntimeQuery{SiteID: site.ID, Logs: true, LogWindow: window, Keyword: q.Get("q"), Status: status, Limit: limit}, q.Get("refresh") == "1")
 	}
-	return s.proxy.AccessLogs(r.Context(), s.Store.DataDir(), site.ID, q.Get("q"), status, limit)
+	return s.proxy.AccessLogs(r.Context(), s.Store.DataDir(), site.ID, q.Get("q"), status, limit, window)
 }

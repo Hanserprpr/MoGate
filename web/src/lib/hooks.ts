@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, errorText } from './api'
 import { focusInvalid, type Errors } from './form'
+import { readWithRetry } from './readWithRetry'
 import { clearErrors, toast } from './toast'
 
 interface QueryState<T> {
@@ -11,7 +12,7 @@ interface QueryState<T> {
 }
 
 /** 读取接口数据。path 变化时保留旧数据直到新数据返回，避免布局跳动；path 为 null 时不请求。 */
-export function useQuery<T>(path: string | null, opts: { interval?: number; initialData?: T; resetOnChange?: boolean } = {}) {
+export function useQuery<T>(path: string | null, opts: { interval?: number; initialData?: T; resetOnChange?: boolean; retryOnTimeoutMs?: number } = {}) {
   const [state, setState] = useState<QueryState<T>>({ path, data: opts.initialData, error: null, loading: path !== null })
   const controller = useRef<AbortController | null>(null)
 
@@ -22,14 +23,16 @@ export function useQuery<T>(path: string | null, opts: { interval?: number; init
     controller.current = ctl
     setState((s) => (opts.resetOnChange && s.path !== path
       ? { path, data: undefined, error: null, loading: true }
-      : { ...s, path, loading: true }))
+      : { ...s, path, error: opts.retryOnTimeoutMs && s.data === undefined ? null : s.error, loading: true }))
     try {
-      const data = await api.get<T>(path, ctl.signal)
+      const data = opts.retryOnTimeoutMs
+        ? await readWithRetry(signal => api.get<T>(path, signal), ctl.signal, opts.retryOnTimeoutMs)
+        : await api.get<T>(path, ctl.signal)
       if (!ctl.signal.aborted) setState({ path, data, error: null, loading: false })
     } catch (e) {
       if (!ctl.signal.aborted) setState((s) => ({ ...s, error: errorText(e), loading: false }))
     }
-  }, [path, opts.resetOnChange])
+  }, [path, opts.resetOnChange, opts.retryOnTimeoutMs])
 
   useEffect(() => {
     void reload()

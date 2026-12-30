@@ -230,6 +230,8 @@ func compile(policy model.Policy, l *ratelimit.Limiter, b *crowdsec.Bouncer, fee
 		})
 		c.SetDocumentChecks(coraza.DocumentChecks{
 			CanonicalXML: true,
+			JSONNames:    sem.VerifyJSONNames,
+			UnicodeText:  sem.VerifyCorazaText,
 			Aggregate:    semantic.VerifyAggregateReport,
 			Display: func(site model.Site, r *http.Request, matches []coraza.DocumentMatch) bool {
 				if len(matches) != 2 || matches[0].ID != 932235 || matches[1].ID != 932260 {

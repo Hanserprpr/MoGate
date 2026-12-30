@@ -16,7 +16,7 @@ const regionName = (r: Row) => (r.code ? countryName(r.code) : r.name || '未知
 const threat = (share: number) =>
   share >= 0.3 ? { label: '高', color: '--status-danger', text: 'text-danger-text' } : share >= 0.1 ? { label: '中', color: '--status-warning', text: 'text-warn-text' } : { label: '低', color: '--engine-geo', text: 'text-ink-2' }
 
-export function GeoPanel({ d, rangeLabel }: { d: Overview; rangeLabel: string }) {
+export function GeoPanel({ d, rangeLabel, eventsURL }: { eventsURL: string; d: Overview; rangeLabel: string }) {
   const { readOnly } = useAccess()
   const rows = [...(d.geo_distribution ?? [])].filter((r) => r.count > 0).sort((a, b) => b.count - a.count)
   const total = rows.reduce((n, r) => n + r.count, 0)
@@ -46,7 +46,8 @@ export function GeoPanel({ d, rangeLabel }: { d: Overview; rangeLabel: string })
                 <li key={r.code} className="group relative rounded-control px-2 py-2 transition-colors hover:bg-hover">
                   <span className="mb-1.5 flex min-h-6 items-center gap-1.5 text-[13px]">
                     <Flag code={r.code} />
-                    <span className="mr-auto truncate">{regionName(r)}</span>
+                    <Link className="mr-auto truncate text-accent-text hover:underline" title="查看该地区的攻击日志"
+                      to={eventsURL + '&country=' + encodeURIComponent(r.code)}>{regionName(r)}</Link>
                     {!readOnly && /^[A-Z]{2}$/.test(r.code) && (
                       <Link
                         to={`/policies?tab=geo&add=${r.code}`}

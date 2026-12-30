@@ -36,7 +36,7 @@ export function connectLive(): () => void {
     es?.close()
     es = null
     if (closed) return
-    patch({ status: 'offline' })
+    patch({ status: 'offline', metrics: null })
     // 只有 EventSource 看不到状态码，签发票据时的 401 已由 api 处理。
     if (probe && auth.token) void api.get('/auth/me').catch(() => {})
     timer = setTimeout(open, Math.min(1000 * 2 ** attempt++, 15000))

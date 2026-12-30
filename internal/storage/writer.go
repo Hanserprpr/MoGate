@@ -103,6 +103,7 @@ func (s *Store) EnqueueLive(e *model.AttackEvent) bool {
 	if e.Country == "" {
 		e.Country, _ = geoip.Lookup(e.ClientIP)
 	}
+	nodeAggregate := e.NodeID != "" && e.ID != ""
 	if e.ID == "" {
 		e.ID = model.NewID("evt")
 	}
@@ -117,7 +118,9 @@ func (s *Store) EnqueueLive(e *model.AttackEvent) bool {
 	key := floodKey{e.NodeID, e.NodeName, e.SiteID, e.ClientIP, e.Engine, e.RuleID, e.Action}
 	now := time.Now()
 	var agg *flood
-	if s.aggregateWindow > 0 && e.ClientIP != "" && !e.SelfTest {
+	// Nodes have already aggregated these IDs. The SQL upsert takes the
+	// maximum cumulative count, including retries and out-of-order batches.
+	if !nodeAggregate && s.aggregateWindow > 0 && e.ClientIP != "" && !e.SelfTest {
 		a := s.floods[key]
 		if a != nil && now.Before(a.expires) && e.Timestamp.Sub(a.first).Abs() < s.aggregateWindow {
 			// A retry of the canonical event must not inflate the count.

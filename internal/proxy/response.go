@@ -90,6 +90,7 @@ func inspectDLP(resp *http.Response, site model.Site, stats *dlpCounters) error 
 	}
 	attachFingerprint(r, &e)
 	publishEvent(state.sink, &e)
+	state.eventID.Store(&e.ID)
 	resp.Header.Set("X-MoGate-Event-ID", e.ID)
 	resp.Header.Set("X-MoGate-Engine", e.Engine)
 	resp.Header.Set("X-MoGate-Rule-ID", e.RuleID)

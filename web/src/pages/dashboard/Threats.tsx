@@ -58,8 +58,8 @@ export function Threats({ d, eventsURL, onBanned }: { d: Overview; eventsURL: st
               ))}
             {tab === 'path' &&
               paths.map((r) => (
-                <li key={`${r.site_name}${r.path}`}>
-                  <Link to={`${eventsURL}&q=${encodeURIComponent(r.path)}`} className="flex min-h-11 items-center gap-3 px-5 py-2 -outline-offset-2 hover:bg-hover">
+                <li key={`${r.site_id}${r.path}`}>
+                  <Link to={`${eventsURL}&site_id=${encodeURIComponent(r.site_id)}&path=${encodeURIComponent(r.path)}`} className="flex min-h-11 items-center gap-3 px-5 py-2 -outline-offset-2 hover:bg-hover">
                     <span className="min-w-0 flex-1">
                       <span className="num block text-[13px] break-all">{r.path}</span>
                       <span className="block text-xs text-ink-2">{r.site_name}</span>

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"mogate/internal/engine/authgate"
@@ -28,6 +29,7 @@ type timingSink interface {
 }
 
 type requestState struct {
+	eventID        atomic.Pointer[string]
 	panelDeny      model.Verdict
 	panel          bool
 	proxyChain     string
@@ -369,6 +371,7 @@ func (m *Manager) serve(key endpoint, w http.ResponseWriter, r *http.Request) {
 		event.Country, _ = geoip.Lookup(ip)
 		attachFingerprint(r, &event)
 		publishEvent(m.sink, &event)
+		state.eventID.Store(&event.ID)
 	}
 	if state.blocked {
 		// A slow client must not hold the block response indefinitely.

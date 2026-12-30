@@ -132,6 +132,8 @@ export interface SiteRuntime {
 }
 
 export interface AccessEntry {
+  event_id?: string
+  country?: string
   time: string
   id: string
   ip: string
@@ -153,6 +155,7 @@ export interface AccessEntry {
 }
 
 export interface AccessPage {
+  next_cursor?: string
   remote?: RemoteRuntime
   items: AccessEntry[] | null
   dropped: number

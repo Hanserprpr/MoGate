@@ -7,6 +7,7 @@ import { Login } from './pages/Login'
 const Dashboard = lazyPage(() => import('./pages/Dashboard'))
 const Sites = lazyPage(() => import('./pages/Sites'))
 const Nodes = lazyPage(() => import('./pages/Nodes'))
+const AccessLogs = lazyPage(() => import('./pages/AccessLogs'))
 const Events = lazyPage(() => import('./pages/Events'))
 const Policies = lazyPage(() => import('./pages/Policies'))
 const Engines = lazyPage(() => import('./pages/Engines'))
@@ -21,6 +22,7 @@ export function App() {
           <Route path="/dashboard" element={<Dashboard />} />
           <Route path="/sites" element={<Sites />} />
           <Route path="/nodes" element={<Nodes />} />
+          <Route path="/access-logs" element={<AccessLogs />} />
           <Route path="/events" element={<Events />} />
           <Route path="/policies" element={<Policies />} />
           <Route path="/engines" element={<Engines />} />

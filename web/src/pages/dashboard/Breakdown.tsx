@@ -10,7 +10,7 @@ import type { Overview } from '../../lib/types'
 
 const CONTRIBUTORS = ['coraza', 'semantic', 'crowdsec', 'cc', 'openappsec', 'ipfilter', 'custom', 'geo', 'challenge', 'vibeguard', 'dlp']
 
-export function Contribution({ d }: { d: Overview }) {
+export function Contribution({ d, eventsURL }: { d: Overview; eventsURL: string }) {
   const [hidden, setHidden] = useState<string[]>([])
   const rows = useMemo(() => {
     const src = d.engine_breakdown ?? []
@@ -54,7 +54,7 @@ export function Contribution({ d }: { d: Overview }) {
             {rows.map((r) => {
               const on = !hidden.includes(r.key)
               return (
-                <li key={r.key}>
+                <li key={r.key} className="flex items-center gap-2">
                   <button
                     type="button"
                     aria-pressed={on}
@@ -67,6 +67,7 @@ export function Contribution({ d }: { d: Overview }) {
                     <span className="num ml-auto">{int(r.count)}</span>
                     <span className="num w-11 text-right text-xs text-ink-2">{on && total ? `${dec1((r.count / total) * 100)}%` : '—'}</span>
                   </button>
+                  {r.count > 0 && <Link className="shrink-0 text-xs text-accent-text hover:underline" aria-label={r.label + '攻击日志'} to={eventsURL + '&engine=' + encodeURIComponent(r.key)}>日志</Link>}
                 </li>
               )
             })}

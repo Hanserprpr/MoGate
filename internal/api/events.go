@@ -1,6 +1,7 @@
 package api
 
 import (
+	"math"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -15,8 +16,36 @@ func (s *Server) events(r *http.Request) (any, error) {
 	q := r.URL.Query()
 	f := model.EventFilter{
 		Page: 1, PageSize: 20,
+		Country: q.Get("country"), Method: q.Get("method"), RuleID: q.Get("rule_id"), Path: q.Get("path"),
+		JA3: q.Get("ja3_hash"), JA4: q.Get("ja4"), ID: q.Get("id"), Ascending: q.Get("order") == "asc",
 		Engine: q.Get("engine"), AttackType: q.Get("attack_type"), Action: q.Get("action"),
 		IP: q.Get("ip"), SiteID: q.Get("site_id"), NodeID: q.Get("node_id"), Q: q.Get("q"),
+	}
+	if strings.Count(f.Engine, ",") > 15 || q.Get("order") != "" && q.Get("order") != "asc" && q.Get("order") != "desc" {
+		return nil, bad("invalid engine or order")
+	}
+	for key, dst := range map[string]*int64{"after": &f.After, "through": &f.Through} {
+		if raw := q.Get(key); raw != "" {
+			n, err := strconv.ParseInt(raw, 10, 64)
+			if err != nil || n < 0 {
+				return nil, bad("invalid " + key)
+			}
+			*dst = n
+		}
+	}
+	if raw := q.Get("status"); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 100 || n > 599 {
+			return nil, bad("状态码应为 100–599")
+		}
+		f.Status = n
+	}
+	if raw := q.Get("min_latency_ms"); raw != "" {
+		n, err := strconv.ParseFloat(raw, 64)
+		if err != nil || math.IsNaN(n) || math.IsInf(n, 0) || n < 0 {
+			return nil, bad("最小耗时应为非负数")
+		}
+		f.MinLatency = n
 	}
 	for key, dst := range map[string]*int{"page": &f.Page, "page_size": &f.PageSize} {
 		if raw := q.Get(key); raw != "" {
@@ -27,17 +56,10 @@ func (s *Server) events(r *http.Request) (any, error) {
 			*dst = n
 		}
 	}
-	for key, dst := range map[string]*time.Time{"start": &f.Start, "end": &f.End} {
-		if raw := q.Get(key); raw != "" {
-			t, err := time.Parse(time.RFC3339Nano, raw)
-			if err != nil || !time.Unix(0, t.UnixNano()).Equal(t) {
-				return nil, bad("invalid " + key + " timestamp")
-			}
-			*dst = t
-		}
-	}
-	if !f.End.IsZero() && f.Start.After(f.End) {
-		return nil, bad("start must not exceed end")
+	var err error
+	f.Start, f.End, err = logRange(r)
+	if err != nil {
+		return nil, err
 	}
 	if err := s.Store.Flush(); err != nil {
 		return nil, err
@@ -50,7 +72,7 @@ func (s *Server) events(r *http.Request) (any, error) {
 	for i, e := range page.Items {
 		items[i] = e.Summary()
 	}
-	return map[string]any{"items": items, "total": page.Total, "page": page.Page, "page_size": page.PageSize}, nil
+	return map[string]any{"items": items, "total": page.Total, "watermark": page.Watermark, "page": page.Page, "page_size": page.PageSize}, nil
 }
 
 func (s *Server) event(r *http.Request) (any, error) {
@@ -144,4 +166,21 @@ func (s *Server) whitelistPath(e model.AttackEvent, req model.WhitelistRequest) 
 	}
 	_, err = s.saveCustom(p, rule, -1)
 	return rule.ID, err
+}
+
+func logRange(r *http.Request) (start, end time.Time, err error) {
+	q := r.URL.Query()
+	for key, dst := range map[string]*time.Time{"start": &start, "end": &end} {
+		if raw := q.Get(key); raw != "" {
+			t, err := time.Parse(time.RFC3339Nano, raw)
+			if err != nil || !time.Unix(0, t.UnixNano()).Equal(t) {
+				return start, end, bad("invalid " + key + " timestamp")
+			}
+			*dst = t
+		}
+	}
+	if !end.IsZero() && start.After(end) {
+		return start, end, bad("start must not exceed end")
+	}
+	return start, end, nil
 }

@@ -79,7 +79,16 @@ type FleetRegisterResponse struct {
 
 // FleetRuntimeQuery requests a read-only sample for a single assigned site.
 // The node responds separately, keeping access logs out of heartbeats.
+type LogWindow struct {
+	Cursor  string `json:"cursor,omitempty"`
+	Start   int64  `json:"start_ns,omitempty"`
+	End     int64  `json:"end_ns,omitempty"`
+	Country string `json:"country,omitempty"`
+	Method  string `json:"method,omitempty"`
+	EventID string `json:"event_id,omitempty"`
+}
 type FleetRuntimeQuery struct {
+	LogWindow
 	ID      string `json:"id"`
 	SiteID  string `json:"site_id"`
 	Logs    bool   `json:"logs,omitempty"`

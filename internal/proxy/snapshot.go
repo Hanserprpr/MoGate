@@ -22,7 +22,7 @@ func clip(s string, n int) string {
 	return strings.Clone(s[:n])
 }
 
-var secretName = regexp.MustCompile("(?i)authorization|cookie|token|password|passwd|passphrase|secret|api[-_]?key|session|credential|csrf|signature|\\b(auth|pwd|key)\\b")
+var secretName = regexp.MustCompile("(?i)x[-_]origin[-_]verify|authorization|cookie|token|password|passwd|passphrase|secret|api[-_]?key|session|credential|csrf|signature|\\b(auth|pwd|key)\\b")
 
 func safeURI(u *url.URL) string {
 	if u.RawQuery == "" {

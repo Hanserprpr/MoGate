@@ -42,6 +42,7 @@ func TestPayloadRedactionBeforeCapture(t *testing.T) {
 	plain := payloadData{source: variables.Args, key: "title", value: "monthly report",
 		capture: "Matched Data: report found within ARGS:title"}
 	check("report", "", plain)
+	check("[redacted]", "", payloadData{source: variables.RequestHeaders, key: "X-Origin-Verify", value: "sample"})
 	check("report", "", payloadData{}, plain)
 	check("report", "<token>other</token>", plain)
 	check("", "", payloadData{})

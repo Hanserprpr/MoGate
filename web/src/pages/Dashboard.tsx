@@ -112,19 +112,26 @@ function OverviewView({ nodeId, range }: { nodeId: string; range: Range }) {
                   <h2 className="mr-auto font-medium break-all text-ink">{nodeId ? node?.name || nodeId : `全网汇总 · ${fleet?.summary.online_nodes ?? '—'} 个节点在线`}</h2>
                   {d.traffic_state === 'partial' && <span role="status" className="text-warn-text">部分统计 · 仅含已上报的流量</span>}
                   {d.traffic_state === 'unavailable' && <span role="status" className="text-warn-text">流量暂无数据</span>}
-                  <span>QPS <strong className="num text-ink">{d.traffic_state === 'unavailable' ? '—' : dec1(d.kpi.qps)}</strong></span>
+                  <span title="各节点最近一次心跳时约 2 秒内的完成请求速率，取样时刻不同">瞬时 QPS <strong className="num text-ink">{d.traffic_state === 'unavailable' ? '—' : dec1(d.kpi.qps)}</strong></span>
                   <span>拦截率 <strong className="num text-ink">{d.traffic_state === 'unavailable' ? '—' : dec2(d.kpi.block_rate) + '%'}</strong></span>
                   {!readOnly && !nodeId && <button type="button" className="min-h-9 hover:text-accent-text" onClick={() => setOnboarding(true)}>新手引导</button>}
                 </section>
               ) : (
                 <StatusBar onGuide={readOnly ? undefined : () => setOnboarding(true)} d={d} sites={scopedSites} rangeLabel={rangeLabel} localOnly={nodeId === 'local'} />
               )}
+              {d.traffic_state !== 'unavailable' && d.kpi.minute_at && (
+                <div className="flex flex-wrap items-baseline gap-x-6 gap-y-1 px-1 text-[13px] text-ink-2">
+                  <span>上一分钟平均 QPS <strong className="num text-base text-ink">{dec2(d.kpi.minute_qps)}</strong></span>
+                  <span>{rangeLabel}最高分钟平均 QPS <strong className="num text-ink">{dec2(d.kpi.peak_minute_qps)}</strong></span>
+                  <span className="text-xs">上一分钟从 {shortDateTime(d.kpi.minute_at).slice(0, -3)} 开始 · 仅含已上报数据</span>
+                </div>
+              )}
               <Kpis d={d} range={range} rangeLabel={rangeLabel} />
               <Timing d={d} rangeLabel={rangeLabel} />
             </div>
             <div className="grid gap-4 xl:grid-cols-12">
               <Traffic d={d} range={range} remote={!!nodeId && nodeId !== 'local'} />
-              <GeoPanel d={d} rangeLabel={rangeLabel} />
+              <GeoPanel eventsURL={eventsURL} d={d} rangeLabel={rangeLabel} />
               {nodeId ? <NodeEvents recent={recent} eventsURL={eventsURL} onOpen={setOpenId} />
                 : <Stream eventsURL={eventsURL} initial={recent.data?.items ?? []} loading={recent.loading && !recent.data} onOpen={setOpenId} />}
               <Panel title="防护站点" icon={Globe} className="xl:col-span-4" bodyClass="max-h-[400px] overflow-y-auto"
@@ -143,7 +150,7 @@ function OverviewView({ nodeId, range }: { nodeId: string; range: Range }) {
                             <Badge tone={!s.enabled ? 'neutral' : s.mode === 'protect' ? 'accent' : 'warn'}>
                               {s.enabled ? MODES.find((m) => m.value === s.mode)?.label : '已停用'}
                             </Badge>
-                            <span className="shrink-0 text-xs text-accent-text">日志<span className="sr-only"> · {s.name}</span></span>
+                            <span className="shrink-0 text-xs text-accent-text">攻击日志<span className="sr-only"> · {s.name}</span></span>
                           </Link>
                         </li>
                       ))}
@@ -154,7 +161,7 @@ function OverviewView({ nodeId, range }: { nodeId: string; range: Range }) {
             </div>
             <Pipeline eventsURL={eventsURL} d={d} engines={engines.data} sites={scopedSites} sitesStale={!!siteQuery.error} rangeLabel={rangeLabel} />
             <div className="grid gap-4 lg:grid-cols-2 min-[87.5rem]:grid-cols-3">
-              <Contribution d={d} />
+              <Contribution eventsURL={eventsURL} d={d} />
               <AttackTypes d={d} eventsURL={eventsURL} />
               <Threats d={d} eventsURL={eventsURL} onBanned={q.reload} />
             </div>

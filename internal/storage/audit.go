@@ -41,6 +41,9 @@ func recordAudit(db executor, entry AuditLog) error {
 }
 
 func (s *Store) AuditLogs(page, size int, action, q string) (AuditPage, error) {
+	return s.AuditRange(page, size, action, q, "", time.Time{}, time.Time{})
+}
+func (s *Store) AuditRange(page, size int, action, q, user string, start, end time.Time) (AuditPage, error) {
 	if size < 1 {
 		size = 20
 	}
@@ -49,6 +52,18 @@ func (s *Store) AuditLogs(page, size int, action, q string) (AuditPage, error) {
 	result := AuditPage{Items: []AuditLog{}, Page: page, PageSize: size}
 	from := " FROM audit_logs WHERE 1=1"
 	var args []any
+	if user != "" {
+		from += " AND username=?"
+		args = append(args, user)
+	}
+	if !start.IsZero() {
+		from += " AND timestamp>=?"
+		args = append(args, start.UnixNano())
+	}
+	if !end.IsZero() {
+		from += " AND timestamp<=?"
+		args = append(args, end.UnixNano())
+	}
 	if action != "" {
 		from += " AND action=?"
 		args = append(args, action)

@@ -1,3 +1,6 @@
+import { Link } from 'react-router-dom'
+import { countryName } from '../lib/meta'
+import { saveLines } from '../lib/logs'
 import { Select } from './Select'
 import { Download, RefreshCw, Search, Trash2 } from 'lucide-react'
 import { useEffect, useState } from 'react'
@@ -16,16 +19,7 @@ import { Async, Badge, Button, Field, IconButton } from './ui'
 
 const bytes = (size: number) => size < 1024 ? size + ' B' : size < 1048576 ? dec1(size / 1024) + ' KiB' : dec1(size / 1048576) + ' MiB'
 
-function download(logs: AccessEntry[]) {
-  const link = document.createElement('a')
-  const url = URL.createObjectURL(new Blob(logs.map((e) => JSON.stringify(e) + '\n'), { type: 'application/x-ndjson' }))
-  link.href = url
-  link.download = 'mogate-access-' + Date.now() + '.jsonl'
-  link.click()
-  setTimeout(() => URL.revokeObjectURL(url), 1000)
-}
-
-function LogRow({ entry: e }: { entry: AccessEntry }) {
+export function LogRow({ entry: e }: { entry: AccessEntry }) {
   return (
     <li className="border-b border-line py-3 text-[13px] last:border-b-0">
       <details>
@@ -34,14 +28,16 @@ function LogRow({ entry: e }: { entry: AccessEntry }) {
           <Badge tone={e.status >= 500 || e.blocked ? 'danger' : e.status >= 400 ? 'warn' : 'accent'} mono>{e.status} {statusLabel(e.status)}</Badge>
           <span className="ml-2 num">{e.method}</span>
           <span className="ml-2 text-xs text-ink-2">{elapsed(e.duration_ms, 1)} · {bytes(e.sent)}</span>
+          {e.ip && <span className="ml-2 break-all text-xs text-ink-2">{e.ip} {e.country && countryName(e.country)}</span>}
           {e.cache && <span className="ml-2"><Badge>{e.cache}</Badge></span>}
           <code className="mt-1 block [overflow-wrap:anywhere]">{e.host}{e.uri}</code>
         </summary>
         <div className="mt-2 space-y-1 rounded-control bg-subtle p-3 text-ink-2 [overflow-wrap:anywhere]">
-          <div>来源 {e.ip} · {e.protocol} · 接收 {bytes(e.received)}</div>
+          <div>{!e.ip && '来源未记录 · '}{e.protocol} · 接收 {bytes(e.received)}</div>
           {e.origin && <div>上游 {e.origin} · {elapsed(e.origin_ms, 1)} · 尝试 {e.attempts ?? 1} 次</div>}
           {e.blocked && <Badge tone="danger">已拦截</Badge>}
           <div>请求 ID <code>{e.id}</code></div>
+          {e.event_id && <Link className="text-accent-text underline" to={'/events' + qs({event:e.event_id})}>查看关联攻击事件</Link>}
           {e.user_agent && <div>{e.user_agent}</div>}
           {e.line && <code className="block whitespace-pre-wrap">{e.line}</code>}
         </div>
@@ -105,7 +101,8 @@ function LogList({ site, remote, nodeId }: { site: Site; remote?: RemoteRuntime;
     <section className="mt-6 space-y-3">
       <div className="flex flex-wrap items-center gap-2">
         <h3 className="mr-auto text-sm font-semibold">访问日志</h3>
-        <Button small icon={Download} disabled={loading || !rows.length} onClick={() => download(rows)}>导出当前结果</Button>
+        <Link className="text-[13px] text-accent-text hover:underline" to={'/access-logs' + qs({site_id:site.id,node_id:remote?.node_id || 'local'})}>查询历史</Link>
+        <Button small icon={Download} disabled={loading || !rows.length} onClick={() => saveLines('access',rows)}>导出当前结果</Button>
       </div>
       {!site.web?.access_log && <p className="text-xs text-ink-2">当前未开启记录。可在「网关策略 → 访问日志」中开启，已保留的历史记录仍可查阅。</p>}
       {remote && <p className="text-xs text-ink-2">按需从节点读取，隐藏查询参数、客户端标识和自定义日志行。</p>}
@@ -129,7 +126,7 @@ function LogList({ site, remote, nodeId }: { site: Site; remote?: RemoteRuntime;
             {logs.remote && <span>采样于 {dateTime(logs.remote.sampled_at)} · </span>}
             {filters?.q && <span className="[overflow-wrap:anywhere]">关键词「{filters.q}」 · </span>}
             {filters?.status && <span>状态码 {filters.status} · </span>}
-            显示最近 8 MiB 内的 {rows.length} 条结果，最多 100 条。{logs.limited && '已达到读取上限，请到节点查看完整日志。'}
+            显示最近 8 MiB 内的 {rows.length} 条结果，最多 100 条。{logs.limited && '已达到读取上限，可在「查询历史」中继续翻页。'}
           </p>
           {(logs.dropped > 0 || logs.write_errors > 0) && <p className="text-xs text-warn-text" role="alert">服务节点日志队列已丢弃 {int(logs.dropped)} 条，写入失败 {int(logs.write_errors)} 次。</p>}
           {!rows.length && <p className="py-4 text-center text-sm text-ink-2">暂无匹配的访问记录</p>}

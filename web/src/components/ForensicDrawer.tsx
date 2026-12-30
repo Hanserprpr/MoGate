@@ -1,7 +1,8 @@
 import { Ban, Check, Server, ShieldPlus, Terminal } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
 import { useAccess, WriteOnly } from '../lib/access'
-import { api } from '../lib/api'
+import { Link } from 'react-router-dom'
+import { api, qs } from '../lib/api'
 import { highlight, rawRequest, toCurl } from '../lib/forensic'
 import { dateTime, dec1 } from '../lib/format'
 import { isLoopback } from '../lib/form'
@@ -66,6 +67,7 @@ export function ForensicDrawer({ id, nodeName, onClose, onChanged }: {
               <span className="min-w-0 text-[13px] text-ink-2 [overflow-wrap:anywhere]">{e.site_name || '未关联站点'}</span>
               {source && <Badge icon={Server}><span className="max-w-36 truncate" title={source}><span className="sr-only">来源节点 </span>{source}</span></Badge>}
             </div>
+            {e.site_id && <Link className="text-[13px] text-accent-text hover:underline" to={'/access-logs' + qs({site_id:e.site_id, node_id:e.node_id || 'local', event_id:e.id})}>关联访问日志</Link>}
             <WriteOnly>
               <Button icon={ShieldPlus} disabled={!!pending} onClick={() => setWhitelisting(true)}>
                 一键加白
@@ -110,7 +112,8 @@ function Fact({ label, children, wide }: { label: string; children: ReactNode; w
 
 function Report({ e }: { e: AttackEventDetail }) {
   const raw = rawRequest(e)
-  const { segments, found } = highlight(raw, e.matched_payload ?? '')
+  const possibleFingerprint = e.engine === 'coraza' && e.rule_id === '942100' && /^[A-Za-z0-9&|!?()+\-:]{1,5}$/.test(e.matched_payload ?? '')
+  const { segments, found } = highlight(raw, possibleFingerprint ? '' : e.matched_payload ?? '')
   const semantic = e.engine === 'semantic'
   const showScore = e.engine === 'openappsec' || e.ml_score > 0
   return (
@@ -153,7 +156,8 @@ function Report({ e }: { e: AttackEventDetail }) {
           </Fact>
           <Fingerprints key={e.id} event={e} />
           {e.matched_payload && (
-            <Fact label="命中载荷" wide>
+            <Fact label={possibleFingerprint ? '检测结果' : '命中载荷'} wide>
+              {possibleFingerprint && <p className="text-xs text-ink-2">此值可能是检测器生成的指纹，无法据此定位原文。</p>}
               <code className="num mt-1 block rounded-control border border-danger/25 bg-danger-soft px-2.5 py-1.5 text-[13px] text-danger-text">{e.matched_payload}</code>
             </Fact>
           )}
@@ -184,7 +188,7 @@ function Report({ e }: { e: AttackEventDetail }) {
             ),
           )}
         </pre>
-        {e.matched_payload && !found && (
+        {e.matched_payload && !possibleFingerprint && !found && (
           <p className="border-t border-line px-3 py-2 text-xs text-ink-2">载荷在引擎内经过解码或拼接，无法在报文中逐字定位，请对照上方「命中载荷」。</p>
         )}
       </section>
