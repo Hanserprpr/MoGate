@@ -3,6 +3,7 @@
 package waitingroom
 
 import (
+	"cmp"
 	"container/list"
 	"crypto/hmac"
 	"crypto/rand"
@@ -11,6 +12,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -19,10 +21,11 @@ import (
 )
 
 const (
-	StatusPath = "/__mogate_wr/status"
-	passName   = "__mogate_wr_pass"
-	ticketName = "__mogate_wr_ticket"
-	maxQueued  = 65536 // ~1 MiB of ticket timestamps per saturated site
+	StatusPath      = "/__mogate_wr/status"
+	passName        = "__mogate_wr_pass"
+	ticketName      = "__mogate_wr_ticket"
+	maxQueued       = 65536            // ~2 MiB of ticket data per saturated site
+	idleTicketGrace = 20 * time.Second // ten missed waiting-page polls
 )
 
 type Manager struct {
@@ -38,9 +41,9 @@ type room struct {
 	active map[uint64]*list.Element
 	expiry list.List // sessions in last-activity order
 	online list.List // subset of active sessions, ordered by last foreground heartbeat
-	// Only the head can leave the FIFO. Signed sequential IDs let us
-	// compute positions in constant time without a second map or IPs.
-	head                 uint64
+	// IDs never change when an earlier or later ticket claims its slot.
+	nextID               uint64
+	nextIdleSweep        int64
 	queue                []ticket
 	sessionTTL, queueTTL int
 	promoted             uint64
@@ -55,7 +58,8 @@ type session struct {
 }
 
 type ticket struct {
-	joined, expires int64
+	id                        uint64
+	joined, expires, lastSeen int64
 }
 
 type status struct {
@@ -179,12 +183,41 @@ func deadline(now time.Time, ttl int) int64 {
 	return now.Add(time.Duration(ttl) * time.Second).UnixNano()
 }
 
-func (r *room) pop() {
-	r.head++
-	r.queue = r.queue[1:]
+// The queue stays in issuance order, even with gaps from out-of-order claims.
+func (r *room) lookup(id uint64) (int, bool) {
+	return slices.BinarySearchFunc(r.queue, id, func(t ticket, id uint64) int {
+		return cmp.Compare(t.id, id)
+	})
+}
+
+// Move the shorter side. In particular, claiming the first few slots never
+// copies a long tail of waiting visitors.
+func (r *room) removeTicket(i int) {
+	if i < len(r.queue)/2 {
+		copy(r.queue[1:i+1], r.queue[:i])
+		r.queue = r.queue[1:]
+	} else {
+		r.queue = slices.Delete(r.queue, i, i+1)
+	}
 	if len(r.queue) == 0 {
 		r.queue = nil
 	}
+}
+
+// Only reclaim idle reservations when a visitor would otherwise be blocked
+// despite free capacity. Bound scans under contention to one per second.
+func (r *room) reclaimIdle(now time.Time) bool {
+	if now.UnixNano() < r.nextIdleSweep {
+		return false
+	}
+	before := len(r.queue)
+	r.nextIdleSweep = now.Add(time.Second).UnixNano()
+	cutoff := now.Add(-idleTicketGrace).UnixNano()
+	r.queue = slices.DeleteFunc(r.queue, func(t ticket) bool { return t.lastSeen <= cutoff })
+	if len(r.queue) == 0 {
+		r.queue = nil
+	}
+	return len(r.queue) != before
 }
 
 func (r *room) prune(now time.Time, c model.WaitingRoomConfig) {
@@ -224,7 +257,7 @@ func (r *room) prune(now time.Time, c model.WaitingRoomConfig) {
 		s.online = nil
 	}
 	for len(r.queue) > 0 && r.queue[0].expires <= now.UnixNano() {
-		r.pop()
+		r.removeTicket(0)
 	}
 }
 
@@ -278,24 +311,42 @@ func (m *Manager) visit(w http.ResponseWriter, req *http.Request, site, ip strin
 		}
 	}
 	id, valid := r.read(req, ticketName, site, ip, now)
-	queued := valid && id-r.head < uint64(len(r.queue))
+	index, queued := len(r.queue), false
+	if valid {
+		if i, found := r.lookup(id); found {
+			index, queued = i, true
+			r.queue[i].lastSeen = now.UnixNano()
+		}
+	}
 	if !queued && poll {
 		// Expired or cleared. Let the page rejoin from its original URL.
 		// An unauthenticated status request must never reserve a slot.
 		return s
 	}
-	if !queued {
-		id = r.head + uint64(len(r.queue))
-	}
-	if id == r.head && len(r.active) < c.MaxConcurrent {
+	free := c.MaxConcurrent - len(r.active)
+	if free > 0 && index >= free && r.reclaimIdle(now) {
 		if queued {
-			wait := float64(now.UnixNano()-r.queue[0].joined) / float64(time.Second)
+			index, _ = r.lookup(id) // refreshed above, so this ticket survived
+		} else {
+			index = len(r.queue)
+		}
+	}
+	if !queued {
+		if index >= free && len(r.queue) >= maxQueued {
+			return s
+		}
+		id = r.nextID
+		r.nextID++
+	}
+	// Each earlier visitor reserves one slot. The rest can be claimed in
+	// any polling order, including by a newcomer when the entire queue fits.
+	if index < free {
+		if queued {
+			wait := float64(now.UnixNano()-r.queue[index].joined) / float64(time.Second)
 			r.promoted++
 			r.avgWait += (wait - r.avgWait) / float64(r.promoted)
-			r.pop()
+			r.removeTicket(index)
 			r.set(w, req, ticketName, site, ip, 0, now, -1)
-		} else {
-			r.head++
 		}
 		r.active[id] = r.expiry.PushBack(&session{id: id, expires: deadline(now, c.SessionTTLSec)})
 		r.set(w, req, passName, site, ip, id, now, c.SessionTTLSec)
@@ -304,13 +355,13 @@ func (m *Manager) visit(w http.ResponseWriter, req *http.Request, site, ip strin
 		return s
 	}
 	if !queued {
-		if len(r.queue) >= maxQueued {
-			return s
-		}
-		r.queue = append(r.queue, ticket{now.UnixNano(), deadline(now, c.QueueTimeoutSec)})
+		r.queue = append(r.queue, ticket{
+			id: id, joined: now.UnixNano(), lastSeen: now.UnixNano(),
+			expires: deadline(now, c.QueueTimeoutSec),
+		})
 		r.set(w, req, ticketName, site, ip, id, now, c.QueueTimeoutSec)
 	}
-	s.Position = int(id-r.head) + 1
+	s.Position = index + 1
 	s.EstimatedWaitSec = ((s.Position - 1) / c.MaxConcurrent) * c.SessionTTLSec
 	if e := r.expiry.Front(); e != nil && len(r.active) == c.MaxConcurrent {
 		s.EstimatedWaitSec += int((e.Value.(*session).expires - now.UnixNano() + int64(time.Second) - 1) / int64(time.Second))
