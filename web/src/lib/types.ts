@@ -182,7 +182,7 @@ export interface DynamicEncryptConfig {
   exclude_paths: string[]
 }
 
-export type CertState = 'none' | 'manual' | 'issuing' | 'active' | 'error'
+export type CertState = 'partial' | 'unavailable' | 'none' | 'manual' | 'issuing' | 'active' | 'error'
 
 export interface CertStatus {
   auto_tls: boolean
@@ -214,6 +214,7 @@ export interface EncryptPreview {
 }
 
 export interface Upstream {
+  unreported?: boolean
   backup?: boolean
   url: string
   weight?: number
@@ -749,6 +750,7 @@ export interface AuditPage {
 }
 
 export interface EngineStatus {
+  nodes?: { id: string; name: string; state: string; status?: string; feedback_lost?: number; rule_count?: number; last_sync?: string }[]
   id: string
   name: string
   enabled: boolean

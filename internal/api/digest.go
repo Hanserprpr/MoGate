@@ -79,9 +79,10 @@ func (s *Server) sendDigest(ctx context.Context, cfg model.Settings, now time.Ti
 		ips = append(ips, fmt.Sprintf("%.64q (%d)", ip.IP, ip.Count))
 	}
 	expiring := 0
+	view := observationView{server: s}
 	for _, site := range sites {
 		if site.TLSEnabled {
-			status := s.proxy.CertStatus(ctx, site)
+			status := view.certificate(ctx, site, "")
 			if status.ExpiringSoon {
 				expiring++
 				if len(certs) < 5 {

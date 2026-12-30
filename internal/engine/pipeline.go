@@ -396,6 +396,9 @@ func (p *Pipeline) Inspect(site model.Site, r *http.Request, ip string) (verdict
 }
 
 func (p *Pipeline) Decisions() []model.Decision { return p.bouncer.Cache.Decisions() }
+func (p *Pipeline) DecisionPage(offset int) ([]model.Decision, int) {
+	return p.bouncer.Cache.Page(offset, model.DecisionPageSize)
+}
 func (p *Pipeline) DeleteDecision(ctx context.Context, id string) (bool, error) {
 	return p.bouncer.Delete(ctx, id)
 }
@@ -432,6 +435,9 @@ func (d geoDetector) Detect(site model.Site, r *http.Request, ip string, except 
 
 func (p *Pipeline) RecordEndpoint(site model.Site, method, path string, status int, blocked bool) {
 	p.inventory.Record(site, method, path, status, blocked)
+}
+func (p *Pipeline) FilterEndpoints(rows []apishield.Endpoint, q string, shadowOnly bool) ([]apishield.Endpoint, int) {
+	return p.current.Load().shield.Filter(rows, q, shadowOnly)
 }
 func (p *Pipeline) Endpoints(site, q string, shadowOnly bool) ([]apishield.Endpoint, int) {
 	return p.inventory.List(p.current.Load().shield, site, q, shadowOnly)

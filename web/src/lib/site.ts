@@ -164,7 +164,7 @@ export function vibePreset(v: VibeGuardConfig, dlp: DLPConfig) {
 export type NodeState = 'up' | 'down' | 'unknown'
 
 /** 未开启健康检查时服务端固定返回 healthy: true，不能当作已确认健康 */
-export const nodeState = (u: Upstream, check: boolean): NodeState => (u.healthy === false ? 'down' : check && u.healthy ? 'up' : 'unknown')
+export const nodeState = (u: Upstream, check: boolean): NodeState => (u.healthy === false ? 'down' : check && !u.unreported && u.healthy ? 'up' : 'unknown')
 
 export const NODE_STATE: Record<NodeState, { label: string; color: string }> = {
   up: { label: '健康', color: '--engine-coraza' },
@@ -237,6 +237,8 @@ interface CertMeta {
 export function certMeta(s: Pick<Site, 'tls_enabled' | 'auto_tls' | 'cert_status'>): CertMeta {
   if (!s.tls_enabled) return { label: 'HTTP', tone: 'neutral', icon: LockOpen, hint: '未启用 HTTPS' }
   const state: CertState = s.cert_status ?? (s.auto_tls ? 'none' : 'manual')
+  if (state === 'unavailable') return { label: '证书未上报', tone: 'neutral', icon: Timer, hint: '尚未收到节点的有效证书状态' }
+  if (state === 'partial') return { label: '证书数据不完整', tone: 'warn', icon: Timer, hint: '仅包含已上报节点，显示最近到期的证书' }
   if (state === 'error') return { label: '证书异常', tone: 'danger', icon: ShieldAlert, hint: '证书不可用，请在编辑站点中查看原因' }
   if (state === 'issuing') return { label: '签发中', tone: 'warn', icon: Timer, hint: '正在向证书机构申请' }
   if (!s.auto_tls) return { label: '手动证书', tone: 'cyber', icon: Lock, hint: '使用手动粘贴的证书' }

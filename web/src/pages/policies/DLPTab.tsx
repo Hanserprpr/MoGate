@@ -18,24 +18,30 @@ const COUNTERS: [keyof DLPStats, string][] = [
 ]
 
 function Coverage() {
-  const stats = useQuery<DLPStats>('/system/dlp/stats', { interval: 10_000 })
+  const stats = useQuery<DLPStats & { state?: string; reporting_nodes?: number; total_nodes?: number }>('/system/dlp/stats', { interval: 10_000 })
   return (
     <Panel bodyClass="px-5 py-4">
       <Async q={stats} skeleton={<Skeleton className="h-12" />}>
         {(data) => (
-          <dl aria-label="数据防泄漏检测统计" className="grid grid-cols-2 gap-4 sm:grid-cols-3 xl:grid-cols-6">
-            {COUNTERS.map(([key, label]) => {
-              const warn = (key === 'truncated' || key === 'skipped_encoding') && data[key] > 0
-              return (
-                <div key={key}>
-                  <dt className="text-xs text-ink-2">{label}</dt>
-                  <dd className="num mt-1 text-lg font-semibold">
-                    {warn ? <Badge tone="warn" mono>{int(data[key])}</Badge> : int(data[key])}
-                  </dd>
-                </div>
-              )
-            })}
-          </dl>
+          <div>
+            <p role="status" className={cx('mb-3 text-xs', data.state === 'partial' ? 'text-warn-text' : 'text-ink-2')}>
+              各实例自启动以来累计{data.total_nodes ? ` · 已上报 ${data.reporting_nodes} / ${data.total_nodes}（含本机）` : ''}
+              {data.state === 'partial' && ' · 未计入离线或数据过期的节点'}
+            </p>
+            <dl aria-label="数据防泄漏检测统计" className="grid grid-cols-2 gap-4 sm:grid-cols-3 xl:grid-cols-6">
+              {COUNTERS.map(([key, label]) => {
+                const warn = (key === 'truncated' || key === 'skipped_encoding') && data[key] > 0
+                return (
+                  <div key={key}>
+                    <dt className="text-xs text-ink-2">{label}</dt>
+                    <dd className="num mt-1 text-lg font-semibold">
+                      {warn ? <Badge tone="warn" mono>{int(data[key])}</Badge> : int(data[key])}
+                    </dd>
+                  </div>
+                )
+              })}
+            </dl>
+          </div>
         )}
       </Async>
     </Panel>

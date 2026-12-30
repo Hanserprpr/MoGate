@@ -117,7 +117,17 @@ func (s *Server) engines(*http.Request) (any, error) {
 	p.CrowdSec.APIKey = ""
 	p.OpenAppSec.AgentToken = ""
 	// Include an explicit zero for disabled CRS, but omit rule_count for other engines.
+	type nodeStatus struct {
+		ID           string     `json:"id"`
+		Name         string     `json:"name"`
+		State        string     `json:"state"`
+		Status       string     `json:"status,omitempty"`
+		FeedbackLost uint64     `json:"feedback_lost,omitempty"`
+		LastSync     *time.Time `json:"last_sync,omitempty"`
+		Rules        int        `json:"rule_count,omitempty"`
+	}
 	type engineStatus struct {
+		Nodes []nodeStatus `json:"nodes,omitempty"`
 		model.EngineStatus
 		RuleCount *int `json:"rule_count,omitempty"`
 	}
@@ -166,5 +176,40 @@ func (s *Server) engines(*http.Request) (any, error) {
 	result["crowdsec"] = cs
 	add("openappsec", "open-appsec", s.pipeline.OpenAppSecStatus(), p.OpenAppSec.Enabled, p.OpenAppSec, nil)
 	add("cc", "CC 防护", "running", p.CC.Enabled, p.CC, p.CCRules)
+	nodes, err := s.Store.FleetNodes()
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now()
+	for _, n := range nodes {
+		obs, state := s.observation(n, now)
+		if state == "ready" && obs.Engines == nil {
+			state = "pending"
+		}
+		for _, name := range []string{"crowdsec", "openappsec", "coraza"} {
+			e := result[name]
+			row := nodeStatus{ID: n.ID, Name: n.Name, State: state}
+			if state == "ready" {
+				sample := obs.Engines
+				switch name {
+				case "crowdsec":
+					row.Status, row.FeedbackLost = sample.CrowdSec, sample.FeedbackLost
+					if !sample.LastSync.IsZero() {
+						row.LastSync = &sample.LastSync
+					}
+				case "openappsec":
+					row.Status = sample.OpenAppSec
+				case "coraza":
+					row.Rules = sample.CorazaRules
+					row.Status = "disabled"
+					if e.Enabled {
+						row.Status = "running"
+					}
+				}
+			}
+			e.Nodes = append(e.Nodes, row)
+			result[name] = e
+		}
+	}
 	return result, nil
 }

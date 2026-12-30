@@ -80,6 +80,7 @@ type Server struct {
 	fleetStreams   fleetStreamRegistry
 	runtimeReports runtimeRegistry
 	roomReports    roomReportRegistry
+	observations   sync.Map // authenticated node ID -> observationSample
 	roomClears     roomClearRegistry
 	fleetApplied   atomic.Int64
 	cluster        atomic.Pointer[cluster.Adapter]
@@ -401,8 +402,11 @@ func (s *Server) routes() {
 	route("GET /engines", s.engines)
 	route("PUT /engines/semantic", s.engineConfig("semantic"))
 	route("PUT /engines/crowdsec", s.engineConfig("crowdsec"))
-	route("GET /engines/crowdsec/decisions", func(*http.Request) (any, error) { return items(s.pipeline.Decisions(), nil) })
+	route("GET /engines/crowdsec/decisions", s.decisions)
 	route("DELETE /engines/crowdsec/decisions/{id}", func(r *http.Request) (any, error) {
+		if id := r.URL.Query().Get("node_id"); id != "" && id != "local" {
+			return nil, bad("远程节点决策仅供查看")
+		}
 		deleted, err := s.pipeline.DeleteDecision(r.Context(), r.PathValue("id"))
 		if err != nil {
 			return nil, &clientError{http.StatusBadGateway, "CrowdSec LAPI deletion failed"}
@@ -720,6 +724,9 @@ func (s *Server) changeSite(r *http.Request) (any, error) {
 	if r.Method == "DELETE" {
 		return struct{}{}, nil
 	}
+	view := observationView{server: s}
+	view.certificate(r.Context(), edited, "").Apply(&edited)
+	view.health(&edited, "")
 	edited.WaitingRoomStats = s.waitingRoomStats(edited)
 	redactSite(&edited)
 	return edited, nil

@@ -48,7 +48,7 @@ func normalizeUpstreams(nodes []Upstream) []Upstream {
 		if u.Weight == 0 {
 			u.Weight = 1
 		}
-		u.Healthy, u.LatencyMS, u.LastError = true, 0, ""
+		u.Healthy, u.LatencyMS, u.LastError, u.Unreported = true, 0, "", false
 	}
 	return nodes
 }

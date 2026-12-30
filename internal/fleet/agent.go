@@ -31,6 +31,7 @@ type AgentOptions struct {
 	DynamicBans        func() []model.FleetBan
 	ApplyGlobalBans    func([]model.FleetBan) error
 	ApplySnapshot      func(model.FleetSnapshot) error
+	Observations       func() *model.FleetObservations
 	RoomReport         func() *model.FleetRoomReport
 	RoomChanges        <-chan struct{}
 	ApplyRoomClears    func([]model.FleetRoomClear) []model.FleetRoomAck
@@ -239,8 +240,8 @@ func (a *Agent) heartbeats(ctx context.Context) {
 
 func (a *Agent) heartbeat(ctx context.Context) error {
 	req := model.FleetHeartbeatRequest{
-		RuntimeCapable: a.queries != nil,
-		Version:        a.opts.Version, EngineVersion: a.opts.EngineVersion, OSArch: osArch,
+		RuntimeCapable: a.queries != nil, CollectionsCapable: a.queries != nil,
+		Version: a.opts.Version, EngineVersion: a.opts.EngineVersion, OSArch: osArch,
 		AppliedRevision: a.appliedRevision, LastError: a.lastError, KnownBansHash: a.knownBansHash,
 	}
 	if a.opts.Metrics != nil {
@@ -261,7 +262,14 @@ func (a *Agent) heartbeat(ctx context.Context) error {
 	if a.opts.RoomReport != nil && a.opts.ApplyRoomClears != nil {
 		req.Rooms, req.RoomAcks = a.opts.RoomReport(), a.roomAcks
 	}
+	if a.opts.Observations != nil && req.AppliedRevision > 0 {
+		req.Observations = a.opts.Observations()
+	}
 	raw, err := json.Marshal(req)
+	if len(raw) > 1<<20 && req.Observations != nil {
+		req.Observations = &model.FleetObservations{}
+		raw, err = json.Marshal(req)
+	}
 	if err != nil {
 		return err
 	}
@@ -341,7 +349,7 @@ func (a *Agent) scheduleTraffic(now time.Time) {
 // An unavailable monitor must never block policy application or event delivery.
 func (a *Agent) enqueueRuntime(queries []model.FleetRuntimeQuery) {
 	for _, q := range queries[:min(len(queries), maxRuntimeQueries)] {
-		if q.ID == "" || q.SiteID == "" || len(q.ID) > 512 || len(q.SiteID) > 512 || len(q.Keyword) > 512 {
+		if q.ID == "" || (q.SiteID == "" && q.Collection != model.RuntimeDecisions) || len(q.ID) > 512 || len(q.SiteID) > 512 || len(q.Keyword) > 512 {
 			continue
 		}
 		select {

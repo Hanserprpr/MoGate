@@ -159,6 +159,46 @@ func (m *Manager) WaitingRoomSamples(limit int) []model.WaitingRoomStats {
 	return samples
 }
 
+// SiteObservations reads an immutable generation. Do not hold the listener
+// mutex over ACME cache reads or send upstream URLs and raw error messages.
+func (m *Manager) SiteObservations(ctx context.Context) map[string]model.SiteObservation {
+	m.mu.Lock()
+	sites := m.sites
+	m.mu.Unlock()
+	out := map[string]model.SiteObservation{}
+	budget := 4096
+	for _, site := range sites {
+		if len(out) >= 1024 || ctx.Err() != nil {
+			break
+		}
+		if !site.Enabled || (!site.AutoTLS && !site.HealthCheck.Enabled) {
+			continue
+		}
+		var obs model.SiteObservation
+		if site.AutoTLS {
+			cert := m.CertStatus(ctx, site)
+			obs.Certificate = &model.CertificateObservation{Status: cert.Status, Issuer: cert.Issuer, ExpiresAt: cert.ExpiresAt}
+		}
+		if site.HealthCheck.Enabled && budget > 0 {
+			appendPool := func(nodes []model.Upstream) {
+				for _, node := range nodes {
+					if len(obs.Probes) >= budget {
+						return
+					}
+					obs.Probes = append(obs.Probes, model.ProbeObservation{Healthy: node.Healthy, LatencyMS: node.LatencyMS})
+				}
+			}
+			appendPool(m.UpstreamStats(site))
+			for _, route := range m.RouteStats(site) {
+				appendPool(route.Upstreams)
+			}
+			budget -= len(obs.Probes)
+		}
+		out[site.ID] = obs
+	}
+	return out
+}
+
 func (m *Manager) ClearWaitingRoom(id string) { m.rooms.Clear(id) }
 
 func (m *Manager) Ports() []int {

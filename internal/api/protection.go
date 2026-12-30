@@ -3,6 +3,7 @@ package api
 import (
 	"net/http"
 	"net/netip"
+	"time"
 
 	"mogate/internal/engine/geoip"
 	"mogate/internal/model"
@@ -40,7 +41,32 @@ func (s *Server) geoRule(r *http.Request) (any, error) {
 }
 
 func (s *Server) dlpStats(*http.Request) (any, error) {
-	return s.proxy.DLPStats(), nil
+	nodes, err := s.Store.FleetNodes()
+	if err != nil {
+		return nil, err
+	}
+	out := struct {
+		model.DLPStats
+		Reporting int    `json:"reporting_nodes"`
+		Total     int    `json:"total_nodes"`
+		State     string `json:"state"`
+	}{s.proxy.DLPStats(), 1, len(nodes) + 1, "ready"}
+	now := time.Now()
+	for _, n := range nodes {
+		d := n.DLPStats
+		if nodeSampleState(n, now) != "ready" || max(d.Inspected, d.Masked, d.Blocked, d.Truncated, d.SkippedEncoding, d.StrictBlocked) > 1<<53 {
+			out.State = "partial"
+			continue
+		}
+		out.Reporting++
+		out.Inspected += d.Inspected
+		out.Masked += d.Masked
+		out.Blocked += d.Blocked
+		out.Truncated += d.Truncated
+		out.SkippedEncoding += d.SkippedEncoding
+		out.StrictBlocked += d.StrictBlocked
+	}
+	return out, nil
 }
 
 func (s *Server) dlpPreview(r *http.Request) (any, error) {

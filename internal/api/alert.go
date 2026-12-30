@@ -226,6 +226,7 @@ func (s *Server) checkCertificates() {
 		log.Printf("certificate check: %v", err)
 		return
 	}
+	view := observationView{server: s}
 	for _, site := range sites {
 		select {
 		case <-s.Store.Closing():
@@ -235,7 +236,7 @@ func (s *Server) checkCertificates() {
 		if !site.TLSEnabled {
 			continue
 		}
-		status := s.proxy.CertStatus(context.Background(), site)
+		status := view.certificate(context.Background(), site, "")
 		if !status.ExpiringSoon {
 			continue
 		}

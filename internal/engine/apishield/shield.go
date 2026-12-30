@@ -16,7 +16,7 @@ import (
 	"mogate/internal/model"
 )
 
-const maxEndpoints = 2000
+const MaxEndpoints = 2000
 const maxPath = 512
 
 var openAPIVersion = regexp.MustCompile(`^3[.]0[.][0-9]+$`)
@@ -197,7 +197,9 @@ type Registry struct {
 func (reg *Registry) Retain(sites []model.Site) {
 	keep := map[string]bool{}
 	for _, v := range sites {
-		keep[v.ID] = true
+		if v.NodeID == "" || v.NodeID == "local" || v.NodeID == "*" {
+			keep[v.ID] = true
+		}
 	}
 	reg.mu.Lock()
 	defer reg.mu.Unlock()
@@ -224,7 +226,7 @@ func (reg *Registry) Record(site model.Site, method, p string, status int, block
 	}
 	e := entries[key]
 	if e == nil {
-		if len(entries) >= maxEndpoints {
+		if len(entries) >= MaxEndpoints {
 			return
 		}
 		key.Method = strings.Clone(key.Method)
@@ -240,7 +242,6 @@ func (reg *Registry) Record(site model.Site, method, p string, status int, block
 	e.LastSeen = time.Now().UTC()
 }
 func (reg *Registry) List(h Shield, site, q string, shadowOnly bool) ([]Endpoint, int) {
-	q = strings.ToLower(q)
 	entries := []Endpoint{}
 	reg.mu.Lock()
 	for id, m := range reg.sites {
@@ -252,6 +253,12 @@ func (reg *Registry) List(h Shield, site, q string, shadowOnly bool) ([]Endpoint
 		}
 	}
 	reg.mu.Unlock()
+	return h.Filter(entries, q, shadowOnly)
+}
+
+// Filter reclassifies a detached inventory against the current policy.
+func (h Shield) Filter(entries []Endpoint, q string, shadowOnly bool) ([]Endpoint, int) {
+	q = strings.ToLower(q)
 	out := entries[:0]
 	count := 0
 	for _, e := range entries {

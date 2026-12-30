@@ -72,18 +72,28 @@ func (c *Cache) replace(data []model.Decision) error {
 }
 
 func (c *Cache) Decisions() []model.Decision {
+	rows, _ := c.Page(0, maxDecisions)
+	return rows
+}
+
+// Page counts active rows and copies only the requested window.
+func (c *Cache) Page(offset, limit int) ([]model.Decision, int) {
 	data := c.data.Load()
 	if data == nil {
-		return []model.Decision{}
+		return []model.Decision{}, 0
 	}
-	out := make([]model.Decision, 0, len(data.decisions))
+	total := 0
+	out := make([]model.Decision, 0, min(max(0, limit), len(data.decisions)))
 	now := time.Now()
 	for _, d := range data.decisions {
 		if active(d, now) {
-			out = append(out, d)
+			if total >= offset && len(out) < limit {
+				out = append(out, d)
+			}
+			total++
 		}
 	}
-	return out
+	return out, total
 }
 
 func active(d model.Decision, now time.Time) bool {

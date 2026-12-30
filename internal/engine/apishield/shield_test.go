@@ -55,13 +55,13 @@ func TestBoundedInventory(t *testing.T) {
 	if n != 1 || len(entries) != 1 || entries[0].Requests != 2000 || entries[0].Blocked != 1000 || entries[0].PathTemplate != "/api/users/:id" {
 		t.Fatal(entries, n)
 	}
-	for i := range maxEndpoints + 50 {
+	for i := range MaxEndpoints + 50 {
 		reg.Record(site, "GET", fmt.Sprintf("/item-%d", i), 200, false)
 	}
 	reg.Record(site, "GET", "/"+strings.Repeat("x", maxPath), 200, false)
 	reg.Record(model.Site{ID: "b"}, "GET", "/other", 200, false)
 	entries, _ = reg.List(nil, "", "", false)
-	if len(entries) != maxEndpoints+1 {
+	if len(entries) != MaxEndpoints+1 {
 		t.Fatal(len(entries))
 	}
 	reg.Retain([]model.Site{{ID: "b"}})

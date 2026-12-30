@@ -254,7 +254,7 @@ func (b *Bouncer) poll(ctx context.Context, c model.CrowdSecConfig, startup bool
 // Bound both wire size and retained entries on a small host. Decode array
 // elements individually so the full JSON body and wire structs aren't live
 // alongside both the previous and the replacement prefix indexes.
-const maxDecisions = 150_000
+const maxDecisions = model.MaxFleetDecisions
 
 var errInvalidStream = errors.New("invalid or oversized CrowdSec LAPI stream")
 

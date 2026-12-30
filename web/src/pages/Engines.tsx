@@ -2,10 +2,12 @@ import { BrainCircuit, ExternalLink, KeyRound, SearchX, ShieldCheck, Terminal, U
 import { useState, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import { confirmAction } from '../components/Feedback'
+import { reportLabel } from '../lib/nodeReport'
+import { Select } from '../components/Select'
 import { SaveBar } from '../components/SaveBar'
-import { Async, Badge, Button, CopyButton, cx, Empty, Field, NumberInput, Panel, Segmented, Skeleton, SkeletonRows, Switch, tone } from '../components/ui'
+import { Async, Badge, Button, CopyButton, cx, Empty, Field, NumberInput, Pagination, Panel, Segmented, Skeleton, SkeletonRows, Switch, tone } from '../components/ui'
 import { useAccess } from '../lib/access'
-import { api } from '../lib/api'
+import { api, qs } from '../lib/api'
 import { engineStatus, type EngineMap } from '../lib/engines'
 import { collect, inRange, validHttpUrl } from '../lib/form'
 import { dateTime, dec2, int } from '../lib/format'
@@ -167,12 +169,26 @@ function EngineCard({ id, e, children }: { id: EngineKey; e: EngineStatus | unde
           <span className="mt-0.5 inline-block">
             <Badge tone={s.tone}>
               <span className={cx('size-1.5 rounded-full', s.tone === 'accent' && 'animate-pulse-dot')} style={{ background: `var(${s.dot})` }} aria-hidden />
-              {s.label}
+              {!!e?.nodes?.length && '主控 · '}{s.label}
             </Badge>
           </span>
         </div>
         {children}
       </header>
+      {!!e?.nodes?.length && (
+        <ul className="space-y-1 text-xs text-ink-2" aria-label="节点运行状态">
+          {e.nodes.map(n => (
+            <li key={n.id} className="flex flex-wrap justify-between gap-x-2">
+              <span className="break-all">{n.name || n.id}</span>
+              <span className={n.state !== 'ready' || n.status === 'degraded' ? 'text-warn-text' : ''}>
+                {n.state !== 'ready' ? reportLabel(n.state) : n.status === 'degraded' ? '连接异常' : engineStatus({ ...e, status: n.status ?? '', enabled: n.status !== 'disabled' }).label}
+                {n.rule_count != null && ` · ${int(n.rule_count)} 条规则`}
+                {!!n.feedback_lost && ` · 回传丢失 ${int(n.feedback_lost)} 条`}
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
       <p className="text-[13px] text-ink-2">{DESCRIPTIONS[id]}</p>
       {s.note && <p className="text-xs text-ink-2">{s.note}</p>}
       <p className="flex items-baseline gap-2">
@@ -401,7 +417,15 @@ const DECISION_TYPES: Record<string, string> = { ban: '封禁', captcha: '挑战
 
 function Decisions({ engine }: { engine: EngineStatus }) {
   const { admin } = useAccess()
-  const q = useQuery<{ items: Decision[] | null }>('/engines/crowdsec/decisions', { interval: 15_000 })
+  const [node, setNode] = useState('')
+  const [page, setPage] = useState(1)
+  const remote = engine.nodes?.find(n => n.id === node)
+  const query = node ? qs({ node_id: node, offset: (page - 1) * 100 }) : ''
+  const q = useQuery<{ items?: Decision[] | null; total?: number; remote?: { state: string } }>(
+    '/engines/crowdsec/decisions' + query, { interval: node ? 3000 : 15_000, resetOnChange: true },
+  )
+  const state = q.data?.remote?.state
+  const lastSync = node ? remote?.last_sync : engine.last_sync
   const { pending, run } = useAction()
   const [origin, setOrigin] = useState<OriginFilter>('all')
   const all = q.data?.items ?? []
@@ -422,14 +446,21 @@ function Decisions({ engine }: { engine: EngineStatus }) {
       <div className="flex flex-wrap items-center gap-3 border-b border-line px-5 py-3">
         <div className="mr-auto">
           <h3 className="text-sm font-semibold">
-            活跃封禁决策 <span className="num text-ink-2">{q.data ? int(all.length) : ''}</span>
+            活跃封禁决策 <span className="num text-ink-2">{q.data && (!state || state === 'ready') ? int(q.data.total ?? all.length) : ''}</span>
           </h3>
-          {engine.enabled && engine.last_sync && (
+          {engine.enabled && lastSync && (
             <p className="text-xs text-ink-2">
-              上次同步 <span className="num">{dateTime(engine.last_sync)}</span>
+              上次同步 <span className="num">{dateTime(lastSync)}</span>
             </p>
           )}
         </div>
+        {(!!engine.nodes?.length || node) && (
+          <Select aria-label="决策所在节点" className="max-w-xs" value={node} onValue={id => { setNode(id); setPage(1); setOrigin('all') }}>
+            <option value="">主控本机</option>
+            {node && !remote && <option value={node}>节点已移除</option>}
+            {engine.nodes?.map(n => <option key={n.id} value={n.id}>{n.name || n.id}</option>)}
+          </Select>
+        )}
         <Segmented<OriginFilter>
           label="决策来源"
           value={origin}
@@ -441,9 +472,14 @@ function Decisions({ engine }: { engine: EngineStatus }) {
           ]}
         />
       </div>
+      {node && <p className="px-5 pt-3 text-xs text-ink-2">远程决策为只读，来源筛选仅作用于当前页。</p>}
       <Async q={q} skeleton={<div className="p-5"><SkeletonRows rows={6} /></div>}>
         {() =>
-          !rows.length ? (
+          state && state !== 'ready' ? (
+            <p role="status" className="p-5 text-sm text-warn-text">{reportLabel(state)}</p>
+          ) : node && page > 1 && !all.length ? (
+            <Empty icon={SearchX} title="当前页已无决策" action={<Button onClick={() => setPage(1)}>返回第一页</Button>} />
+          ) : !rows.length ? (
             all.length ? (
               <Empty icon={SearchX} title="没有该来源的决策" action={<Button onClick={() => setOrigin('all')}>显示全部</Button>} />
             ) : (
@@ -484,9 +520,9 @@ function Decisions({ engine }: { engine: EngineStatus }) {
                           {secs === null ? d.duration || '永久' : <Countdown until={new Date(d.created_at).getTime() + secs * 1000} />}
                         </td>
                         <td className="text-right">
-                          <Button small disabled={!admin} loading={pending === d.id} aria-label={`解封 ${d.value}`} onClick={() => unban(d)}>
+                          {node ? <span className="text-xs text-ink-2">只读</span> : <Button small disabled={!admin} loading={pending === d.id} aria-label={`解封 ${d.value}`} onClick={() => unban(d)}>
                             解封
-                          </Button>
+                          </Button>}
                         </td>
                       </tr>
                     )
@@ -497,6 +533,9 @@ function Decisions({ engine }: { engine: EngineStatus }) {
           )
         }
       </Async>
+      {node && (page > 1 || (q.data?.total ?? 0) > 100) && (
+        <Pagination page={page} size={100} total={q.data?.total ?? page * 100} onPage={setPage} />
+      )}
     </section>
   )
 }

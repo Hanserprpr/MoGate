@@ -77,8 +77,7 @@ type FleetRegisterResponse struct {
 	PolicyRevision int64  `json:"policy_revision"`
 }
 
-// FleetRuntimeQuery requests a read-only sample for a single assigned site.
-// The node responds separately, keeping access logs out of heartbeats.
+// LogWindow limits a read-only access log sample.
 type LogWindow struct {
 	DetailID string `json:"detail_id,omitempty"`
 	Cursor   string `json:"cursor,omitempty"`
@@ -88,7 +87,19 @@ type LogWindow struct {
 	Method   string `json:"method,omitempty"`
 	EventID  string `json:"event_id,omitempty"`
 }
+
+const (
+	RuntimeInventory  = "inventory"
+	RuntimeDecisions  = "decisions"
+	DecisionPageSize  = 100
+	MaxFleetDecisions = 150_000
+)
+
+// FleetRuntimeQuery selects one assigned site, or a node-wide decision page.
+// Reports travel separately from the heartbeat.
 type FleetRuntimeQuery struct {
+	Collection string `json:"collection,omitempty"`
+	Offset     int    `json:"offset,omitempty"`
 	LogWindow
 	ID      string `json:"id"`
 	SiteID  string `json:"site_id"`
@@ -99,23 +110,25 @@ type FleetRuntimeQuery struct {
 }
 
 type FleetHeartbeatRequest struct {
-	Rooms           *FleetRoomReport `json:"rooms,omitempty"`
-	RoomAcks        []FleetRoomAck   `json:"room_acks,omitempty"`
-	Smart           *SmartPage       `json:"smart,omitempty"`
-	RuntimeCapable  bool             `json:"runtime_capable,omitempty"`
-	Version         string           `json:"version"`
-	EngineVersion   string           `json:"engine_version"`
-	OSArch          string           `json:"os_arch"`
-	AppliedRevision int64            `json:"applied_revision"`
-	CPUPercent      float64          `json:"cpu_percent"`
-	MemoryRSSMB     float64          `json:"memory_rss_mb"`
-	QPS             float64          `json:"qps"`
-	BlockedPS       float64          `json:"blocked_ps"`
-	ActiveSites     int              `json:"active_sites"`
-	DLPStats        DLPStats         `json:"dlp_stats"`
-	LastError       string           `json:"last_error"`
-	DynamicBans     []FleetBan       `json:"dynamic_bans,omitempty"` // Local adaptive bans only.
-	KnownBansHash   string           `json:"known_bans_hash,omitempty"`
+	CollectionsCapable bool               `json:"collections_capable,omitempty"`
+	Observations       *FleetObservations `json:"observations,omitempty"`
+	Rooms              *FleetRoomReport   `json:"rooms,omitempty"`
+	RoomAcks           []FleetRoomAck     `json:"room_acks,omitempty"`
+	Smart              *SmartPage         `json:"smart,omitempty"`
+	RuntimeCapable     bool               `json:"runtime_capable,omitempty"`
+	Version            string             `json:"version"`
+	EngineVersion      string             `json:"engine_version"`
+	OSArch             string             `json:"os_arch"`
+	AppliedRevision    int64              `json:"applied_revision"`
+	CPUPercent         float64            `json:"cpu_percent"`
+	MemoryRSSMB        float64            `json:"memory_rss_mb"`
+	QPS                float64            `json:"qps"`
+	BlockedPS          float64            `json:"blocked_ps"`
+	ActiveSites        int                `json:"active_sites"`
+	DLPStats           DLPStats           `json:"dlp_stats"`
+	LastError          string             `json:"last_error"`
+	DynamicBans        []FleetBan         `json:"dynamic_bans,omitempty"` // Local adaptive bans only.
+	KnownBansHash      string             `json:"known_bans_hash,omitempty"`
 }
 
 // FleetStreamFrame carries one request at a time, with independent Hub

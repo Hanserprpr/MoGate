@@ -261,7 +261,9 @@ v1.6.1 的分钟桶可附带 `timing`。它包含 `normal`、`normal_ns`、`waf_
 - 运行详情含已应用的 `enabled`、`listeners[]`（协议、地址及 `listening`）、`origins[]`（路径、地址、`healthy`、`latency_ms` 和 `last_error`）。`healthy: null` 表示没有探测结果。回源最多 128 条，截断时 `limited` 为真。
 - 远程响应含 `remote`，其中 `node_id/node_name/status/last_seen_at` 为节点信息，`applied_revision/desired_revision/sync_requested/last_error` 为节点级同步信息，`sampled_at` 为主控收到报告的时间，`message` 提供状态说明。缺少报告时不返回虚构的零值。
 - `remote.state` 为 `pending` 时可每 2–3 秒重查；`ready` 后运行详情可每 10 秒重查。超过 25 秒或报告策略版本与目标不一致时标记 `stale`。其他状态为 `unsupported`（节点需升级）、`offline`（超过 45 秒无心跳）、`missing`（节点不存在）和 `error`（采集失败或超时）。日志查询只采集一次，重新查询用 `refresh=1`，轮询时省略。
-- 支持监控的节点通过 `POST /api/v1/fleet/heartbeat` 声明 `runtime_capable`，从响应的 `runtime_queries` 领取本节点的待采集任务。随后使用节点凭据向 `POST /api/v1/fleet/runtime` 回传匹配任务和站点 ID 的单份报告，最大 256 KiB。主控仅在内存中保留短期结果。运行订阅停止刷新 35 秒后失效，日志查询有效期 35 秒。每节点最多 8 项，全局最多 128 项，超限返回 HTTP 429。
+- 支持监控的节点通过 `POST /api/v1/fleet/heartbeat` 声明 `runtime_capable`，从响应的 `runtime_queries` 领取本节点的待采集任务。随后使用节点凭据向 `POST /api/v1/fleet/runtime` 回传与任务匹配的报告。日志和运行指标报告上限为 256 KiB。主控仅在内存中保留短期结果。运行订阅停止刷新 35 秒后失效，日志查询有效期 35 秒。每节点最多 8 项常规运行查询和 24 项集合查询，全局共用 128 项限额，超限返回 HTTP 429。每次心跳按最早调度时间优先下发至多 8 项。
+- 支持集合查询的节点在心跳中声明 `collections_capable`。主控按需下发 `collection=inventory`（限定当前分配的单个站点）或 `collection=decisions`（节点级，只读分页）。报告上限 1 MiB，需通过任务 ID、节点身份、范围和版本校验。兼容升级时先更新主控，再更新节点。
+- 心跳的 `observations` 仅包含引擎运行摘要、自动证书状态和源站探测结果。主控按照当前部署关系和策略版本读取，样本超过 25 秒视为过期，心跳超过 45 秒视为离线。站点的默认源站池与各路径池均支持远程状态，`unreported=true` 表明探测数据不完整。全网部署时任一节点探测失败即显示异常，延迟取已知最大值，可用 `traffic_node_id` 查看单个节点。
 
 每条记录包含 `time`、`id`、`ip`、`host`、`method`、`uri`、`protocol`、`status`、`received`、`sent` 和 `duration_ms`。可选字段包括 `origin`、`origin_ms`、`attempts`、`cache`、`blocked`、`user_agent` 与自定义文本 `line`。收发计数按正文的字节数统计。
 
@@ -332,9 +334,10 @@ Coraza 新事件的 `rule_msg` 可附带命中说明。规则 `921140` 区分请
   - CCRule: `{ "id", "name", "enabled", "site_id", "path_pattern", "window_seconds", "max_requests", "action": "block"|"challenge", "ban_seconds": 300 }`
 
 ## 6. 引擎中心与安全自检 (`/api/v1/engines`)
-- `GET /api/v1/engines` -> 返回 `coraza`, `crowdsec`, `openappsec`, `cc` 四个引擎的健康状态、版本、内存估算、配置项与统计摘要。
+- `GET /api/v1/engines` -> 返回各引擎的运行状态、版本、内存估算、配置项与统计摘要。`coraza`、`crowdsec`、`openappsec` 的 `nodes` 数组给出每个远端节点的 `id`、`name`、报告 `state` 和已知运行 `status`。顶层运行状态仍指本机。
 - `PUT /api/v1/engines/crowdsec` -> `{ "enabled": bool, "lapi_url": "http://127.0.0.1:8081", "api_key": "...", "poll_interval_sec": 10, "log_feedback_enabled": true, "log_file_path": "./data/crowdsec-mogate.jsonl" }`
 - `GET /api/v1/engines/crowdsec/decisions` -> `{ "items": [{ "id", "value", "type", "origin", "scenario", "duration", "created_at" }] }`
+  - 不带参数读取本机。指定 `node_id` 查询远程决策，`offset` 从 0 开始、步长为 100，每页最多 100 条。按 `remote.state` 轮询，`ready` 时返回 `items`、`offset` 和 `total`。远程决策仅供查看。
 - `DELETE /api/v1/engines/crowdsec/decisions/:id`
 - `PUT /api/v1/engines/openappsec` -> `{ "enabled": bool, "mode": "detect"|"prevent", "confidence_threshold": 0.75, "agent_url": "", "log_ingest_path": "" }`
 - `POST /api/v1/engines/openappsec/ingest` -> 接收外部 open-appsec 告警 JSON 并写入统一事件表与 SSE。
@@ -421,6 +424,7 @@ Coraza 新事件的 `rule_msg` 可附带命中说明。规则 `921140` 区分请
   - Req: `{ "sample_html": "<!doctype html><html><body><h1>Hello</h1></body></html>", "encrypt_html": true, "anti_debug": false }`
   - Res `data`: `{ "original_bytes": 58, "encrypted_bytes": 412, "key_fingerprint": "a9f3c1e2", "encrypted_html": "<!doctype html>..." }`
 - `GET /api/v1/sites/:id/cert/status`
+  - 手动证书读取保存的证书信息。自动证书按站点部署范围读取节点报告，全网部署默认取最近的已知到期日，可用 `node_id` 指定实例。缺少报告时 `cert_status` 为 `unavailable`，仅收到部分报告时为 `partial`，已知证书错误优先显示。告警和安全简报按主控配置的临期阈值判断。
   - Res `data`: `{ "auto_tls": true, "cert_status": "active", "cert_issuer": "Let's Encrypt", "cert_expires_at": "2027-03-26T00:00:00Z", "last_error": "" }`
 - 数据面内部路由（无需登录）：
   - `GET /__mogate_wr/presence.js` 由符合条件的受保护 HTML 页面加载。顶层页面可见时立即发送心跳，间隔为通行期的三分之一，最长 15 秒。隐藏或离开时暂停，恢复可见后立即重试。禁用脚本、CSP 限制、跳过改写的文档及纯 API 客户端可能没有在线记录。
@@ -560,6 +564,7 @@ Meta-WebIndexer 属于搜索收录。核验时使用 [RIPEstat 的 AS32934 路�
 - 在 `GET /api/v1/events?engine=botmonitor&action=observed&site_id={id}` 查看。类型为 `Scraping`，`ml_score` 保存风险分除以 100，`uri` 显示配置前缀加星号，`rule_msg` 给出计数与原因。页面、API、RSC 分类依据请求路径和请求头推断。记录包含来源 IP 和站点信息，不保存原始请求、访客标识值或查询串。观察记录不能直接创建封禁或放行规则。普通站点访问日志仍按原配置处理。
 
 ### 9.4 响应敏感信息防泄漏（DLP / Response Shield）
+- `GET /api/v1/system/dlp/stats` 汇总本机和有效心跳中的六项 DLP 计数。每个实例取自进程启动以来的最新累计值，重启后从零开始。`reporting_nodes` 与 `total_nodes` 含本机，`state=partial` 表示有节点未计入。
 - 站点新增 `dlp` 配置：
   ```json
   {
@@ -742,6 +747,8 @@ Meta-WebIndexer 属于搜索收录。核验时使用 [RIPEstat 的 AS32934 路�
 
 ### 11.5 API 资产自动发现与 OpenAPI Schema 防护 (`/api/v1/api-shield`)
 - `GET /api/v1/api-shield/endpoints?site_id=&q=&shadow_only=false`
+  - 按当前部署范围读取各实例内存中的资产，节点重启后重新采集。每个实例每站点最多保留 2,000 个方法与路径模板组合。主控按站点、方法和模板合并，累计请求数及拦截数，保留最近的状态码和时间，再按当前 Schema 分类并应用搜索和影子筛选。
+  - 首次远程查询可能返回 `pending`，可轮询原请求。`ready` 表示已收到完整报告。`partial` 只包含已知记录，`limited=true` 表示报告因容量或路径限制省略了记录。`reporting_nodes` 和 `total_nodes` 按站点实例计数。无有效样本时省略两个计数，检查 `state` 的 `pending`、`offline`、`missing`、`unsupported`、`stale` 或 `error`。
   - Res `data`:
     ```json
     {
@@ -759,8 +766,12 @@ Meta-WebIndexer 属于搜索收录。核验时使用 [RIPEstat 的 AS32934 路�
           "last_seen": "2026-12-26T21:55:00Z"
         }
       ],
-      "total": 12,
-      "shadow_count": 2
+      "state": "ready",
+      "reporting_nodes": 1,
+      "total_nodes": 1,
+      "limited": false,
+      "total": 1,
+      "shadow_count": 0
     }
     ```
 - `GET /api/v1/api-shield/schemas/:site_id` / `PUT /api/v1/api-shield/schemas/:site_id`

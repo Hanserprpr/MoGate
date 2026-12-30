@@ -12,6 +12,9 @@ interface StatusMeta {
 }
 
 const META: Record<string, StatusMeta> = {
+  unavailable: { label: '未上报', tone: 'neutral', dot: '--text-muted', note: '' },
+  partial: { label: '部分未上报', tone: 'warn', dot: '--status-warning', note: '' },
+  mixed: { label: '节点状态不一', tone: 'warn', dot: '--status-warning', note: '' },
   running: { label: '运行中', tone: 'accent', dot: '--accent-primary', note: '' },
   standby: { label: '等待告警', tone: 'cyber', dot: '--accent-cyber', note: '可以通过 Webhook 接收告警；还没有读取到 Agent 日志文件。' },
   degraded: { label: '连接异常', tone: 'danger', dot: '--status-danger', note: '引擎已启用，但当前无法正常工作，请检查配置和服务日志。' },
@@ -45,4 +48,27 @@ export function engineStatus(e: EngineStatus | undefined): StatusMeta {
     return e.last_error ? { ...META.degraded, note: engineError(e.last_error) } : { label: '正在连接', tone: 'cyber', dot: '--accent-cyber', note: '' }
   }
   return META[key] ?? { label: `异常：${e.status || '未知'}`, tone: 'danger', dot: '--status-danger', note: '' }
+}
+
+// Site chips and the dashboard follow their deployment scope. Keep the
+// engine settings page's local diagnostics separate from node samples.
+export function scopedEngines(source: EngineMap | undefined, scope: string): EngineMap | undefined {
+  if (!source || scope === 'local') return source
+  const result = { ...source }
+  for (const key of ['crowdsec', 'openappsec', 'coraza'] as const) {
+    const engine = source[key]
+    if (!engine?.enabled) continue
+    const nodes = engine.nodes ?? []
+    if (scope && scope !== '*') {
+      const node = nodes.find(n => n.id === scope)
+      const status = node?.state === 'ready' && node.status ? node.status : 'unavailable'
+      result[key] = { ...engine, status, last_error: status === 'degraded' ? '节点连接异常' : undefined }
+    } else if (nodes.length) {
+      const status = nodes.some(n => n.status === 'degraded') ? 'degraded'
+        : nodes.some(n => n.state !== 'ready') ? 'partial'
+        : nodes.some(n => n.status !== engine.status) ? 'mixed' : engine.status
+      result[key] = { ...engine, status, last_error: status === 'degraded' ? '部分节点连接异常' : undefined }
+    }
+  }
+  return result
 }

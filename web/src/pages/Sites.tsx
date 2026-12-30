@@ -28,7 +28,7 @@ import { EncryptFlags, MaintenanceFields, WaitingRoomFields } from '../component
 import { Async, Badge, Bar, Button, cx, Empty, Field, FieldGroup, IconButton, NumberInput, Segmented, Skeleton, Switch, Tabs, tone } from '../components/ui'
 import { useAccess, WriteOnly } from '../lib/access'
 import { api, qs } from '../lib/api'
-import { engineStatus, type EngineMap } from '../lib/engines'
+import { engineStatus, scopedEngines, type EngineMap } from '../lib/engines'
 import { collect, inRange, validIpCidr, type Errors } from '../lib/form'
 import { dateTime, dec1, dec2, int } from '../lib/format'
 import { useAction, useForm, useQuery } from '../lib/hooks'
@@ -152,7 +152,7 @@ export default function Sites() {
     setMode('')
   }
   const streams = scoped.filter((s) => s.stream)
-  const engines = useQuery<EngineMap>('/engines').data
+  const engines = useQuery<EngineMap>('/engines', { interval: 15_000 }).data
   const { run } = useAction()
   const [view, setView] = useState<View>(() => (readStored(VIEW_KEY) === 'grid' ? 'grid' : 'table'))
   const [editing, setEditing] = useState<Site | NewSiteDraft | 'new' | null>(null)
@@ -204,7 +204,7 @@ export default function Sites() {
     site: s,
     trafficNode,
     nodeLabel: showNodes ? nodeLabel(deploymentNode(s)) : undefined,
-    engines,
+    engines: scopedEngines(engines, s.node_id === '*' ? trafficNode : (s.node_id || 'local')),
     peak,
     onUpdate: (next) => {
       // A mutation returns the fleet total. Never show that as a single node's sample.
@@ -588,7 +588,7 @@ function NodeDot({ node, check }: { node: Upstream; check: boolean }) {
 }
 
 const nodeTitle = (n: Upstream, check: boolean) =>
-  `${n.url}\n${check ? NODE_STATE[nodeState(n, check)].label : '未开启健康检查'}${n.last_error ? `：${n.last_error}` : ''}`
+  `${n.url}\n${check ? (n.unreported ? '探测数据不完整' : NODE_STATE[nodeState(n, check)].label) : '未开启健康检查'}${n.last_error ? `：${n.last_error}` : ''}`
 
 function routeSummary(s: Site) {
   if (!s.routes?.length) return ''
@@ -612,6 +612,7 @@ function Flow({ site: s }: { site: Site }) {
           <Server size={14} className="shrink-0 text-ink-2" aria-hidden />
           <span className="whitespace-nowrap">{routeSummary(s) || `${nodes.length} 个节点`}</span>
           {nodes.length > 1 && <span className="truncate text-xs text-ink-2">{LB_LABEL[s.lb_strategy ?? 'round_robin']}</span>}
+          {allNodes.some((n) => n.unreported) && <span className="text-xs text-warn-text">探测数据不完整</span>}
           {down > 0 && <span className="text-xs whitespace-nowrap text-danger-text">{down} 个异常</span>}
         </span>
       </div>
@@ -977,7 +978,7 @@ function MinimalCreate({ onAdvanced, onClose, onSaved }: { onAdvanced: (draft: N
 
 function SiteForm({ initialSite, onClose, onSaved }: { initialSite: Site | NewSiteDraft; onClose: () => void; onSaved: () => void }) {
   const site = 'id' in initialSite ? initialSite : null
-  const engines = useQuery<EngineMap>('/engines').data
+  const engines = useQuery<EngineMap>('/engines', { interval: 15_000 }).data
   const { admin } = useAccess()
   const staticLocked = !admin && managedSite(site)
   const advancedLocked = !admin && hasAdvancedRoutes(site)
@@ -1169,7 +1170,7 @@ function SiteForm({ initialSite, onClose, onSaved }: { initialSite: Site | NewSi
             <div className="space-y-2">
               <p className="text-[13px] font-medium text-ink-2">检测引擎</p>
               <div role="group" aria-label="检测引擎" className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
-                <EngineChips site={f} engines={engines} pending={false} onToggle={(k, on) => set({ engines: { ...f.engines, [k]: on } })} />
+                <EngineChips site={f} engines={scopedEngines(engines, f.node_id || 'local')} pending={false} onToggle={(k, on) => set({ engines: { ...f.engines, [k]: on } })} />
               </div>
             </div>
             {admin && (
@@ -1341,7 +1342,7 @@ function PoolFields({ nodes, live, check, prefix = '', err, onChange }: {
                   <span className="inline-flex items-center gap-1.5">
                     <NodeDot node={status} check={check} />
                     {m.label}
-                    {status.healthy && <span className="num">{dec1(status.latency_ms)} ms</span>}
+                    {!status.unreported && status.healthy && <span className="num">{dec1(status.latency_ms)} ms</span>}
                   </span>
                 )}
                 {(nodes.length > 1 || n.backup) && <Switch showLabel label="备用节点" checked={!!n.backup} onChange={(backup) => patch(i, { backup })} />}

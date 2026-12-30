@@ -12,7 +12,7 @@ import { Async, Badge, Empty, Panel, Segmented, Skeleton, SkeletonRows } from '.
 import { MODES } from '../lib/meta'
 import { qs } from '../lib/api'
 import { dec1, dec2, shortDateTime } from '../lib/format'
-import type { EngineMap } from '../lib/engines'
+import { scopedEngines, type EngineMap } from '../lib/engines'
 import { useQuery } from '../lib/hooks'
 import { useLive } from '../lib/live'
 import { RANGES } from '../lib/timeline'
@@ -71,7 +71,7 @@ function OverviewView({ nodeId, range }: { nodeId: string; range: Range }) {
   const fleet = useFleet().data
   const node = fleet?.items?.find((n) => n.id === nodeId)
   const q = useQuery<Overview>(`/dashboard/overview${qs({ range, node_id: nodeId })}`, { interval: 15_000, resetOnChange: true })
-  const engines = useQuery<EngineMap>('/engines', { interval: 60_000 })
+  const engines = useQuery<EngineMap>('/engines', { interval: 15_000 })
   const recent = useQuery<EventPage>(`/events${qs({ page: 1, page_size: 30, node_id: nodeId })}`, { interval: nodeId ? 15_000 : undefined })
   const siteQuery = useSites(30_000, nodeId)
   const { data: siteData, reload: reloadSites } = siteQuery
@@ -159,7 +159,7 @@ function OverviewView({ nodeId, range }: { nodeId: string; range: Range }) {
                 </Async>
               </Panel>
             </div>
-            <Pipeline eventsURL={eventsURL} d={d} engines={engines.data} sites={scopedSites} sitesStale={!!siteQuery.error} rangeLabel={rangeLabel} />
+            <Pipeline eventsURL={eventsURL} d={d} engines={scopedEngines(engines.data, nodeId)} sites={scopedSites} sitesStale={!!siteQuery.error} rangeLabel={rangeLabel} />
             <div className="grid gap-4 lg:grid-cols-2 min-[87.5rem]:grid-cols-3">
               <Contribution eventsURL={eventsURL} d={d} />
               <AttackTypes d={d} eventsURL={eventsURL} />

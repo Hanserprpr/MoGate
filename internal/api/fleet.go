@@ -344,6 +344,7 @@ func (s *Server) deleteFleetNode(r *http.Request) (any, error) {
 	s.fleetStreams.forget(id)
 	s.runtimeReports.forget(id)
 	s.roomReports.forget(id)
+	s.observations.Delete(id)
 	s.roomClears.forget(id)
 	_, _, err := s.refreshFleetBans()
 	return struct{}{}, err
@@ -670,7 +671,8 @@ func (s *Server) fleetHeartbeat(r *http.Request, node model.FleetNode) (any, err
 			return nil, err
 		}
 	}
-	resp.RuntimeQueries = s.runtimeQueries(node.ID, hb.RuntimeCapable, now)
+	resp.RuntimeQueries = s.runtimeQueries(node.ID, hb.RuntimeCapable, hb.CollectionsCapable, now)
+	s.recordObservations(updated, hb, now)
 	// Never retain a sample for a future revision. Publish the new sample
 	// before waking any administrator waiting for a clear acknowledgement.
 	if hb.Rooms != nil && resp.SyncRequired {

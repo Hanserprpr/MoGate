@@ -8,6 +8,7 @@ import { Async, Badge, Button, Empty, Field, Panel, Segmented, Switch } from '..
 import { WriteFields } from '../../lib/access'
 import { api, qs } from '../../lib/api'
 import { collect } from '../../lib/form'
+import { inventoryNotice, type InventoryState } from '../../lib/nodeReport'
 import { int } from '../../lib/format'
 import { useDebounced, useForm, useQuery } from '../../lib/hooks'
 import { toast } from '../../lib/toast'
@@ -61,9 +62,11 @@ function SiteShield({ siteId, onDirty, onSaving }: EditorProps) {
   const [search, setSearch] = useState('')
   const [shadow, setShadow] = useState(false)
   const query = useDebounced(search.trim(), 250)
-  const endpoints = useQuery<{ items?: APIEndpoint[] | null; total?: number; shadow_count?: number }>(
+  const endpoints = useQuery<InventoryState & { items?: APIEndpoint[] | null; total?: number; shadow_count?: number }>(
     '/api-shield/endpoints' + qs({ site_id: siteId, q: query, shadow_only: String(shadow) }),
+    { interval: 3000, resetOnChange: true },
   )
+  const notice = endpoints.data ? inventoryNotice(endpoints.data) : ''
   const schema = useQuery<APISchema>(`/api-shield/schemas/${encodeURIComponent(siteId)}`)
   return (
     <>
@@ -71,7 +74,7 @@ function SiteShield({ siteId, onDirty, onSaving }: EditorProps) {
         title={
           <span className="flex flex-wrap items-center gap-2">
             自动发现的 API 资产
-            {endpoints.data?.total != null && <Badge mono>{int(endpoints.data.total)}</Badge>}
+            {endpoints.data?.total != null && <Badge mono>{endpoints.data.state === 'partial' && '小计 '}{int(endpoints.data.total)}</Badge>}
             {endpoints.data?.shadow_count != null && <Badge tone="warn">影子 API · {int(endpoints.data.shadow_count)}</Badge>}
           </span>
         }
@@ -85,44 +88,52 @@ function SiteShield({ siteId, onDirty, onSaving }: EditorProps) {
         }
       >
         <Async q={endpoints}>
-          {(data) =>
-            !data?.items?.length ? (
-              <Empty icon={Network} title={query || shadow ? '未找到匹配的 API' : '尚未发现 API'}>
-                可调整筛选条件，或等待站点收到请求。
-              </Empty>
-            ) : (
-              <div className="max-h-[27rem] overflow-auto" aria-busy={endpoints.loading}>
-                <table className="tbl min-w-[680px]">
-                  <caption className="sr-only">已发现的 API 资产</caption>
-                  <thead>
-                    <tr>
-                      {['方法', '路径模板', '请求数', '拦截数', '最近状态码', '纳管状态'].map((label) => (
-                        <th scope="col" key={label}>
-                          {label}
-                        </th>
-                      ))}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {data.items.map((row, i) => (
-                      <tr key={`${row.method}-${row.path_template}-${i}`}>
-                        <td>
-                          <Badge tone="cyber" mono>
-                            {row.method || '—'}
-                          </Badge>
-                        </td>
-                        <td className="num max-w-md break-all">{row.path_template || '—'}</td>
-                        <td className="num">{int(row.requests)}</td>
-                        <td className="num">{int(row.blocked)}</td>
-                        <td className="num">{row.last_status || '—'}</td>
-                        <td>{row.shadow ? <Badge tone="warn">影子 API</Badge> : row.in_schema ? <Badge tone="accent">已纳管</Badge> : <Badge>未纳管</Badge>}</td>
+          {(data) => (
+            <>
+              {notice && (
+                <div role="status" className="flex flex-wrap items-center justify-between gap-2 px-5 py-3 text-[13px] text-warn-text">
+                  {notice}
+                  <Button small variant="ghost" disabled={endpoints.loading} onClick={endpoints.reload}>刷新</Button>
+                </div>
+              )}
+              {!data.items?.length ? !notice && (
+                <Empty icon={Network} title={query || shadow ? '未找到匹配的 API' : '尚未发现 API'}>
+                  {query || shadow ? '请调整搜索词或关闭影子 API 筛选。' : '站点收到请求后，列表会自动更新。'}
+                </Empty>
+              ) : (
+                <div className="max-h-[27rem] overflow-auto" aria-busy={endpoints.loading}>
+                  <table className="tbl min-w-[680px]">
+                    <caption className="sr-only">已发现的 API 资产</caption>
+                    <thead>
+                      <tr>
+                        {['方法', '路径模板', '请求数', '拦截数', '最近状态码', '纳管状态'].map((label) => (
+                          <th scope="col" key={label}>
+                            {label}
+                          </th>
+                        ))}
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )
-          }
+                    </thead>
+                    <tbody>
+                      {data.items.map((row) => (
+                        <tr key={`${row.method}-${row.path_template}`}>
+                          <td>
+                            <Badge tone="cyber" mono>
+                              {row.method || '—'}
+                            </Badge>
+                          </td>
+                          <td className="num max-w-md break-all">{row.path_template || '—'}</td>
+                          <td className="num">{int(row.requests)}</td>
+                          <td className="num">{int(row.blocked)}</td>
+                          <td className="num">{row.last_status || '—'}</td>
+                          <td>{row.shadow ? <Badge tone="warn">影子 API</Badge> : row.in_schema ? <Badge tone="accent">已纳管</Badge> : <Badge>未纳管</Badge>}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </>
+          )}
         </Async>
       </Panel>
       <Panel title="OpenAPI Schema 严格校验" icon={FileJson}>

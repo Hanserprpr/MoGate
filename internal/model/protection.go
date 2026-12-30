@@ -25,12 +25,13 @@ func ValidSiteMode(mode string) bool {
 }
 
 type Upstream struct {
-	Backup    bool    `json:"backup,omitempty"`
-	URL       string  `json:"url"`
-	Weight    int     `json:"weight"`
-	Healthy   bool    `json:"healthy"`
-	LatencyMS float64 `json:"latency_ms"`
-	LastError string  `json:"last_error"`
+	Unreported bool    `json:"unreported,omitempty"`
+	Backup     bool    `json:"backup,omitempty"`
+	URL        string  `json:"url"`
+	Weight     int     `json:"weight"`
+	Healthy    bool    `json:"healthy"`
+	LatencyMS  float64 `json:"latency_ms"`
+	LastError  string  `json:"last_error"`
 }
 
 type HealthCheckConfig struct {

@@ -276,10 +276,10 @@ func (s *Server) listSites(r *http.Request) (any, error) {
 		return nil, err
 	}
 	rooms := roomView{server: s}
+	view := observationView{server: s}
 	for i := range sites {
-		s.proxy.CertStatus(r.Context(), sites[i].Site).Apply(&sites[i].Site)
-		sites[i].Upstreams = s.proxy.UpstreamStats(sites[i].Site)
-		sites[i].Routes = s.proxy.RouteStats(sites[i].Site)
+		view.certificate(r.Context(), sites[i].Site, target).Apply(&sites[i].Site)
+		view.health(&sites[i].Site, target)
 		sites[i].WaitingRoomStats = rooms.stats(sites[i].Site, target)
 		redactSite(&sites[i].Site)
 	}
@@ -287,11 +287,12 @@ func (s *Server) listSites(r *http.Request) (any, error) {
 }
 
 func (s *Server) certStatus(r *http.Request) (any, error) {
-	site, err := s.Store.Site(r.PathValue("id"))
+	site, err := s.runtimeSite(r)
 	if err != nil {
 		return nil, err
 	}
-	return s.proxy.CertStatus(r.Context(), site), nil
+	view := observationView{server: s}
+	return view.certificate(r.Context(), site, r.URL.Query().Get("node_id")), nil
 }
 
 func (s *Server) roomStats(r *http.Request) (any, error) {
