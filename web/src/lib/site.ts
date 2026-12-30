@@ -17,12 +17,14 @@ import type {
   Settings,
   Site,
   Upstream,
+  TrapConfig,
   VibeGuardConfig,
   WaitingRoomConfig,
 } from './types'
 
 export const DEFAULT_WAITING_ROOM: WaitingRoomConfig = {
   enabled: false,
+  require_challenge: false,
   max_concurrent: 100,
   session_ttl_sec: 300,
   queue_timeout_sec: 120,
@@ -46,7 +48,11 @@ export const DEFAULT_ENCRYPT: DynamicEncryptConfig = {
   exclude_paths: ['/api/', '/static/'],
 }
 
-export const waitingRoom = (s: Pick<Site, 'waiting_room'>): WaitingRoomConfig => ({ ...DEFAULT_WAITING_ROOM, ...s.waiting_room })
+export const waitingRoom = (s: Pick<Site, 'waiting_room' | 'bot_challenge'>): WaitingRoomConfig => ({
+  ...DEFAULT_WAITING_ROOM,
+  ...s.waiting_room,
+  require_challenge: s.waiting_room?.require_challenge ?? s.bot_challenge?.enabled ?? false,
+})
 
 export const maintenanceConfig = (s: Pick<Site, 'maintenance'>): MaintenanceConfig => ({
   ...DEFAULT_MAINTENANCE,
@@ -83,6 +89,31 @@ export const DEFAULT_VIBE_GUARD: VibeGuardConfig = {
   adaptive_ban_sec: 900,
 }
 
+/** 与服务端 internal/model/trap.go 的内置清单一致 */
+export const DEFAULT_TRAP_PATHS = [
+  '/.aws/', '/.env', '/.git/', '/.ssh/', '/.svn/',
+  '/wp-login.php', '/wp-config.php', '/wp-admin/', '/wp-content/', '/wp-includes/', '/xmlrpc.php',
+  '/phpmyadmin/', '/pma/', '/myadmin/', '/adminer.php',
+  '/boaform/', '/cgi-bin/', '/hnap1', '/manager/html', '/solr/', '/vendor/phpunit/', '/_ignition/',
+]
+export const MAX_TRAP_PATHS = 100
+
+export const trapConfig = (s: Pick<Site, 'traps'>): TrapConfig => ({
+  mode: s.traps?.mode ?? 'off',
+  paths: s.traps?.paths ?? DEFAULT_TRAP_PATHS,
+})
+
+/** 与服务端校验一致，提前指出具体是哪一条 */
+export function trapsError(text: string): string | false {
+  const paths = splitPaths(text)
+  if (!paths.length) return '请至少填写一条陷阱路径'
+  if (paths.length > MAX_TRAP_PATHS) return `最多填写 ${MAX_TRAP_PATHS} 条，当前 ${paths.length} 条`
+  const bad = paths.find((p) => !p.startsWith('/') || p.length > 200 || /[?#*%\\\s]/.test(p))
+  if (bad) return `「${bad}」无效，请填写以 / 开头的路径，不含通配符和查询参数`
+  const used = paths.find((p) => /^\/+(?:(?:robots\.txt|favicon\.ico|sitemap\.xml)?\/*$|\.well-known(?:\/|$)|__mogate)/i.test(p))
+  return !!used && `「${used}」是正常访问会用到的地址，不能设为陷阱`
+}
+
 export const DEFAULT_DLP: DLPConfig = {
   strict_mode: false,
   max_body_kb: 2048,
@@ -112,6 +143,10 @@ export const crsOverride = (s: Pick<Site, 'crs_override'>): CRSOverride => ({
 
 /** 同时用于站点级与全局地区策略 */
 export const geoRule = (g: Site['geo']): GeoRuleConfig => ({ ...DEFAULT_GEO, ...g, countries: g?.countries ?? [] })
+
+// The API retains both legacy flags. Only their conjunction enabled the site-wide shield.
+export const shieldEnabled = (p?: Partial<BotChallengeConfig> | null) => !!(p?.enabled && p.always_on)
+export const shieldSettings = (enabled: boolean) => ({ enabled, always_on: enabled })
 
 export const botChallenge = (s: Pick<Site, 'bot_challenge'>): BotChallengeConfig => ({
   ...DEFAULT_POW,
@@ -311,7 +346,8 @@ export const crsErrors = (c: CRSOverride) => ({
 /** 白名单为空等于拒绝所有公网访问，黑名单为空则没有效果 */
 export const geoErrors = (g: GeoRuleConfig) => ({ geo_countries: !g.countries.length && (g.mode === 'whitelist' ? '请至少选择一个允许访问的地区，否则所有公网访客都会被处置' : '请至少选择一个要限制的地区') })
 
-export const powErrors = (p: BotChallengeConfig) => ({ pow_ttl: !inRange(p.ttl_sec, 60, 604800) && '请填写 60 到 604800 的整数' })
+// Preserve previously accepted API values outside the console's edit range.
+export const powErrors = (p: BotChallengeConfig, savedTTL?: number) => ({ pow_ttl: p.ttl_sec !== savedTTL && !inRange(p.ttl_sec, 60, 604800) && '请填写 60 到 604800 的整数' })
 
 export const pathsError = (paths: string) => {
   const bad = splitPaths(paths).find((p) => !p.startsWith('/'))

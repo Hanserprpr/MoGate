@@ -5,15 +5,16 @@ import { EngineNotice } from '../../components/EngineNotice'
 import { confirmAction } from '../../components/Feedback'
 import { FormDialog } from '../../components/FormDialog'
 import { CHALLENGE_MODES, PowFields, powEstimate } from '../../components/ProtectionFields'
+import { SitePicker, useSitePick } from '../../components/SitePicker'
 import { siteName, SiteSelect, useSites } from '../../components/SiteSelect'
-import { Async, Badge, Button, cx, Empty, Field, FieldGroup, IconButton, NumberInput, Panel, Segmented, SkeletonRows, Switch, tone } from '../../components/ui'
+import { Async, Badge, Button, Empty, Field, FieldGroup, IconButton, NumberInput, Panel, Segmented, SkeletonRows, Switch } from '../../components/ui'
 import { useAccess, WriteOnly } from '../../lib/access'
 import { api } from '../../lib/api'
 import { collect, inRange } from '../../lib/form'
 import { duration, int } from '../../lib/format'
 import { useAction, useQuery } from '../../lib/hooks'
 import { renderPowPage } from '../../lib/powpage'
-import { botChallenge, powErrors } from '../../lib/site'
+import { botChallenge, powErrors, shieldEnabled, shieldSettings } from '../../lib/site'
 import type { BotChallengeConfig, CCRule, Settings, Site } from '../../lib/types'
 
 type KeyType = NonNullable<CCRule['key_type']>
@@ -75,18 +76,16 @@ export function CCTab() {
               </Empty>
             ) : (
               <div className="overflow-x-auto">
-                <table className="tbl tbl-pinned min-w-[980px]">
+                <table className="tbl tbl-pinned min-w-[720px]">
                   <caption className="sr-only">CC 限流规则</caption>
                   <thead>
                     <tr>
                       <th scope="col">启用</th>
                       <th scope="col">名称</th>
-                      <th scope="col">站点</th>
                       <th scope="col">路径</th>
                       <th scope="col">限流维度</th>
                       <th scope="col">频率上限</th>
-                      <th scope="col">超限动作</th>
-                      <th scope="col">封禁时长</th>
+                      <th scope="col">超限处理</th>
                       <th scope="col">
                         <span className="sr-only">操作</span>
                       </th>
@@ -98,8 +97,10 @@ export function CCTab() {
                         <td>
                           <Switch checked={r.enabled} disabled={readOnly || !!pending} onChange={(v) => toggle(r, v)} label={`启用规则 ${r.name}`} />
                         </td>
-                        <td className="max-w-52 font-medium [overflow-wrap:anywhere]">{r.name}</td>
-                        <td>{siteName(sites, r.site_id)}</td>
+                        <td className="max-w-52 [overflow-wrap:anywhere]">
+                          <span className="font-medium">{r.name}</span>
+                          <span className="block text-xs text-ink-2">{siteName(sites, r.site_id)}</span>
+                        </td>
                         <td className="num max-w-64 [overflow-wrap:anywhere]">{r.path_pattern}</td>
                         <td className="max-w-48 [overflow-wrap:anywhere]">
                           {KEYS[r.key_type ?? 'ip']?.label ?? '源 IP'}
@@ -110,8 +111,8 @@ export function CCTab() {
                         </td>
                         <td>
                           <Badge tone={r.action === 'block' ? 'danger' : 'cyber'}>{ACTIONS[r.action]?.label ?? r.action}</Badge>
+                          <span className="mt-1 block text-xs whitespace-nowrap text-ink-2">{r.ban_seconds > 0 ? `持续 ${duration(r.ban_seconds)}` : '仅超限请求'}</span>
                         </td>
-                        <td className="num whitespace-nowrap">{r.ban_seconds > 0 ? duration(r.ban_seconds) : '不封禁'}</td>
                         <td className="text-right whitespace-nowrap">
                           <WriteOnly><IconButton label={`编辑 ${r.name}`} icon={Pencil} onClick={() => setEditing(r)} /></WriteOnly>
                           <WriteOnly><IconButton label={`删除 ${r.name}`} icon={Trash2} danger onClick={() => remove(r)} /></WriteOnly>
@@ -131,115 +132,100 @@ export function CCTab() {
   )
 }
 
+const shielded = (s: Site) => shieldEnabled(botChallenge(s))
+
 function PowSection() {
-  const settings = useQuery<Settings>(useAccess().admin ? '/system/settings' : null)
   const q = useSites()
-  const [selected, setSelected] = useState('')
+  const update = (next: Site) => q.setData((d) => ({ items: (d.items ?? []).map((s) => (s.id === next.id ? { ...s, ...next } : s)) }))
+  return (
+    <Async q={q} skeleton={<SkeletonRows />}>
+      {({ items }) => items?.length ? <PowSites items={items} onUpdate={update} /> : (
+        <Panel title="人机验证" icon={Bot} color="--engine-pow">
+          <Empty icon={Bot} title="还没有防护站点">
+            人机验证按站点配置，请先添加一个站点。
+          </Empty>
+        </Panel>
+      )}
+    </Async>
+  )
+}
+
+function PowSites({ items, onUpdate }: { items: Site[]; onUpdate: (s: Site) => void }) {
+  const settings = useQuery<Settings>(useAccess().admin ? '/system/settings' : null)
+  const [site, pick] = useSitePick(items, shielded)
   const [editing, setEditing] = useState<Site | null>(null)
   const [done, setDone] = useState(false)
-  const items = q.data?.items ?? []
-  const current = items.find((s) => s.id === selected) ?? items[0]
-  const update = (next: Site) => q.setData((d) => ({ items: (d.items ?? []).map((s) => (s.id === next.id ? { ...s, ...next } : s)) }))
-
+  const pow = botChallenge(site)
   return (
-    <Panel title="人机验证" icon={Bot} color="--engine-pow" bodyClass="">
-      <p className="border-b border-line px-5 py-3 text-[13px] text-ink-2">防护模式下启用人机验证后，命中验证规则或进入等候室时需通过验证。开启全站五秒盾后，所有访客首次访问都需要验证。</p>
-      <Async
-        q={q}
-        skeleton={
-          <div className="p-5">
-            <SkeletonRows />
+    <>
+      <SitePicker items={items} site={site} onPick={pick} on={shielded} what="全站五秒盾" state={(s) => (shielded(s) ? '五秒盾已开启' : '五秒盾未开启')} />
+      <Panel title="人机验证" icon={Bot} color="--engine-pow" bodyClass="">
+        <p className="border-b border-line px-5 py-3 text-[13px] text-ink-2">防护模式下，全站五秒盾要求访客首次访问时验证。等候室入场验证在「等候室限流」中单独设置。两项都关闭时，命中人机验证规则仍需验证。</p>
+        <div className="grid xl:grid-cols-[minmax(0,1fr)_30rem]">
+          <div className="min-w-0 p-5">
+            <PowCard key={site.id} site={site} onEdit={() => setEditing(site)} onUpdate={onUpdate} />
           </div>
-        }
-      >
-        {() =>
-          !current ? (
-            <Empty icon={Bot} title="还没有防护站点">
-              人机验证按站点配置，请先添加一个站点。
-            </Empty>
-          ) : (
-            <div className="grid xl:grid-cols-[minmax(0,1fr)_30rem]">
-              <div className="grid content-start gap-3 p-5 md:grid-cols-2 xl:grid-cols-1 2xl:grid-cols-2">
-                {items.map((s) => (
-                  <PowCard key={s.id} site={s} selected={s.id === current.id} onSelect={() => setSelected(s.id)} onEdit={() => setEditing(s)} onUpdate={update} />
-                ))}
+          <div className="min-w-0 border-line p-5 max-xl:border-t xl:border-l">
+            {pow.mode === 'captcha' ? (
+              <div className="rounded-control border border-line bg-subtle p-5">
+                <h3 className="font-medium break-all">「{site.name}」的 SVG 图形验证码</h3>
+                <p className="mt-2 text-[13px] text-ink-2">访客需输入图片中的字符或算式答案。验证码在访问站点时随机生成，可用于纯 HTTP 站点。</p>
               </div>
-              <div className="border-line p-5 max-xl:border-t xl:border-l">
-                {botChallenge(current).mode === 'captcha' ? (
-                  <div className="rounded-control border border-line bg-subtle p-5">
-                    <h3 className="font-medium break-all">「{current.name}」的 SVG 图形验证码</h3>
-                    <p className="mt-2 text-[13px] text-ink-2">访客需输入图片中的字符或算式答案。验证码在访问站点时随机生成，可用于纯 HTTP 站点。</p>
-                  </div>
-                ) : (
-                  <>
-                    <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-                      <h3 className="min-w-0 truncate text-[13px] font-medium text-ink-2">「{current.name}」的验证页预览</h3>
-                      <Segmented
-                        label="预览状态"
-                        value={done ? 'done' : 'working'}
-                        options={[
-                          { value: 'working', label: '验证中' },
-                          { value: 'done', label: '已通过' },
-                        ]}
-                        onChange={(v) => setDone(v === 'done')}
-                      />
-                    </div>
-                    <iframe
-                      title="人机验证页预览"
-                      sandbox=""
-                      srcDoc={renderPowPage(botChallenge(current).difficulty, done, settings.data?.page_theme, current.name)}
-                      className="h-[30rem] w-full rounded-control border border-line-strong bg-code"
-                    />
-                  </>
-                )}
-              </div>
-            </div>
-          )
-        }
-      </Async>
-      {editing && <PowForm site={editing} onClose={() => setEditing(null)} onUpdate={update} />}
-    </Panel>
+            ) : (
+              <>
+                <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="min-w-0 truncate text-[13px] font-medium text-ink-2">「{site.name}」的验证页预览</h3>
+                  <Segmented
+                    label="预览状态"
+                    value={done ? 'done' : 'working'}
+                    options={[
+                      { value: 'working', label: '验证中' },
+                      { value: 'done', label: '已通过' },
+                    ]}
+                    onChange={(v) => setDone(v === 'done')}
+                  />
+                </div>
+                <iframe
+                  title="人机验证页预览"
+                  sandbox=""
+                  srcDoc={renderPowPage(pow.difficulty, done, settings.data?.page_theme, site.name)}
+                  className="h-[30rem] w-full rounded-control border border-line-strong bg-code"
+                />
+              </>
+            )}
+          </div>
+        </div>
+      </Panel>
+      {editing && <PowForm site={editing} onClose={() => setEditing(null)} onUpdate={onUpdate} />}
+    </>
   )
 }
 
 async function putPow(s: Site, patch: Partial<BotChallengeConfig>) {
   const config = { ...botChallenge(s), ...patch }
-  const next = await api.put<Site>(`/sites/${s.id}`, { bot_challenge: config })
+  const next = await api.put<Site>(`/sites/${s.id}`, { bot_challenge: patch })
   return { ...s, ...next, bot_challenge: { ...config, ...next?.bot_challenge } }
 }
 
 interface PowCardProps {
   site: Site
-  selected: boolean
-  onSelect: () => void
   onEdit: () => void
   onUpdate: (s: Site) => void
 }
 
-function PowCard({ site: s, selected, onSelect, onEdit, onUpdate }: PowCardProps) {
+function PowCard({ site: s, onEdit, onUpdate }: PowCardProps) {
   const { readOnly } = useAccess()
   const pow = botChallenge(s)
   const { pending, run } = useAction()
   const change = (patch: Partial<BotChallengeConfig>, msg: string) => run('pow', async () => onUpdate(await putPow(s, patch)), msg)
   return (
-    <article className={cx('rounded-card border bg-(--bg-input) p-5', selected ? 'border-(--tone)' : 'border-line')} style={tone('--engine-pow')} aria-label={s.name}>
-      <header className="flex items-center gap-3">
-        <h3 className="mr-auto min-w-0 truncate font-semibold">{s.name}</h3>
-        <Switch
-          label={`为 ${s.name} 启用人机验证`}
-          checked={pow.enabled}
-          disabled={readOnly || !!pending}
-          onChange={(enabled) => change({ enabled }, `「${s.name}」已${enabled ? '启用' : '停用'}人机验证`)}
-        />
-      </header>
+    <article aria-label={s.name}>
+      <h3 className="truncate font-semibold">{s.name}</h3>
       <Field label="验证模式" className="mt-3">
         <Select
           value={pow.mode}
           disabled={readOnly || !!pending}
-          onValue={(choice) => {
-            onSelect()
-            void change({ mode: choice as BotChallengeConfig['mode'] }, '验证模式已更新')
-          }}
+          onValue={(choice) => void change({ mode: choice as BotChallengeConfig['mode'] }, '验证模式已更新')}
         >
           {CHALLENGE_MODES.map((m) => (
             <option key={m.value} value={m.value}>
@@ -248,15 +234,15 @@ function PowCard({ site: s, selected, onSelect, onEdit, onUpdate }: PowCardProps
           ))}
         </Select>
       </Field>
-      <dl className={cx('mt-3 space-y-2 text-[13px]', !pow.enabled && 'grayscale')}>
+      <dl className="mt-3 space-y-2 text-[13px]">
         <div className="flex items-center justify-between gap-3">
           <dt className="text-ink-2">全站五秒盾</dt>
           <dd>
             <Switch
               label={`为 ${s.name} 开启全站五秒盾`}
-              checked={pow.always_on}
-              disabled={readOnly || !pow.enabled || !!pending}
-              onChange={(always_on) => change({ always_on }, `「${s.name}」已${always_on ? '开启' : '关闭'}全站五秒盾`)}
+              checked={shieldEnabled(pow)}
+              disabled={readOnly || !!pending}
+              onChange={(enabled) => change(shieldSettings(enabled), `「${s.name}」已${enabled ? '开启' : '关闭'}全站五秒盾`)}
             />
           </dd>
         </div>
@@ -277,9 +263,6 @@ function PowCard({ site: s, selected, onSelect, onEdit, onUpdate }: PowCardProps
         <Button small icon={Pencil} disabled={readOnly || !!pending} onClick={onEdit}>
           调整参数
         </Button>
-        <Button small variant="ghost" aria-pressed={selected} onClick={onSelect}>
-          {pow.mode === 'captcha' ? (selected ? '已选中' : '查看说明') : selected ? '正在预览' : '预览验证页'}
-        </Button>
       </div>
     </article>
   )
@@ -292,19 +275,14 @@ function PowForm({ site, onClose, onUpdate }: { site: Site; onClose: () => void;
       title={`「${site.name}」的人机验证`}
       width="36rem"
       initial={initial}
-      validate={(f) => collect(powErrors(f))}
+      validate={(f) => collect(powErrors(f, initial.ttl_sec))}
       save={async (f) => onUpdate(await putPow(site, f))}
       submitLabel="保存参数"
       success="人机验证参数已保存"
       onClose={onClose}
       onSaved={() => {}}
     >
-      {(f, set, err) => (
-        <>
-          <Switch showLabel label="启用人机验证" checked={f.enabled} onChange={(enabled) => set({ enabled })} />
-          <PowFields value={f} errors={err} onChange={set} />
-        </>
-      )}
+      {(f, set, err) => <PowFields value={f} errors={err} onChange={set} />}
     </FormDialog>
   )
 }

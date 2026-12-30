@@ -33,7 +33,7 @@ export function IPTab() {
         label="名单来源"
         value={feeds ? 'feeds' : 'manual'}
         options={[{ value: 'manual', label: '手动黑白名单' }, { value: 'feeds', label: '外部黑名单 URL 订阅' }]}
-        onChange={(list) => setParams({ tab: 'ip', list: list === 'manual' ? 'blacklist' : list }, { replace: true })}
+        onChange={(list) => setParams({ tab: 'ip', list: list === 'manual' ? 'blacklist' : list })}
       />
       {feeds ? <FeedsTab /> : <ManualList />}
     </div>
@@ -69,7 +69,7 @@ function ManualList() {
         <Segmented<ListType>
           label="名单类型"
           value={list}
-          onChange={(v) => setParams({ tab: 'ip', list: v }, { replace: true })}
+          onChange={(v) => setParams({ tab: 'ip', list: v })}
           options={(['blacklist', 'whitelist'] as const).map((t) => ({
             value: t,
             label: (
@@ -123,7 +123,7 @@ function ManualList() {
             )
           return (
             <div className="overflow-x-auto">
-              <table className="tbl tbl-pinned min-w-[960px]">
+              <table className="tbl tbl-pinned min-w-[720px]">
                 <caption className="sr-only">{NAMES[list]}</caption>
                 <thead>
                   <tr>
@@ -131,8 +131,7 @@ function ManualList() {
                     <th scope="col">生效范围</th>
                     <th scope="col">来源</th>
                     <th scope="col" className="w-1/3">备注</th>
-                    <th scope="col">添加时间</th>
-                    <th scope="col">剩余时间</th>
+                    <th scope="col">剩余 / 添加时间</th>
                     <th scope="col">
                       <span className="sr-only">操作</span>
                     </th>
@@ -153,9 +152,9 @@ function ManualList() {
                           <Badge tone={src.tone}>{src.label}</Badge>
                         </td>
                         <td className="[overflow-wrap:anywhere]">{r.reason || <span className="text-ink-3">无</span>}</td>
-                        <td className="num whitespace-nowrap">{dateTime(r.created_at)}</td>
                         <td className="num whitespace-nowrap">
                           <Countdown until={r.expires_at} />
+                          <span className="block text-xs text-ink-2">{dateTime(r.created_at)}</span>
                         </td>
                         <td className="text-right">
                           <WriteOnly><IconButton label={`移除 ${r.ip_cidr}`} icon={Trash2} danger onClick={() => remove(r)} /></WriteOnly>

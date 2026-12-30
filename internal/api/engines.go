@@ -127,7 +127,8 @@ func (s *Server) engines(*http.Request) (any, error) {
 		Rules        int        `json:"rule_count,omitempty"`
 	}
 	type engineStatus struct {
-		Nodes []nodeStatus `json:"nodes,omitempty"`
+		FleetManaged bool         `json:"fleet_managed,omitempty"`
+		Nodes        []nodeStatus `json:"nodes,omitempty"`
 		model.EngineStatus
 		RuleCount *int `json:"rule_count,omitempty"`
 	}
@@ -166,9 +167,16 @@ func (s *Server) engines(*http.Request) (any, error) {
 	result["semantic"] = sem
 
 	health := s.pipeline.CrowdSecStatus()
+	if s.fleetManaged.Load() != nil {
+		p.CrowdSec = model.CrowdSecConfig{Enabled: health.Status != "disabled"}
+	}
 	add("crowdsec", "CrowdSec", health.Status, p.CrowdSec.Enabled, p.CrowdSec, nil)
 	cs := result["crowdsec"]
 	cs.Version = "CrowdSec LAPI v1"
+	if s.fleetManaged.Load() != nil {
+		cs.FleetManaged = true
+		cs.Version = "CrowdSec · Fleet"
+	}
 	if !health.LastSync.IsZero() {
 		cs.LastSync = &health.LastSync
 	}

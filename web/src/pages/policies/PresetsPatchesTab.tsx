@@ -147,7 +147,7 @@ function Patches() {
             </Empty>
           ) : (
             <div className="overflow-x-auto">
-              <table className="tbl tbl-pinned min-w-[820px]">
+              <table className="tbl tbl-pinned min-w-[760px]">
                 <caption className="sr-only">虚拟补丁列表</caption>
                 <thead>
                   <tr>

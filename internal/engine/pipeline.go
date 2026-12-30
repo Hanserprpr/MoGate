@@ -23,6 +23,7 @@ import (
 	"mogate/internal/engine/ratelimit"
 	"mogate/internal/engine/semantic"
 	"mogate/internal/engine/smartban"
+	"mogate/internal/engine/trap"
 	"mogate/internal/engine/vibeguard"
 	"mogate/internal/model"
 )
@@ -62,6 +63,7 @@ type Pipeline struct {
 	vibe      *vibeguard.Guard
 	limiter   *ratelimit.Limiter
 	bouncer   crowdsec.Bouncer
+	managed   atomic.Bool
 	ingest    openappsec.Adapter
 	feedback  feedbackWriter
 }
@@ -97,12 +99,18 @@ func Validate(policy model.Policy) error {
 // Prepare performs all fallible work before the caller persists a policy.
 // The returned function publishes exactly the snapshot that was validated.
 func (p *Pipeline) Prepare(policy model.Policy) (func(), error) {
+	if p.managed.Load() {
+		// Ignore local credentials on startup, even before the first Hub snapshot.
+		policy.CrowdSec = model.CrowdSecConfig{}
+	}
 	next, err := compile(policy, p.limiter, &p.bouncer, &p.feeds, &p.fleetBans, p.vibe, p.Smart)
 	if err != nil {
 		return nil, err
 	}
 	return func() {
-		p.bouncer.Reload(policy.CrowdSec)
+		if !p.managed.Load() {
+			p.bouncer.Reload(policy.CrowdSec)
+		}
 		if c := p.cluster.Load(); c != nil {
 			next.configureCluster(c)
 		}
@@ -227,7 +235,7 @@ func compile(policy model.Policy, l *ratelimit.Limiter, b *crowdsec.Bouncer, fee
 		}
 		s.stages = append(s.stages, stage{"cc", cc})
 	}
-	s.stages = append(s.stages, stage{"vibeguard", v})
+	s.stages = append(s.stages, stage{"trap", trap.Detector{}}, stage{"vibeguard", v})
 	custom, err := s.compileCustom(policy.CustomRules)
 	if err != nil {
 		return nil, err
@@ -380,10 +388,14 @@ func (p *Pipeline) Inspect(site model.Site, r *http.Request, ip string) (verdict
 				switch d.name {
 				case "vibeguard", "apishield", "custom", "coraza", "semantic":
 					p.vibe.RecordBlock(site, ip, v.Engine)
+				case "trap":
+					if v.AttackType == trap.Scored {
+						p.vibe.RecordBlock(site, ip, v.Engine)
+					}
 				}
 			}
 			// Preserve the first observation without bypassing later defenses.
-			if v.Action == "observe" && (d.name == "geo" || d.name == "apishield" || d.name == "custom" || d.name == "vibeguard") {
+			if v.Action == "observe" && (d.name == "geo" || d.name == "apishield" || d.name == "custom" || d.name == "vibeguard" || d.name == "trap") {
 				if observation.Action == "" {
 					observation = v
 				}
@@ -406,8 +418,22 @@ func (p *Pipeline) ReplaceDecisions(items []model.Decision) error {
 	return p.bouncer.Cache.Replace(items)
 }
 func (p *Pipeline) Ingest(r *http.Request) (model.AttackEvent, error) { return p.ingest.Ingest(r) }
-func (p *Pipeline) CrowdSecStatus() crowdsec.Health                   { return p.bouncer.Status() }
-func (p *Pipeline) OpenAppSecStatus() string                          { return p.ingest.Status() }
+func (p *Pipeline) SetFleetManaged(managed bool) {
+	if p.managed.Swap(managed) != managed {
+		p.bouncer.Reload(model.CrowdSecConfig{})
+	}
+}
+func (p *Pipeline) OnCrowdSecChange(fn func())               { p.bouncer.OnChange = fn }
+func (p *Pipeline) FleetCrowdSec() model.FleetCrowdSec       { return p.bouncer.FleetState() }
+func (p *Pipeline) FleetCrowdSecSet() model.FleetCrowdSecSet { return p.bouncer.FleetSet() }
+func (p *Pipeline) ApplyFleetCrowdSec(state model.FleetCrowdSec, items []model.Decision) error {
+	if !p.managed.Load() {
+		return fmt.Errorf("not a managed node")
+	}
+	return p.bouncer.ApplyFleet(state, items)
+}
+func (p *Pipeline) CrowdSecStatus() crowdsec.Health { return p.bouncer.Status() }
+func (p *Pipeline) OpenAppSecStatus() string        { return p.ingest.Status() }
 
 func (p *Pipeline) CorazaRuleCount() int {
 	if c := p.current.Load().coraza; c != nil {
@@ -478,9 +504,9 @@ func (p *Pipeline) MayChallenge(site model.Site) bool {
 	s := p.current.Load()
 	applies := func(ids map[string]bool) bool { return ids[""] || ids["*"] || ids[site.ID] }
 	bots := site.VibeGuard.BotPolicies()
-	return site.BotChallenge.Enabled && site.BotChallenge.AlwaysOn ||
+	return site.BotChallenge.SiteWide() ||
 		site.Engines.CC && (s.ccOnly == nil || s.ccOnly[site.ID]) && applies(s.ccPrompts) ||
-		applies(s.customPrompts) || site.Engines.CrowdSec && s.crowdPrompt ||
+		applies(s.customPrompts) || site.Engines.CrowdSec && (s.crowdPrompt || p.managed.Load() && p.bouncer.Status().Status != "disabled") ||
 		site.Geo.Enabled && site.Geo.Action == "challenge" || !site.Geo.Enabled && s.geoPrompt ||
 		site.VibeGuard.Enabled && (site.VibeGuard.VerifyBotIP || bots.Search == "challenge" || bots.Training == "challenge" || bots.User == "challenge" || bots.Other == "challenge")
 }

@@ -5,9 +5,9 @@ import { COMMON_COUNTRIES, COUNTRIES } from '../lib/countries'
 import { inRange, type Errors } from '../lib/form'
 import { duration } from '../lib/format'
 import { useQuery } from '../lib/hooks'
-import { DEFAULT_AI_BOTS, VIBE_LIMITS, type GatewayDraft } from '../lib/site'
+import { DEFAULT_AI_BOTS, DEFAULT_TRAP_PATHS, shieldEnabled, shieldSettings, VIBE_LIMITS, type GatewayDraft } from '../lib/site'
 import { CRS_LEVELS } from '../lib/meta'
-import type { AIBotAction, BotChallengeConfig, CorazaGroups, CRSOverride, DLPConfig, GeoAction, GeoRuleConfig, VibeGuardConfig } from '../lib/types'
+import type { AIBotAction, BotChallengeConfig, CorazaGroups, CRSOverride, DLPConfig, GeoAction, GeoRuleConfig, TrapMode, VibeGuardConfig } from '../lib/types'
 import { Flag } from './badges'
 import { Badge, Button, cx, Field, NumberInput, Segmented, Skeleton, Switch } from './ui'
 
@@ -169,9 +169,9 @@ export function PowFields({ value: p, onChange, errors }: { value: BotChallengeC
       <div className="flex items-center justify-between gap-4">
         <span>
           <span className="block text-sm">全站五秒盾</span>
-          <span className="block text-xs text-ink-2">{p.always_on ? '首次访问需验证，读取 /robots.txt 除外。' : '命中验证规则或进入防护模式下的等候室时触发。'}</span>
+          <span className="block text-xs text-ink-2">{shieldEnabled(p) ? '首次访问需验证，读取 /robots.txt 除外。' : '关闭后，等候室入场验证和规则验证仍按各自配置生效。'}</span>
         </span>
-        <Switch label="全站五秒盾" checked={p.always_on} onChange={(always_on) => onChange({ always_on })} />
+        <Switch label="全站五秒盾" checked={shieldEnabled(p)} onChange={(enabled) => onChange(shieldSettings(enabled))} />
       </div>
       {p.mode !== 'captcha' && (
         <div>
@@ -222,6 +222,55 @@ const AI_BOT_GROUPS = [
   { key: 'user', label: '用户主动访问', examples: 'ChatGPT-User、Claude-User、Perplexity-User' },
   { key: 'other', label: '其他自动采集', examples: 'Amazonbot、Diffbot、Scrapy' },
 ] as const
+
+const TRAP_MODES: { value: TrapMode; label: string; hint: string }[] = [
+  { value: 'off', label: '关闭', hint: '不检查陷阱路径。' },
+  { value: 'observe', label: '仅记录', hint: '命中写入攻击日志，请求照常处理。建议先用几天，确认没有正常访问命中。' },
+  { value: 'block', label: '拦截', hint: '命中返回 403，并计入自动封禁。' },
+]
+
+/** bans 表示命中后有自动封禁机制接手 */
+export function TrapFields({ mode, paths, error, bans, protect, onMode, onPaths }: {
+  mode: TrapMode
+  paths: string
+  error?: string
+  bans: 'smart' | 'vibe' | null
+  protect: boolean
+  onMode: (mode: TrapMode) => void
+  onPaths: (paths: string) => void
+}) {
+  return (
+    <>
+      <div className="space-y-2">
+        <Segmented<TrapMode>
+          full
+          className="max-md:[&_button]:min-h-11"
+          label="陷阱路径处理方式"
+          value={mode}
+          options={TRAP_MODES.map(({ value, label }) => ({ value, label }))}
+          tone={(m) => (m === 'block' ? 'bg-danger-soft text-danger-text' : m === 'observe' ? 'bg-warn-soft text-warn-text' : 'bg-(--bg-selected) text-ink')}
+          onChange={onMode}
+        />
+        <p className="text-xs text-ink-2">{TRAP_MODES.find((m) => m.value === mode)!.hint}</p>
+      </div>
+      {mode === 'block' && (
+        !protect ? <p className="text-[13px] text-warn-text">站点未处于拦截模式，命中不会被拦截，也不会封禁来源。</p>
+          : bans === 'smart' ? <p className="text-[13px] text-ink-2">智能封禁已启用。同一 IP 5 分钟内命中两次即临时封禁，首次 15 分钟。</p>
+            : bans === 'vibe' ? <p className="text-[13px] text-warn-text">未启用智能封禁。命中按 Vibe 自动熔断的次数累计，达到阈值才封禁。</p>
+              : <p className="text-[13px] text-warn-text">未启用智能封禁，命中只拦截当次请求。</p>
+      )}
+      {mode !== 'off' && (
+        <div className="space-y-2">
+          <Field label="陷阱路径" required error={error} hint="每行一条，不区分大小写。以 / 结尾时包含其下所有路径，否则只匹配该路径。请删除本站点真实使用的路径。">
+            <textarea className="input num" rows={8} spellCheck={false} placeholder="/wp-login.php" value={paths} onChange={(e) => onPaths(e.target.value)} />
+          </Field>
+          <Button small className="max-md:min-h-11!" disabled={paths === DEFAULT_TRAP_PATHS.join('\n')} onClick={() => onPaths(DEFAULT_TRAP_PATHS.join('\n'))}>恢复默认清单</Button>
+        </div>
+      )}
+      {mode === 'block' && <p className="text-xs leading-5 text-ink-2">从网页链接或嵌入内容带来的访问，以及自称搜索引擎的爬虫，只拦截、不计入封禁。</p>}
+    </>
+  )
+}
 
 export function VibeGuardFields({ value: v, onChange, errors }: {
   value: VibeGuardConfig

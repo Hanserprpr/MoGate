@@ -84,7 +84,7 @@ func (a *attackAlerts) publish(e model.AttackEvent) {
 	if vibe {
 		key.attack = "vibe-ban"
 	} else if !s.AlertOnAttack || e.Action != "blocked" || (len(s.AlertAttackTypes) > 0 &&
-		!slices.ContainsFunc(s.AlertAttackTypes, func(name string) bool { return strings.EqualFold(name, e.AttackType) })) {
+		!slices.ContainsFunc(s.AlertAttackTypes, func(name string) bool { return alertMatches(name, e) })) {
 		return
 	}
 	now := time.Now()
@@ -253,4 +253,11 @@ func (s *Server) checkCertificates() {
 			log.Printf("certificate webhook: %v", err)
 		}
 	}
+}
+
+// Virtual patch hits were reported as "WAF" before they had their own types.
+// Keep existing alert filters working.
+func alertMatches(name string, e model.AttackEvent) bool {
+	return strings.EqualFold(name, e.AttackType) ||
+		e.Engine == "coraza" && strings.EqualFold(name, "WAF") && (e.AttackType == "VirtualPatch" || e.AttackType == "Exposure")
 }

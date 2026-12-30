@@ -94,6 +94,16 @@ grep -Fxq '当前为单机/主控模式（未接入远端主控）' "$proc/outpu
 agent=$data/fleet-agent.json
 printf '%s\n' '{"hub_url":"https://hub.example.com:9443","node_token":"PRIVATE","node_id":"n-1","node_name":"Hong Kong 1","joined_at":"2026-12-27T00:00:00Z","extra":"HIDDEN"}' > "$agent"
 fleet_cmd status > "$proc/output" 2>&1
+# Managed nodes use the Hub without requiring a local Docker installation.
+(
+    check_docker() { echo unexpected > "$proc/docker"; exit 1; }
+    sidecar crowdsec status | grep -Fq '主控'
+    for action in enable disable; do
+        if (sidecar crowdsec "$action") > "$proc/error" 2>&1; then exit 1; fi
+        grep -Fq '请在主控操作' "$proc/error"
+    done
+    [[ ! -e $proc/docker ]]
+)
 for field in "$hub" n-1 'Hong Kong 1' '2026-12-27T00:00:00Z'; do
     grep -Fq "$field" "$proc/output"
 done

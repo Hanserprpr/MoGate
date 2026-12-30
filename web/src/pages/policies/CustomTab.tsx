@@ -85,7 +85,7 @@ export function CustomTab() {
               </Empty>
             ) : (
               <div className="overflow-x-auto">
-                <table className="tbl tbl-pinned min-w-[960px]">
+                <table className="tbl tbl-pinned min-w-[720px]">
                   <caption className="sr-only">自定义规则，按优先级排列</caption>
                   <thead>
                     <tr>
@@ -93,7 +93,6 @@ export function CustomTab() {
                       <th scope="col" className="text-right!" title="数字小的先匹配">优先级</th>
                       <th scope="col">名称</th>
                       <th scope="col" className="w-2/5">条件</th>
-                      <th scope="col">站点</th>
                       <th scope="col">动作</th>
                       <th scope="col">
                         <span className="sr-only">操作</span>
@@ -111,7 +110,10 @@ export function CustomTab() {
                               <Switch checked={r.enabled} disabled={readOnly || !!pending} onChange={(v) => toggle(r, v)} label={`启用规则 ${r.name}`} />
                             </td>
                             <td className="num text-right">{r.priority}</td>
-                            <td className="max-w-60 font-medium [overflow-wrap:anywhere]">{r.name}</td>
+                            <td className="max-w-60 [overflow-wrap:anywhere]">
+                              <span className="font-medium">{r.name}</span>
+                              <span className="block text-xs text-ink-2">{siteName(sites, r.site_id)}{!!r.excluded_bindings?.length && ` · 已排除 ${r.excluded_bindings.length} 个绑定`}</span>
+                            </td>
                             <td className="[overflow-wrap:anywhere]">
                               {(r.conditions ?? []).map((c, i) => (
                                 <span key={i} className="block">
@@ -120,7 +122,6 @@ export function CustomTab() {
                                 </span>
                               ))}
                             </td>
-                            <td>{siteName(sites, r.site_id)}{!!r.excluded_bindings?.length && <div className="text-xs text-ink-3">已排除 {r.excluded_bindings.length} 个绑定</div>}</td>
                             <td>
                               <Badge tone={a.tone}>{a.label}</Badge>
                             </td>

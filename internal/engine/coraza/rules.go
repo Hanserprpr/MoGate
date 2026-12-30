@@ -221,7 +221,8 @@ type compiled struct {
 	count           int
 	// Direct callers can provide an exemption predicate without numeric IDs.
 	// Cache the strings once, excluding the generic CRS score evaluators.
-	ruleIDs []string
+	ruleIDs  []string
+	patchIDs map[string]bool
 }
 
 var cache = struct {
@@ -282,7 +283,7 @@ func compile(f fingerprint) (*compiled, error) {
 	if err != nil {
 		return nil, fmt.Errorf("compile Coraza CRS: %w", err)
 	}
-	next := &compiled{limits: f.limits, key: key, waf: instance, count: count, ruleIDs: ruleIDs,
+	next := &compiled{limits: f.limits, key: key, waf: instance, count: count, ruleIDs: ruleIDs, patchIDs: compiledPatchIDs(f.patches),
 		jsonNamesReview: f.level == 1 && f.threshold == 5 && f.disabled == 0}
 	// Multiple adapters and in-flight requests may still reference the
 	// previous generation after eviction. Release shared regex ownership

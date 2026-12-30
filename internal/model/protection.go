@@ -65,6 +65,10 @@ type BotChallengeConfig struct {
 	AlwaysOn   bool   `json:"always_on"`
 }
 
+func (b BotChallengeConfig) SiteWide() bool {
+	return b.Enabled && b.AlwaysOn
+}
+
 func (b BotChallengeConfig) Valid() bool {
 	return (b.Mode == "pow" || b.Mode == "captcha") &&
 		b.Difficulty >= 12 && b.Difficulty <= 22 && b.TTLSec >= 1 && b.TTLSec <= 1<<31-1
@@ -254,6 +258,7 @@ func NormalizeSettings(s *Settings) {
 // Live health is owned by the proxy, never by an API client or a backup.
 func NormalizeSite(s *Site) {
 	s.BotMonitor = s.BotMonitor.Normalized()
+	s.Traps = s.Traps.Normalized()
 	s.ListenAddresses = canonicalAddresses(s.ListenAddresses)
 	s.ImportReview = slices.Clone(s.ImportReview)
 	normalizeGateway(s)
@@ -334,6 +339,11 @@ func NormalizeSite(s *Site) {
 		s.Geo.Action = "block"
 	}
 	s.Geo.Countries = append([]string{}, s.Geo.Countries...)
+	// Older documents coupled admission to the site switch. Resolve it before
+	// applying partial edits so later site changes cannot toggle admission.
+	if s.WaitingRoom != (WaitingRoomConfig{}) && s.WaitingRoom.RequireChallenge == nil {
+		s.WaitingRoom.RequireChallenge = new(s.BotChallenge.Enabled)
+	}
 	b := &s.BotChallenge
 	if b.Mode == "" {
 		b.Mode = "pow"

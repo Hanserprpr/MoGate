@@ -31,6 +31,7 @@
   - **页面动态加密（Dynamic Protection）**：每次请求随机密钥加密 HTML/JS 响应体，防静态爬虫抓取源码。
   - **智能封禁**。在「策略与规则 → 智能封禁」选择 HTTP 站点并启用。按站点和来源 IP 分级临时封禁，保留近 30 天的处罚记录。永久封禁和网段封禁建议均需管理员确认。启用前请核对可信代理和真实客户端 IP，避免将共享出口当成单一访客。详见[计分、复核和接口变更](docs/API_SPEC.md#智能封禁)。
   - **[AI 爬虫与引流](docs/API_SPEC.md#ai-爬虫与引流)** 在「监控」下按站点和平台查看爬虫请求、网段匹配、成功响应、防护处置和浏览器引流落地。仅带 UTM 标记的访问单列。主控汇总受管节点数据，无需开启访问日志。
+  - **陷阱路径**。列出站点不存在、只有扫描器才会访问的路径，命中后拦截并计入智能封禁。在站点的「核心安全」中设置，默认关闭，建议先用「仅记录」核对。详见[匹配和计分规则](docs/API_SPEC.md#陷阱路径)。
   - **Vibe Guard（AI 编程项目一键加固）**：一键封禁遗忘的调试/文档端点（`/swagger`、`/openapi.json`、`/debug/pprof`、`/metrics`）、封禁 SourceMap 与开发残留（`*.js.map`、`/.cursor/`、`docker-compose.yml`）、拦截 GraphQL Introspection、按搜索收录、模型训练、用户主动访问、其他自动采集分别设置[AI 爬虫防护](docs/API_SPEC.md#ai-爬虫防护)，可选核验官方 IP，读取 `/robots.txt` 免人机验证、以及反 AI Agent 高频试探自动熔断与生产隐匿规则响应头。
   - **响应防敏感信息泄漏（DLP）**：支持手机号、身份证、Luhn 银行卡、邮箱、OpenAI / Anthropic / Gemini / Supabase / Stripe / GitHub / AWS 密钥与报错堆栈自动脱敏或阻断；支持**仅检测 4xx/5xx 异常响应**与**路径排除**，完美兼容 `new-api` 等正常下发令牌的站点。
 - **反向代理与运维**：
@@ -123,7 +124,7 @@ sha256sum -c --ignore-missing SHA256SUMS && tar -xzf mogate-linux-amd64.tar.gz &
 
 **等候室人数**　首次放行和排队获准后，临时占用一个名额 15 秒。可见页面立即发送心跳，首次成功后转为前台在线，之后每 15 秒续期。最后一次心跳满 45 秒释放名额。若配置的通行有效期更短，以较短者为准。刷新、API 请求和排队轮询均不能续期。有效通行数包括临时与在线会话，同一通行证只计一次。返回前台时，失效的通行证需要重新申请并按顺序排队。
 
-**入场验证**　防护模式下同时启用等候室和人机验证时，即使全站五秒盾关闭，受保护路径和恢复申请也需要有效的站点 PoW 或图形验证凭证。验证前不占位、不排队。明确的静态资源以及读取 /robots.txt 不占用等候室名额。无脚本的客户端无法持续占位，纯 API 客户端可能无法完成验证。请按业务范围设置路径。验证和心跳能减少自动化流量占位，无法保证每个会话都来自真人。
+**入场验证**　在「策略与规则 → 等候室限流 → 编辑配置」中单独设置「入场人机验证」。新站点默认关闭，旧站点保留原有入场验证状态。防护模式下开启后，受保护路径和恢复申请需要有效的站点 PoW 或图形验证凭证。关闭后，全站五秒盾和配置了人机验证的规则仍可要求验证。验证前不占位、不排队。明确的静态资源以及读取 /robots.txt 不占用等候室名额。无脚本的客户端无法持续占位，纯 API 客户端可能无法完成验证。请按业务范围设置路径。验证和心跳能减少自动化流量占位，无法保证每个会话都来自真人。
 
 **等候室放行（v1.6.8 起）**　每个节点按空位数给队列前面的访客预留名额。例如有 3 个空位时，前 3 位均可在下次轮询时进入，无需等第 1 位先刷新。如果空位多于排队票据，新访客可以直接使用剩余名额。有空位但排队顺序仍会阻挡请求时，节点会回收连续 20 秒没有轮询或重新访问的排队票据。页面恢复后可重新排队。原有排队超时仍是票据的有效期上限。
 
@@ -229,7 +230,9 @@ git tag v1.0.0 && git push origin v1.0.0
 ## 2C4G 部署与可选引擎扩展
 * **裸机 systemd 部署**：见 [deploy/mogate.service](deploy/mogate.service)（默认限制 `MemoryMax=512M`）。
 * **单容器部署**。按 [deploy/Dockerfile](deploy/Dockerfile) 构建镜像后，运行 `docker run -d --name mogate -p 127.0.0.1:9443:9443 -p 8080:8080 -v mogate-data:/var/lib/mogate mogate`。容器内监听 `:9443` 并启用自签 HTTPS，宿主机仅在回环地址发布管理端口。用 `docker exec mogate cat /var/lib/mogate/initial-admin-password` 读取初始密码，在宿主机访问 `https://127.0.0.1:9443` 并修改密码。
-* **联动 CrowdSec**：见 [deploy/docker-compose.crowdsec.yml](deploy/docker-compose.crowdsec.yml) 与 [deploy/crowdsec/](deploy/crowdsec/)。
+* **联动 CrowdSec**。集群只需在主控配置 CrowdSec。首次安装可在主控运行 `sudo mogate-ctl crowdsec enable`，已有可用的主控无需重装。主控从 LAPI 拉取决策，子节点经 Fleet 同步，仅在开启 CrowdSec 的站点生效。启用日志回传后，主控将本地及节点上报的相关攻击事件写入同一份 JSONL。无需对外开放 8081。部署示例见 [deploy/docker-compose.crowdsec.yml](deploy/docker-compose.crowdsec.yml) 与 [deploy/crowdsec/](deploy/crowdsec/)。
+  - 升级时先更新主控，再更新所有子节点。旧节点不能使用集中决策，获取新版策略后会停用原有直连。新节点首次成功应用快照后会覆盖旧的 LAPI 配置。若曾下发密钥，建议所有节点升级后在主控轮换。若手动限制了反向代理路由，需允许已认证的 `GET /api/v1/fleet/crowdsec`。
+  - 主控不可达时，运行中的节点保留最近一次成功同步的名单，过期决策自动失效。缓存不跨进程重启。随附 Compose 默认关闭在线社区情报。
 * **高配接入 open-appsec**：见 [deploy/docker-compose.openappsec.yml](deploy/docker-compose.openappsec.yml)（高级模型请按官方指引自行下载至本地挂载，勿二次分发模型包）。
 
 ## 文档索引

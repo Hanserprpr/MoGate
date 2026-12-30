@@ -56,7 +56,7 @@ func (s *Store) record(siteID string, blocked bool, latency time.Duration, t *mo
 
 // Keep only the key, canonical event ID and counters across writer batches.
 // Full request bodies remain subject to the existing bounded event queue.
-type floodKey struct{ nodeID, nodeName, site, ip, engine, rule, action string }
+type floodKey struct{ nodeID, nodeName, site, ip, engine, rule, action, trap string }
 type eventKey struct{ nodeID, nodeName, id string }
 
 func pendingKey(e *model.AttackEvent) eventKey {
@@ -116,7 +116,12 @@ func (s *Store) EnqueueLive(e *model.AttackEvent) bool {
 	if s.closed {
 		return false
 	}
-	key := floodKey{e.NodeID, e.NodeName, e.SiteID, e.ClientIP, e.Engine, e.RuleID, e.Action}
+	key := floodKey{e.NodeID, e.NodeName, e.SiteID, e.ClientIP, e.Engine, e.RuleID, e.Action, ""}
+	if e.Engine == "trap" {
+		// The log must show which entries were hit, and whether each counted
+		// toward a ban. The payload is a configured entry, so this stays small.
+		key.trap = e.AttackType + " " + e.MatchedPayload
+	}
 	now := time.Now()
 	var agg *flood
 	// Nodes have already aggregated these IDs. The SQL upsert takes the

@@ -1,7 +1,8 @@
 import { Eye, RotateCw, ScanEye } from 'lucide-react'
-import { Link, useSearchParams } from 'react-router-dom'
+import { Link } from 'react-router-dom'
 import { Select } from '../../components/Select'
 import { SaveBar } from '../../components/SaveBar'
+import { SitePicker, useSitePick } from '../../components/SitePicker'
 import { useSites } from '../../components/SiteSelect'
 import { Async, Badge, Button, Field, FieldGroup, Panel, Skeleton, Switch } from '../../components/ui'
 import { useAccess, WriteOnly } from '../../lib/access'
@@ -42,32 +43,30 @@ function validate(f: Draft) {
 
 export function BotMonitorTab() {
   const q = useSites()
-  const [params, setParams] = useSearchParams()
   return (
     <Async q={q} skeleton={<Skeleton className="h-96" />}>
-      {({ items }) => {
-        if (!items?.length) return <NoSites />
-        const site = items.find(s => s.id === params.get('site_id')) ?? items[0]
-        return (
-          <div className="module-stack">
-            <Panel bodyClass="p-4">
-              <Field label="防护站点">
-                <Select value={site.id} onValue={site_id => setParams({ tab: 'bot-monitor', site_id }, { replace: true })}>
-                  {items.map(s => <option key={s.id} value={s.id}>{s.name} · {s.domains?.[0] ?? s.id} · {s.bot_monitor?.mode === 'observe' ? '已配置观察' : '关闭'}</option>)}
-                </Select>
-              </Field>
-            </Panel>
-            {items.map(s => s.bot_monitor && (
-              <div key={s.id} hidden={s.id !== site.id}>
-                <Editor active={s.id === site.id} site={s} config={s.bot_monitor} saved={next => q.setData(d => ({ items: d.items?.map(v => v.id === next.id ? { ...v, ...next } : v) ?? [] }))} />
-              </div>
-            ))}
-            {!site.bot_monitor && <p role="alert">当前服务端尚未提供反爬配置，请先升级。</p>}
-            <Observations key={site.id} id={site.id} />
-          </div>
-        )
-      }}
+      {({ items }) => items?.length
+        ? <BotSites items={items} saved={next => q.setData(d => ({ items: d.items?.map(v => v.id === next.id ? { ...v, ...next } : v) ?? [] }))} />
+        : <NoSites />}
     </Async>
+  )
+}
+
+const observing = (s: Site) => s.bot_monitor?.mode === 'observe'
+
+function BotSites({ items, saved }: { items: Site[]; saved: (next: Site) => void }) {
+  const [site, pick] = useSitePick(items, observing)
+  return (
+    <div className="module-stack">
+      <SitePicker items={items} site={site} onPick={pick} on={observing} what="行为观察" state={s => observing(s) ? '已配置观察' : '关闭'} />
+      {items.map(s => s.bot_monitor && (
+        <div key={s.id} hidden={s.id !== site.id}>
+          <Editor active={s.id === site.id} site={s} config={s.bot_monitor} saved={saved} />
+        </div>
+      ))}
+      {!site.bot_monitor && <p role="alert">当前服务端尚未提供反爬配置，请先升级。</p>}
+      <Observations key={site.id} id={site.id} />
+    </div>
   )
 }
 

@@ -44,12 +44,12 @@ func TestUnicodeSQLReview(t *testing.T) {
 		if change != nil {
 			change(r)
 		}
-		before := r.URL.RequestURI()
+		before, from := r.URL.RequestURI(), r.Header.Get("From")
 		v := p.Inspect(site, r, "192.0.2.10")
 		if block && (v.Action != "block" || v.StatusCode != 403) || !block && v.Action != "" {
 			t.Errorf("%s %s want block=%t got %s %s %s", method, path, block, v.Action, v.Engine, v.RuleID)
 		}
-		if got, err := io.ReadAll(r.Body); err != nil || string(got) != body || before != r.URL.RequestURI() {
+		if got, err := io.ReadAll(r.Body); err != nil || string(got) != body || before != r.URL.RequestURI() || from != r.Header.Get("From") {
 			t.Fatal("review changed request")
 		}
 	}
@@ -57,6 +57,35 @@ func TestUnicodeSQLReview(t *testing.T) {
 	check("GET", "/search/index.php", "q="+url.QueryEscape(thaiSearch), func(r *http.Request) {
 		r.Header.Set("User-Agent", "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; bingbot/2.0; +http://www.bing.com/bingbot.htm) Chrome/116.0.1938.76 Safari/537.36")
 	}, false)
+	// Distinct clients and paths must get the same review. Keep the original
+	// contact header intact, and ensure Coraza alone still detects the collision.
+	const numbered = "ถ้าขับรถที่ความเร็ว 244 กิโลเมตรระยะเบรคคันหลังคันหน้าเท่าไหร่"
+	contact := func(r *http.Request) {
+		r.Header.Set("From", "catalog.team(at)example.org")
+		r.Header.Set("User-Agent", "CatalogReader/1.0")
+	}
+	for _, method := range []string{"GET", "HEAD", "POST"} {
+		for _, text := range []string{thaiSearch, numbered, "كم من حسرات في بطون المقابر"} {
+			values := "phrase=" + url.QueryEscape(text)
+			site.Engines.Semantic = false
+			check(method, "/library", values, contact, true)
+			site.Engines.Semantic = true
+			check(method, "/library", values, contact, false)
+		}
+	}
+	for _, alter := range []func(*http.Request){
+		func(r *http.Request) { r.Header.Add("From", "second(at)example.org") },
+		func(r *http.Request) { r.Header.Set("From", "catalog%28at%29example.org") },
+		func(r *http.Request) { r.Header.Set("From", "catalog(at)example.org;") },
+		func(r *http.Request) { r.Header.Set("From", "sqlmap(at)example.org") },
+		func(r *http.Request) { r.Header.Set("X-Contact", "other(at)example.org") },
+		func(r *http.Request) { r.Header.Set("Referer", "1 OR 1=1") },
+	} {
+		check("GET", "/library", raw, func(r *http.Request) { contact(r); alter(r) }, true)
+	}
+	check("GET", "/library", "phrase="+url.QueryEscape(numbered), nil, false)
+	check("GET", "/library", "phrase="+url.QueryEscape(numbered+" OR 1=1"), contact, true)
+	check("GET", "/library", "phrase="+url.QueryEscape(numbered)+"&item=1+OR+1%3D1", contact, true)
 	for _, method := range []string{"GET", "POST"} {
 		for _, words := range []string{thaiSearch, "की दुकान कहाँ"} {
 			values := "word=" + url.QueryEscape(words) + "&page=2"

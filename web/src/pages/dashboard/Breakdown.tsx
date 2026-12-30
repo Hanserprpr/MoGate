@@ -8,7 +8,7 @@ import { dec1, int } from '../../lib/format'
 import { attackColor, attackLabel, engineMeta } from '../../lib/meta'
 import type { Overview } from '../../lib/types'
 
-const CONTRIBUTORS = ['coraza', 'semantic', 'crowdsec', 'cc', 'openappsec', 'ipfilter', 'custom', 'geo', 'challenge', 'vibeguard', 'dlp']
+const CONTRIBUTORS = ['coraza', 'semantic', 'crowdsec', 'cc', 'openappsec', 'ipfilter', 'custom', 'geo', 'challenge', 'vibeguard', 'trap', 'dlp']
 
 export function Contribution({ d, eventsURL }: { d: Overview; eventsURL: string }) {
   const [hidden, setHidden] = useState<string[]>([])
@@ -18,6 +18,7 @@ export function Contribution({ d, eventsURL }: { d: Overview; eventsURL: string 
     return keys.map((k) => ({ key: k, ...engineMeta(k), count: src.find((e) => e.engine === k)?.count ?? 0 }))
   }, [d.engine_breakdown])
   const all = rows.reduce((s, r) => s + r.count, 0)
+  const hits = rows.filter((r) => r.count > 0)
   const shown = useMemo(() => rows.filter((r) => r.count > 0 && !hidden.includes(r.key)), [rows, hidden])
   const total = shown.reduce((s, r) => s + r.count, 0)
   const build = useCallback(
@@ -44,14 +45,14 @@ export function Contribution({ d, eventsURL }: { d: Overview; eventsURL: string 
       {all ? (
         <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-4 @md:gap-x-6">
           <div className="relative size-28 shrink-0 @md:size-44">
-            <EChart className="size-full" build={build} label={`各引擎命中次数：${rows.map((r) => `${r.label} ${r.count}`).join('，')}`} />
+            <EChart className="size-full" build={build} label={`各引擎命中次数：${hits.map((r) => `${r.label} ${r.count}`).join('，')}`} />
             <p className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center">
               <span className="num text-lg leading-tight font-semibold tracking-tight @md:text-2xl">{int(total)}</span>
               <span className="text-xs text-ink-2">{hidden.length ? '所选引擎命中' : '总命中次数'}</span>
             </p>
           </div>
           <ul className="min-w-48 flex-1 space-y-0.5">
-            {rows.map((r) => {
+            {hits.map((r) => {
               const on = !hidden.includes(r.key)
               return (
                 <li key={r.key} className="flex items-center gap-2">
@@ -67,10 +68,11 @@ export function Contribution({ d, eventsURL }: { d: Overview; eventsURL: string 
                     <span className="num ml-auto">{int(r.count)}</span>
                     <span className="num w-11 text-right text-xs text-ink-2">{on && total ? `${dec1((r.count / total) * 100)}%` : '—'}</span>
                   </button>
-                  {r.count > 0 && <Link className="shrink-0 text-xs text-accent-text hover:underline" aria-label={r.label + '攻击日志'} to={eventsURL + '&engine=' + encodeURIComponent(r.key)}>日志</Link>}
+                  <Link className="shrink-0 text-xs text-accent-text hover:underline" aria-label={r.label + '攻击日志'} to={eventsURL + '&engine=' + encodeURIComponent(r.key)}>日志</Link>
                 </li>
               )
             })}
+            {hits.length < rows.length && <li className="px-1.5 pt-1 text-xs text-ink-2">其余 {rows.length - hits.length} 个引擎没有命中</li>}
           </ul>
         </div>
       ) : (
@@ -82,7 +84,7 @@ export function Contribution({ d, eventsURL }: { d: Overview; eventsURL: string 
 
 const Total = ({ n }: { n: number }) => (
   <span className="text-[13px] text-ink-2">
-    共 <span className="num text-ink">{int(n)}</span> 次
+    共 <span className="num text-ink">{int(n)}</span> 次命中（含仅记录）
   </span>
 )
 

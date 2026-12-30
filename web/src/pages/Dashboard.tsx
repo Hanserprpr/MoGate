@@ -91,6 +91,13 @@ function OverviewView({ nodeId, range }: { nodeId: string; range: Range }) {
   const latest = useLive((s) => s.events.find((e) => !nodeId || (e.node_id || 'local') === nodeId)?.id)
   const [openId, setOpenId] = useState<string | null>(null)
 
+  // 连接中断期间的事件不会补推，重新连上后读一次列表
+  const resumed = useLive((s) => s.resumed)
+  const { reload: reloadRecent } = recent
+  useEffect(() => {
+    if (resumed) void reloadRecent()
+  }, [resumed, reloadRecent])
+
   // 攻击密集时合并刷新，避免每条事件都重新统计
   const { reload } = q
   useEffect(() => {
@@ -119,18 +126,10 @@ function OverviewView({ nodeId, range }: { nodeId: string; range: Range }) {
               ) : (
                 <StatusBar onGuide={readOnly ? undefined : () => setOnboarding(true)} d={d} sites={scopedSites} rangeLabel={rangeLabel} localOnly={nodeId === 'local'} />
               )}
-              {d.traffic_state !== 'unavailable' && d.kpi.minute_at && (
-                <div className="flex flex-wrap items-baseline gap-x-6 gap-y-1 px-1 text-[13px] text-ink-2">
-                  <span>上一分钟平均 QPS <strong className="num text-base text-ink">{dec2(d.kpi.minute_qps)}</strong></span>
-                  <span>{rangeLabel}最高分钟平均 QPS <strong className="num text-ink">{dec2(d.kpi.peak_minute_qps)}</strong></span>
-                  <span className="text-xs">上一分钟从 {shortDateTime(d.kpi.minute_at).slice(0, -3)} 开始 · 仅含已上报数据</span>
-                </div>
-              )}
               <Kpis d={d} range={range} rangeLabel={rangeLabel} />
-              <Timing d={d} rangeLabel={rangeLabel} />
             </div>
             <div className="grid gap-4 xl:grid-cols-12">
-              <Traffic d={d} range={range} remote={!!nodeId && nodeId !== 'local'} />
+              <Traffic d={d} range={range} rangeLabel={rangeLabel} remote={!!nodeId && nodeId !== 'local'} />
               <GeoPanel eventsURL={eventsURL} d={d} rangeLabel={rangeLabel} />
               {nodeId ? <NodeEvents recent={recent} eventsURL={eventsURL} onOpen={setOpenId} />
                 : <Stream eventsURL={eventsURL} initial={recent.data?.items ?? []} loading={recent.loading && !recent.data} onOpen={setOpenId} />}
@@ -159,6 +158,7 @@ function OverviewView({ nodeId, range }: { nodeId: string; range: Range }) {
                 </Async>
               </Panel>
             </div>
+            <Timing d={d} rangeLabel={rangeLabel} />
             <Pipeline eventsURL={eventsURL} d={d} engines={scopedEngines(engines.data, nodeId)} sites={scopedSites} sitesStale={!!siteQuery.error} rangeLabel={rangeLabel} />
             <div className="grid gap-4 lg:grid-cols-2 min-[87.5rem]:grid-cols-3">
               <Contribution eventsURL={eventsURL} d={d} />

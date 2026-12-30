@@ -386,3 +386,20 @@ func TestAlertCertificateOptOut(t *testing.T) {
 		t.Fatal("expected one notification after re-enabling")
 	}
 }
+
+func TestAlertFilterKeepsMatchingVirtualPatches(t *testing.T) {
+	for _, tc := range []struct {
+		name, engine, kind string
+		want               bool
+	}{
+		{"WAF", "coraza", "VirtualPatch", true},
+		{"waf", "coraza", "Exposure", true},
+		{"exposure", "coraza", "Exposure", true},
+		{"WAF", "vibeguard", "Exposure", false},
+		{"WAF", "coraza", "SQLi", false},
+	} {
+		if got := alertMatches(tc.name, model.AttackEvent{Engine: tc.engine, AttackType: tc.kind}); got != tc.want {
+			t.Errorf("%+v: got %v", tc, got)
+		}
+	}
+}

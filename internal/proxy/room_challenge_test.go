@@ -27,7 +27,8 @@ func TestRoomChallengeBeforeAdmission(t *testing.T) {
 				}
 				w.WriteHeader(204)
 			}))
-			site.BotChallenge = model.BotChallengeConfig{Enabled: true, Mode: mode, Difficulty: 12, TTLSec: 600}
+			site.WaitingRoom.RequireChallenge = new(true)
+			site.BotChallenge = model.BotChallengeConfig{Mode: mode, Difficulty: 12, TTLSec: 600}
 			site.WaitingRoom.PathPattern = "/auth"
 			load(t, m, site)
 			fetchPath(t, site, "GET", "/public", 204)
@@ -57,7 +58,8 @@ func TestRoomExactExclusions(t *testing.T) {
 	site := admittedSite(t, localOrigin(t, func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusUnauthorized)
 	}))
-	site.BotChallenge = model.BotChallengeConfig{Enabled: true, Mode: "pow", Difficulty: 12, TTLSec: 600}
+	site.WaitingRoom.RequireChallenge = new(true)
+	site.BotChallenge = model.BotChallengeConfig{Mode: "pow", Difficulty: 12, TTLSec: 600}
 	site.WaitingRoom.ExcludeRoutes = "POST /api/mcp\nGET /.well-known/oauth-protected-resource/api/mcp"
 	load(t, m, site)
 	for _, path := range []string{"/api/mcp", "/api/mcp?transport=http"} {
@@ -74,7 +76,8 @@ func TestRoomExactExclusions(t *testing.T) {
 	if stats := m.WaitingRoomStats(site); stats.ActiveUsers != 0 || stats.QueuedUsers != 0 {
 		t.Fatal(stats)
 	}
-	site.BotChallenge.AlwaysOn = true
+	site.WaitingRoom.RequireChallenge = new(false)
+	site.BotChallenge.Enabled, site.BotChallenge.AlwaysOn = true, true
 	load(t, m, site)
 	fetchPath(t, site, "POST", "/api/mcp", 429)
 }
@@ -96,7 +99,8 @@ func TestRoomChallengeBrowser(t *testing.T) {
 		io.WriteString(w, `<!doctype html><html><head><link rel="icon" href="data:,"></head><body><textarea></textarea></body></html>`)
 	}))
 	site.Domains = []string{"127.0.0.1"}
-	site.BotChallenge = model.BotChallengeConfig{Enabled: true, Mode: "pow", Difficulty: 12, TTLSec: 600}
+	site.WaitingRoom.RequireChallenge = new(true)
+	site.BotChallenge = model.BotChallengeConfig{Mode: "pow", Difficulty: 12, TTLSec: 600}
 	site.WaitingRoom.MaxConcurrent = 1
 	load(t, m, site)
 	ctx, cancel := context.WithTimeout(t.Context(), 35*time.Second)

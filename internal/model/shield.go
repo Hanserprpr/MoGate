@@ -40,6 +40,9 @@ type VirtualPatch struct {
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
+// SensitiveFilePatchRule is the rule ID of the built-in sensitive file patch below.
+const SensitiveFilePatchRule = "710004"
+
 func DefaultPatches() []VirtualPatch {
 	now := time.Now().UTC()
 	return []VirtualPatch{

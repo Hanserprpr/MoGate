@@ -35,6 +35,7 @@ func (s *Server) certPin() string {
 }
 
 func (s *Server) SetFleetManaged(cfg *model.FleetAgentConfig) {
+	s.pipeline.SetFleetManaged(cfg != nil)
 	if cfg == nil {
 		s.fleetManaged.Store(nil)
 		return
@@ -363,6 +364,10 @@ func (s *Server) serveFleetNode(w http.ResponseWriter, r *http.Request) bool {
 	// Authenticate the upgrade exactly like other node requests.
 	case "POST /api/v1/fleet/heartbeat":
 		fn = s.fleetHeartbeat
+	case "GET /api/v1/fleet/crowdsec":
+		fn = func(*http.Request, model.FleetNode) (any, error) {
+			return s.pipeline.FleetCrowdSecSet(), nil
+		}
 	case "GET /api/v1/fleet/snapshot":
 		fn = s.fleetSnapshot
 	case "POST /api/v1/fleet/import-nginx":
@@ -665,6 +670,8 @@ func (s *Server) fleetHeartbeat(r *http.Request, node model.FleetNode) (any, err
 		SyncRequired:    current.SyncRequested || hb.AppliedRevision != updated.DesiredRevision,
 		BansHash:        hash, GlobalBansChanged: hb.KnownBansHash != hash,
 	}
+	cs := s.pipeline.FleetCrowdSec()
+	resp.CrowdSec = &cs
 	if hb.Smart != nil {
 		resp.Smart, err = s.syncSmart(node.ID, hb.Smart, now)
 		if err != nil {
@@ -726,7 +733,9 @@ func (s *Server) fleetSnapshot(_ *http.Request, node model.FleetNode) (any, erro
 	snap := model.FleetSnapshot{
 		NodeID: node.ID, Revision: rev, GeneratedAt: time.Now().UTC(), Settings: fleetSettings(cfg),
 		Groups: p.Groups, Patches: p.Patches, Geo: p.Geo, Coraza: p.Coraza, Semantic: p.Semantic,
-		CrowdSec: p.CrowdSec, OpenAppSec: p.OpenAppSec, CC: p.CC,
+		// Never export the LAPI key, endpoint or feedback path. Older agents
+		// understand the zero config and can still apply all other policy.
+		OpenAppSec: p.OpenAppSec, CC: p.CC,
 		Sites: []model.Site{}, IPRules: []model.IPRule{},
 	}
 	owned := map[string]bool{"": true, "*": true}
@@ -786,7 +795,10 @@ func (s *Server) ApplyFleetSnapshot(snap model.FleetSnapshot) error {
 	policy := model.Policy{
 		Sites: snap.Sites, IPRules: snap.IPRules, Groups: snap.Groups, CustomRules: snap.CustomRules,
 		CCRules: snap.CCRules, Presets: snap.Presets, Patches: snap.Patches, Schemas: snap.Schemas,
-		Geo: snap.Geo, Coraza: snap.Coraza, Semantic: snap.Semantic, CrowdSec: snap.CrowdSec,
+		Geo: snap.Geo, Coraza: snap.Coraza, Semantic: snap.Semantic,
+		// Discard even legacy Hub LAPI credentials. Leave a usable disabled
+		// local default if the node later leaves the Fleet.
+		CrowdSec:   model.CrowdSecConfig{PollIntervalSec: 10, LAPIURL: "http://127.0.0.1:8081"},
 		OpenAppSec: snap.OpenAppSec, CC: snap.CC,
 	}
 	// ReplaceConfig upserts presets. Reset any formerly global exemption

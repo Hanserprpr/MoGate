@@ -231,7 +231,7 @@ export default function Events() {
                       <th scope="col">站点 / 请求</th>
                       <th scope="col" className="w-[16%]">攻击类型</th>
                       <th scope="col" className="w-[17%]">命中引擎 / 规则 ID</th>
-                      <th scope="col" className="w-34">动作 / 耗时</th>
+                      <th scope="col" className="w-42">动作 / 耗时</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -286,7 +286,7 @@ export default function Events() {
                         <td className="events-action">
                           <span className="flex items-center justify-between gap-1">
                             <span className="grid justify-items-start gap-1">
-                              <span className="flex items-center gap-1"><ActionTag action={e.action} />{e.status_code > 0 && <span className="num text-xs">{e.status_code}</span>}</span>
+                              <span className="flex items-center gap-1"><ActionTag action={e.action} />{e.status_code > 0 && <span className="num text-xs whitespace-nowrap">{e.status_code}</span>}</span>
                               <span className="num text-xs text-ink-2">{dec1(e.latency_ms)} ms</span>
                             </span>
                             <ChevronRight size={15} className="text-ink-3" aria-hidden />

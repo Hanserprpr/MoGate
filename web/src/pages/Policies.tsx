@@ -58,7 +58,10 @@ export default function Policies() {
   const { value, Panel } = ITEMS.find((item) => item.value === key) ?? ITEMS[0]
   const sub = presets ? 'presets' : 'coraza'
   const choose = (next: string) => {
-    if (next !== value) setParams({ tab: next }, { replace: true })
+    if (next === value) return
+    // 按站点配置的策略之间切换时沿用所选站点
+    const site = params.get('site_id')
+    setParams(site ? { tab: next, site_id: site } : { tab: next })
   }
 
   return (
@@ -99,7 +102,7 @@ export default function Policies() {
               idPrefix="policy-web"
               tabs={WEB_TABS}
               value={sub}
-              onChange={(next) => setParams(next === 'presets' ? { tab: 'web', sub: next } : { tab: 'web' }, { replace: true })}
+              onChange={(next) => setParams(next === 'presets' ? { tab: 'web', sub: next } : { tab: 'web' })}
             />
             <div role="tabpanel" id="policy-web-panel" aria-labelledby={`policy-web-tab-${sub}`}>
               {presets ? <PresetsPatchesTab /> : <CorazaTab />}

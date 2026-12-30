@@ -13,6 +13,7 @@ import (
 // Publish both indexes as one snapshot. A ban always wins over a captcha,
 // even if the captcha's prefix is more specific.
 type cacheData struct {
+	version        string
 	decisions      []model.Decision
 	bans, captchas ipfilter.Filter
 }
@@ -30,7 +31,7 @@ func (c *Cache) Replace(data []model.Decision) error {
 
 func (c *Cache) replace(data []model.Decision) error {
 	now := time.Now().UTC()
-	next := &cacheData{decisions: make([]model.Decision, 0, len(data))}
+	next := &cacheData{version: model.NewID("cs"), decisions: make([]model.Decision, 0, len(data))}
 	var bans, captchas []model.IPRule
 	for _, d := range data {
 		if d.CreatedAt.IsZero() {

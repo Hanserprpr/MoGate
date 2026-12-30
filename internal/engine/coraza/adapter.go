@@ -253,7 +253,7 @@ func (s *state) inspect(verify *fpVerifier, document *DocumentChecks, rules *com
 		tx.AddRequestHeader("Transfer-Encoding", encoding)
 	}
 	if in := tx.ProcessRequestHeaders(); in != nil {
-		return rules.limits.verdict(tx, in, except, verify, site, r, nil)
+		return rules.verdict(tx, in, except, verify, site, r, nil)
 	}
 	if r.Body != nil && r.Body != http.NoBody && tx.IsRequestBodyAccessible() {
 		limit := rules.limits.total
@@ -299,7 +299,7 @@ func (s *state) inspect(verify *fpVerifier, document *DocumentChecks, rules *com
 		}
 		in, n, err := tx.WriteRequestBody(body.data)
 		if in != nil {
-			return rules.limits.verdict(tx, in, except, verify, site, r, body.data)
+			return rules.verdict(tx, in, except, verify, site, r, body.data)
 		}
 		if err != nil || n != len(body.data) {
 			return bodyError(http.StatusBadRequest)
@@ -319,7 +319,7 @@ func (s *state) inspect(verify *fpVerifier, document *DocumentChecks, rules *com
 			(document.review(tx, site, r, body.data, rules.jsonNamesReview) || document.reviewUnicode(tx, site, r, body.data)) {
 			return model.Verdict{}
 		}
-		return rules.limits.verdict(tx, in, except, verify, site, r, body.data)
+		return rules.verdict(tx, in, except, verify, site, r, body.data)
 	}
 	if err != nil {
 		return bodyError(http.StatusBadRequest)
@@ -492,6 +492,18 @@ func (limits bodyLimits) overflow(limit int, declared int64, read int) model.Ver
 func (limits bodyLimits) bodyRejection(reason, size string) model.Verdict {
 	v := bodyError(http.StatusRequestEntityTooLarge)
 	v.RuleMsg += " · " + reason + " · " + size + " · 总量上限 " + model.BodyBytes(int64(limits.total)) + " · 非文件上限 " + model.BodyBytes(int64(limits.nonFile))
+	return v
+}
+
+// verdict names virtual patch hits, which have no CRS category of their own.
+func (c *compiled) verdict(tx types.Transaction, in *types.Interruption, except func(string) bool, verify *fpVerifier, site model.Site, r *http.Request, body []byte) model.Verdict {
+	v := c.limits.verdict(tx, in, except, verify, site, r, body)
+	if v.AttackType == "WAF" && c.patchIDs[v.RuleID] {
+		v.AttackType = "VirtualPatch"
+		if v.RuleID == model.SensitiveFilePatchRule {
+			v.AttackType = "Exposure"
+		}
+	}
 	return v
 }
 

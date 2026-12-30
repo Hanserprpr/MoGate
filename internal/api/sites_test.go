@@ -172,6 +172,33 @@ func TestAdminClearSiteKey(t *testing.T) {
 	}
 }
 
+func TestIndependentRoomChallenge(t *testing.T) {
+	f := setup(t)
+	const path = "/sites/site-1"
+	update := func(body string, want bool) {
+		t.Helper()
+		site := f.call("PUT", path, body, 200)
+		if site["waiting_room"].(map[string]any)["require_challenge"] != want {
+			t.Fatal("wrong admission setting", site["waiting_room"])
+		}
+	}
+	update(`{"waiting_room":{"enabled":true,"path_pattern":"/shop"},"bot_challenge":{"enabled":true,"always_on":false}}`, false)
+	f.visit("/shop", "", "", nil, 200)
+	update(`{"waiting_room":{"require_challenge":true},"bot_challenge":{"enabled":false}}`, true)
+	f.call("PUT", path, `{"waiting_room":{"require_challenge":null}}`, 400)
+	update(`{"waiting_room":{"max_concurrent":7}}`, true)
+	f.visit("/shop", "", "", nil, 429)
+	f.visit("/outside", "", "", nil, 200)
+	update(`{"waiting_room":{"require_challenge":false}}`, false)
+	update(`{"bot_challenge":{"enabled":true,"always_on":true}}`, false)
+	f.visit("/shop", "", "", nil, 429)
+	f.visit("/outside", "", "", nil, 429)
+	update(`{"bot_challenge":{"enabled":false,"always_on":false}}`, false)
+	f.visit("/shop", "", "", nil, 200)
+	f.call("POST", "/rules/custom", `{"name":"shop","action":"challenge","conditions":[{"field":"uri","operator":"eq","value":"/shop"}]}`, 200)
+	f.visit("/shop", "", "", nil, 429)
+}
+
 func TestWaitingRoomAPI(t *testing.T) {
 	f := setup(t)
 	f.call("PUT", "/sites/site-1", `{"waiting_room":{"exclude_routes":"GET /shop/*"}}`, 400)

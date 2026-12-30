@@ -5,7 +5,7 @@ import { engineStatus, type EngineMap } from '../../lib/engines'
 import { compact, int } from '../../lib/format'
 import { engineMeta } from '../../lib/meta'
 import { useQuery } from '../../lib/hooks'
-import { botChallenge, dlpConfig, dynamicEncrypt, geoRule, waitingRoom } from '../../lib/site'
+import { dlpConfig, dynamicEncrypt, geoRule, shieldEnabled, waitingRoom } from '../../lib/site'
 import { roomQueue } from '../../lib/roomStats'
 import type { EngineKey, GeoRuleConfig, Overview, Site } from '../../lib/types'
 
@@ -34,7 +34,7 @@ export function Pipeline({ d, engines, sites = [], sitesStale, rangeLabel, event
   const geoSites = live.filter((s) => geoRule(s.geo).enabled).length
   const geoOn = !!globalGeo?.enabled || geoSites > 0
   const dlpSites = live.filter((s) => dlpConfig(s).enabled).length
-  const shields = live.filter((s) => botChallenge(s).enabled && botChallenge(s).always_on).length
+  const shields = live.filter((s) => shieldEnabled(s.bot_challenge)).length
   const verified = hits('challenge')
 
   const engineNode = (key: string, engine: EngineKey | undefined, extra: Partial<Node> = {}): Node => {
@@ -76,10 +76,10 @@ export function Pipeline({ d, engines, sites = [], sitesStale, rangeLabel, event
       label: 'CC/PoW',
       value: hits('cc') + verified,
       to: eventsURL + '&engine=cc,challenge',
-      title: `CC 防护${rangeLabel}命中 ${int(hits('cc'))} 次，全站五秒盾要求验证 ${int(verified)} 次，${shields} 个站点已开启`,
+      title: `CC 防护${rangeLabel}命中 ${int(hits('cc'))} 次，全站五秒盾和等候室入场共要求验证 ${int(verified)} 次，${shields} 个站点已开启全站五秒盾`,
       ...(rooms.length > 0 && {
         note: queueNote,
-        title: `CC 防护${rangeLabel}命中 ${int(hits('cc'))} 次，五秒盾要求验证 ${int(verified)} 次；${rooms.length} 个站点启用等候室，${queueNote}${partial && queued !== null ? '（仅含已上报节点）' : ''}`,
+        title: `CC 防护${rangeLabel}命中 ${int(hits('cc'))} 次，全站五秒盾和等候室入场共要求验证 ${int(verified)} 次；${rooms.length} 个站点启用等候室，${queueNote}${partial && queued !== null ? '（仅含已上报节点）' : ''}`,
       }),
     }),
     engineNode('coraza', 'coraza', {

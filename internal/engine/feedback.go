@@ -55,7 +55,7 @@ func (f *feedbackWriter) close() {
 // and bind each item to the destination configured when it was published.
 func (p *Pipeline) Feedback(e model.AttackEvent) {
 	path := p.current.Load().feedbackPath
-	if path == "" || (e.Engine != "coraza" && e.Engine != "cc" && e.Engine != "openappsec") {
+	if p.managed.Load() || path == "" || (e.Engine != "coraza" && e.Engine != "cc" && e.Engine != "openappsec") {
 		return
 	}
 	item := feedbackItem{path, model.AttackEvent{

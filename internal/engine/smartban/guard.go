@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"mogate/internal/engine/trap"
 	"mogate/internal/model"
 )
 
@@ -117,6 +118,11 @@ func weight(v model.Verdict) int {
 	case "vibeguard":
 		if v.AttackType == "Exposure" {
 			return 1
+		}
+	case "trap":
+		// Two deliberate hits within the window reach the threshold.
+		if v.AttackType == trap.Scored {
+			return 5
 		}
 	}
 	return 0

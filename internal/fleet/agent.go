@@ -29,6 +29,7 @@ type AgentOptions struct {
 	SmartNetworks      func() []model.SmartNetwork
 	MergeSmart         func([]model.SmartBan, map[string]bool) error
 	DynamicBans        func() []model.FleetBan
+	ApplyCrowdSec      func(model.FleetCrowdSec, []model.Decision) error
 	ApplyGlobalBans    func([]model.FleetBan) error
 	ApplySnapshot      func(model.FleetSnapshot) error
 	Observations       func() *model.FleetObservations
@@ -44,6 +45,7 @@ type Agent struct {
 	client          *http.Client
 	stream          streamClient
 	bans            chan struct{}
+	crowdSec        chan model.FleetCrowdSec
 	events          chan model.AttackEvent
 	queries         chan model.FleetRuntimeQuery
 	traffic         chan struct{}
@@ -80,6 +82,9 @@ func NewAgent(opts AgentOptions) (*Agent, error) {
 	}
 	a := &Agent{opts: opts, client: client, bans: make(chan struct{}, 1), events: make(chan model.AttackEvent, 512)}
 	a.stream.init(client, opts.Config)
+	if opts.ApplyCrowdSec != nil {
+		a.crowdSec = make(chan model.FleetCrowdSec, 1)
+	}
 	if opts.TrafficPage != nil {
 		a.traffic = make(chan struct{}, 1)
 	}
@@ -99,6 +104,9 @@ func (a *Agent) Start(parent context.Context) {
 		}
 		a.wg.Go(func() { a.heartbeats(ctx) })
 		a.wg.Go(func() { a.flushEvents(ctx) })
+		if a.crowdSec != nil {
+			a.wg.Go(func() { a.syncCrowdSec(ctx) })
+		}
 		if a.traffic != nil {
 			a.wg.Go(func() { a.trafficReports(ctx) })
 		}
@@ -287,6 +295,14 @@ func (a *Agent) heartbeat(ctx context.Context) error {
 		return err
 	}
 	a.roomAcks = nil
+	if a.crowdSec != nil && resp.CrowdSec != nil {
+		// Single producer. Coalesce hints while a previous download is running.
+		select {
+		case <-a.crowdSec:
+		default:
+		}
+		a.crowdSec <- *resp.CrowdSec
+	}
 
 	// A bad ban list must not prevent a policy update, or vice versa.
 	var banErr, syncErr error

@@ -15,10 +15,12 @@ func roomEnabled(site model.Site) bool {
 	return site.Enabled && site.WaitingRoom.Enabled && site.Mode != "bypass"
 }
 
-// Require the site's configured challenge for admission even if the rest
-// of the site uses rule-triggered verification only.
+// Polls and heartbeats skip the regular request pipeline. They must still
+// honor both site-wide verification and the independent admission setting.
 func RequiresChallenge(site model.Site) bool {
-	return roomEnabled(site) && site.Mode == "protect" && site.BotChallenge.Enabled
+	required := site.WaitingRoom.RequireChallenge
+	return roomEnabled(site) && site.Mode == "protect" &&
+		(site.BotChallenge.SiteWide() || required != nil && *required)
 }
 
 const RecoveryHeader = "X-MoGate-Recover"

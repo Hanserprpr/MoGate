@@ -1,6 +1,7 @@
 import { api, auth } from './api'
 import { createStore } from './store'
 import type { AttackEvent, MetricsTick } from './types'
+import { whileVisible } from './whileVisible'
 
 export type LiveStatus = 'connecting' | 'online' | 'offline'
 
@@ -9,10 +10,12 @@ interface LiveState {
   metrics: MetricsTick | null
   /** 本次会话收到的实时事件，最新在前 */
   events: AttackEvent[]
+  /** 每次断开后重新连上时加一，页面据此补读断开期间的事件 */
+  resumed: number
 }
 
 const MAX_EVENTS = 60
-export const liveStore = createStore<LiveState>({ status: 'connecting', metrics: null, events: [] })
+export const liveStore = createStore<LiveState>({ status: 'connecting', metrics: null, events: [], resumed: 0 })
 export const useLive = liveStore.use
 
 const patch = (p: Partial<LiveState>) => liveStore.set((s) => ({ ...s, ...p }))
@@ -25,8 +28,21 @@ function parse<T>(e: Event): T | null {
   }
 }
 
-/** 建立 SSE 连接，断线后按指数退避重连。返回关闭函数。 */
+/** 页面可见期间保持实时连接。返回关闭函数。 */
 export function connectLive(): () => void {
+  let opened = false
+  const stop = whileVisible(() => stream(() => {
+    if (opened) liveStore.set((s) => ({ ...s, resumed: s.resumed + 1 }))
+    opened = true
+  }))
+  return () => {
+    stop()
+    patch({ status: 'connecting', metrics: null, events: [] })
+  }
+}
+
+/** 建立 SSE 连接，断线后按指数退避重连。返回关闭函数。 */
+function stream(onOpen: () => void): () => void {
   let es: EventSource | null = null
   let timer: ReturnType<typeof setTimeout> | undefined
   let attempt = 0
@@ -55,6 +71,7 @@ export function connectLive(): () => void {
     es.onopen = () => {
       attempt = 0
       patch({ status: 'online' })
+      onOpen()
     }
     es.addEventListener('metrics_tick', (e) => {
       const m = parse<MetricsTick>(e)
@@ -77,6 +94,6 @@ export function connectLive(): () => void {
     closed = true
     clearTimeout(timer)
     es?.close()
-    liveStore.set({ status: 'connecting', metrics: null, events: [] })
+    patch({ status: 'connecting', metrics: null })
   }
 }

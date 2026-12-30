@@ -205,6 +205,9 @@ func validateFeatures(site model.Site) error {
 	if !site.VibeGuard.Valid() {
 		return bad("invalid vibe_guard configuration")
 	}
+	if err := site.Traps.Validate(); err != nil {
+		return bad(err.Error())
+	}
 	for _, prefix := range site.DLP.ExcludePaths {
 		if !strings.HasPrefix(prefix, "/") {
 			return bad("invalid dlp.exclude_paths")

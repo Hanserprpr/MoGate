@@ -8,7 +8,7 @@ import (
 )
 
 // Version is reported by both the management console and fleet agents.
-const Version = "1.6.15"
+const Version = "1.6.16"
 
 func NewID(prefix string) string { return prefix + "-" + uuid.NewString() }
 
@@ -69,18 +69,19 @@ func DefaultSemanticConfig() SemanticConfig {
 }
 
 type WaitingRoomConfig struct {
-	Enabled         bool   `json:"enabled"`
-	MaxConcurrent   int    `json:"max_concurrent"`
-	SessionTTLSec   int    `json:"session_ttl_sec"`
-	QueueTimeoutSec int    `json:"queue_timeout_sec"`
-	PathPattern     string `json:"path_pattern"`
-	ExcludeRoutes   string `json:"exclude_routes,omitempty"`
-	CustomTitle     string `json:"custom_title"`
-	CustomSubtitle  string `json:"custom_subtitle"`
+	Enabled          bool   `json:"enabled"`
+	RequireChallenge *bool  `json:"require_challenge,omitempty"`
+	MaxConcurrent    int    `json:"max_concurrent"`
+	SessionTTLSec    int    `json:"session_ttl_sec"`
+	QueueTimeoutSec  int    `json:"queue_timeout_sec"`
+	PathPattern      string `json:"path_pattern"`
+	ExcludeRoutes    string `json:"exclude_routes,omitempty"`
+	CustomTitle      string `json:"custom_title"`
+	CustomSubtitle   string `json:"custom_subtitle"`
 }
 
 func DefaultWaitingRoom() WaitingRoomConfig {
-	return WaitingRoomConfig{MaxConcurrent: 100, SessionTTLSec: 300, QueueTimeoutSec: 120, PathPattern: "/",
+	return WaitingRoomConfig{RequireChallenge: new(false), MaxConcurrent: 100, SessionTTLSec: 300, QueueTimeoutSec: 120, PathPattern: "/",
 		CustomTitle: "当前访问人数较多，正在为您排队", CustomSubtitle: "墨关 MoGate 智能等候室保护中，请勿关闭页面"}
 }
 
@@ -144,6 +145,7 @@ type Site struct {
 	DLP              DLPConfig             `json:"dlp"`
 	SmartBan         bool                  `json:"smart_ban,omitempty"`
 	VibeGuard        VibeGuardConfig       `json:"vibe_guard"`
+	Traps            TrapConfig            `json:"traps"`
 	Maintenance      MaintenanceConfig     `json:"maintenance"`
 	AutoTLS          bool                  `json:"auto_tls"`
 	CertStatus       string                `json:"cert_status"`

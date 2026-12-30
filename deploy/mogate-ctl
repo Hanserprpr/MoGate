@@ -380,6 +380,12 @@ openappsec_enable() {
 }
 sidecar() {
     local engine=$1 action=$2
+    if [[ $engine == crowdsec && ( -e $data/fleet-agent.json || -L $data/fleet-agent.json ) ]]; then
+        case "$action" in
+            enable|disable) fail "本节点通过 Fleet 同步 CrowdSec 决策，请在主控操作。" ;;
+            status) echo "本节点由主控管理。请在主控的引擎页面查看 CrowdSec 同步状态。"; return 0 ;;
+        esac
+    fi
     check_docker
     case "$action" in
         enable)

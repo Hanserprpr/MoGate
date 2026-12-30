@@ -335,6 +335,7 @@ Coraza 新事件的 `rule_msg` 可附带命中说明。规则 `921140` 区分请
 
 ## 6. 引擎中心与安全自检 (`/api/v1/engines`)
 - `GET /api/v1/engines` -> 返回各引擎的运行状态、版本、内存估算、配置项与统计摘要。`coraza`、`crowdsec`、`openappsec` 的 `nodes` 数组给出每个远端节点的 `id`、`name`、报告 `state` 和已知运行 `status`。顶层运行状态仍指本机。
+- 受管节点的 CrowdSec 引擎返回 `fleet_managed: true`，仅可查看。主控的 `nodes[].last_sync` 表示节点已应用的名单对应的最近一次 LAPI 同步时间。
 - `PUT /api/v1/engines/crowdsec` -> `{ "enabled": bool, "lapi_url": "http://127.0.0.1:8081", "api_key": "...", "poll_interval_sec": 10, "log_feedback_enabled": true, "log_file_path": "./data/crowdsec-mogate.jsonl" }`
 - `GET /api/v1/engines/crowdsec/decisions` -> `{ "items": [{ "id", "value", "type", "origin", "scenario", "duration", "created_at" }] }`
   - 不带参数读取本机。指定 `node_id` 查询远程决策，`offset` 从 0 开始、步长为 100，每页最多 100 条。按 `remote.state` 轮询，`ready` 时返回 `items`、`offset` 和 `total`。远程决策仅供查看。
@@ -367,6 +368,7 @@ Coraza 新事件的 `rule_msg` 可附带命中说明。规则 `921140` 区分请
   "cert_expires_at": "",
   "waiting_room": {
     "enabled": false,
+    "require_challenge": false,
     "max_concurrent": 100,
     "session_ttl_sec": 300,
     "queue_timeout_sec": 120,
@@ -409,6 +411,7 @@ Coraza 新事件的 `rule_msg` 可附带命中说明。规则 `921140` 区分请
 - `GET /api/v1/waiting-room/stats`（v1.6.0 起，需登录）
   - 返回 `data.items`，每项为带 `site_id` 的站点统计。只包含启用等候室且已启用、未旁路的 HTTP 站点。统计范围与下方独立接口一致。一次读取续订相关节点的实时上报。控制台仅在等候室页面可见时每秒读取一批，前一次请求未结束时跳过。
 - `GET /api/v1/sites/:id/waiting-room/stats`
+  - 通过 `PUT /api/v1/sites/:id` 单独保存入场人机验证，例如 `{"waiting_room":{"require_challenge":true}}`。新站点默认关闭，旧站点缺少该字段时按原 `bot_challenge.enabled` 初始化。此后单独修改五秒盾不改变入场设置。集群请先升级全部流量节点，旧节点不支持独立设置，可能无法应用新快照。
   - 在站点更新接口中设置 `waiting_room.exclude_routes` 可按方法和路径精确排除机器接口。例如 `{"waiting_room":{"exclude_routes":"POST /api/mcp\nGET /.well-known/oauth-protected-resource/api/mcp"}}`。每行一条，支持 GET、HEAD、POST、PUT、PATCH、DELETE、OPTIONS，方法大写，路径区分大小写，忽略查询参数。仅支持规范的非根路径，最长 512 个 ASCII 字符，整个字段最多 8192 字节。空字符串清除排除项。
   - 匹配的请求不占用或续期名额，不触发等候室入场验证。全站强制验证、单独配置的验证规则、访问控制、限流和源站鉴权仍生效。请在所有节点完成升级后再下发非空排除项。
   - 示例 `{ "site_id": "...", "enabled": true, "state": "ready", "max_concurrent": 100, "active_users": 12, "online_users": 8, "queued_users": 5, "avg_wait_sec": 8, "promoted": 3, "sampled_at": "2026-12-29T10:00:00Z" }`
@@ -433,7 +436,7 @@ Coraza 新事件的 `rule_msg` 可附带命中说明。规则 `921140` 区分请
   - 前台脚本收到 409 后向同一地址另发空体 POST，附加 `X-MoGate-Recover: 1`。恢复申请经过请求防护和常规排队规则。有名额或已有有效通行证时返回 204，随后用普通心跳确认。排队时返回 202，浏览器携带排队票轮询 `/__mogate_wr/status`，间隔为票据有效期的三分之一，最长 2 秒。队列已满返回 503，15 秒后重试。收到 410 停止上报。
   - 恢复过程不刷新、不跳转、不修改表单，也不拦截或重放业务请求。排队期间可以继续编辑当前页面，受保护的保存、交卷等请求仍需有效通行证。已加载旧版脚本的页面在下次正常访问时获得新逻辑。
   - 首次入场、恢复重新获准和排队获准后均临时占位 `min(15, session_ttl_sec)` 秒。首次有效心跳转为正式占位，每次心跳从接收时起续期 `min(45, session_ttl_sec)` 秒。旧配置如 300 秒无需迁移。到期即失效，读取统计或处理下一次请求时回收。只有心跳能续期。刷新、动态请求和排队轮询都不延长占位。读取字面路径 `/robots.txt`（GET/HEAD）跳过等候室。
-  - 防护模式下启用 `bot_challenge.enabled` 时，即使 `always_on=false`，受保护路径及显式恢复也须先通过站点配置的 PoW 或图形验证码。无凭证返回 429，验证前不占位、不领票。验证凭证失效时，普通心跳返回 409，轮询返回 `admitted=false, position=0` 以便重新验证。显式恢复可在原页面弹出验证，仅重试内部恢复申请。纯 API 客户端可能无法完成验证。
+  - 防护模式下启用 `waiting_room.require_challenge` 或全站五秒盾时，受保护路径及显式恢复须先通过站点配置的 PoW 或图形验证码。无凭证返回 429，验证前不占位、不领票。验证凭证失效时，普通心跳返回 409，轮询返回 `admitted=false, position=0` 以便重新验证。显式恢复可在原页面弹出验证，仅重试内部恢复申请。纯 API 客户端可能无法完成验证。
   - 常见资源目录（如 `/assets/`、`/static/`）下可明确识别的 GET/HEAD 静态文件以及常用图标等跳过等候室，不占位也不续期。含业务参数或类型不明的请求仍按配置判断，其他防护照常生效。
   - `GET /__mogate_wr/status`：等候室排队页轮询接口，返回 `{ "admitted": bool, "position": int, "estimated_wait_sec": int, "active_users": int, "max_concurrent": int }`，获准放行时同时写入签名 Cookie `__mogate_wr_pass`。
 
@@ -484,7 +487,8 @@ Coraza 新事件的 `rule_msg` 可附带命中说明。规则 `921140` 区分请
   }
   ```
   - `difficulty`: SHA-256 前导零位数（12 ~ 22，默认 16，现代浏览器约 0.3~1.5 秒无感解完）。
-  - `always_on` 为 `true` 时全站启用人机验证，为 `false` 时由具体规则触发。根路径 `/robots.txt` 的 GET 和 HEAD 请求免人机验证。
+  - 控制台只显示一个「全站五秒盾」开关，接口保留 `enabled` 和 `always_on` 兼容已有配置。两者都为 `true` 时开启，控制台切换时同步写入两项。根路径 `/robots.txt` 的 GET 和 HEAD 请求免人机验证。
+  - 防护模式下，等候室入场验证、全站五秒盾和规则的 `challenge` 动作独立触发，共用验证方式、难度、通行时长和有效凭证。即使前两项都关闭，CC、地区或自定义规则命中验证动作时仍会要求验证。
   - 数据面验证端点 `POST /__mogate_pow/verify`：接收 `{ "token", "nonce" }`，校验 SHA-256 前导零后下发 HMAC 通行 Cookie `__mogate_pow_pass`。
 
 #### 后台请求人机验证
@@ -532,6 +536,20 @@ Coraza 新事件的 `rule_msg` 可附带命中说明。规则 `921140` 区分请
 Meta-WebIndexer 属于搜索收录。核验时使用 [RIPEstat 的 AS32934 路由](https://stat.ripe.net/data/announced-prefixes/data.json?resource=AS32934)，只采纳查询窗口结束时仍在发布的地址段。该匹配只表明来源网络归属，无法证明单个爬虫身份。Meta-ExternalAgent 仍归训练类，Meta-ExternalFetcher 归用户访问类。启用核验时还加载 [GPTBot 地址段](https://openai.com/gptbot.json)，用于统计来源，训练类防护动作不受网段匹配结果影响。
 
 旧配置中的 `ai_bot_policy` 仍可使用，`off`、`challenge`、`block` 分别对应四类统一允许、验证、拦截。仅提交旧字段会重设四类。新旧字段同时提交时，指定的分类值优先。升级后已有站点保留原统一策略，点击「应用爬虫推荐值」并保存可只调整四类处置。旧版节点只能执行旧字段，混合版本集群请先完成节点升级。
+
+#### 陷阱路径
+
+列出站点不存在、只有扫描器才会访问的路径，用于尽早识别扫描来源。在站点的「核心安全 → 陷阱路径」中设置，或用 `PUT /api/v1/sites/:id` 提交。两个字段可单独更新，默认关闭。
+
+```json
+{ "traps": { "mode": "observe", "paths": ["/wp-login.php", "/phpmyadmin/"] } }
+```
+
+- `mode` 为 `off`、`observe`（只写入攻击日志，后续检测照常执行）或 `block`（返回 403）。建议先用 `observe` 运行几天，确认没有正常访问命中。
+- `paths` 最多 100 条，不区分大小写。以 `/` 结尾时包含该目录及其下所有路径，否则只匹配该路径。省略时使用内置清单。根路径、`/robots.txt`、`/favicon.ico`、`/sitemap.xml`、`/.well-known/` 和墨关内部路径不能设为陷阱。内置清单不含 `/admin`、`/login`、`/config.php` 等常见真实路径。WordPress 站点启用前须删除 `/wp-` 开头的各项和 `/xmlrpc.php`。
+- 站点处于防护模式且启用智能封禁时，主动命中记 2.5 分，5 分钟内两次触发临时封禁。未启用智能封禁时，按 Vibe Guard 自动熔断的次数累计。两者都未启用则只拦截当次请求。
+- 以下请求只拦截、不计分，避免他人在网页或论坛帖子中嵌入陷阱地址，使访客被封：`Sec-Fetch-Site` 存在且不为 `none`；没有该请求头但带有 `Referer`、`Origin` 或图片类 `Accept`；User-Agent 自称搜索引擎或 AI 搜索、用户访问类爬虫。User-Agent 不验证真伪，伪造只能避开计分，仍会被拦截。明文 HTTP 站点的浏览器不发送 `Sec-Fetch-Site`，如果引用页同时隐藏了来源，仍可能被误计分。
+- 事件的 `engine` 为 `trap`，`rule_id` 为 `trap-path`，`attack_type` 为 `Trap`（计分）或 `TrapLink`（不计分）。旧版节点忽略此配置，请先升级节点。
 
 #### 行为反爬（仅观察）
 
@@ -716,7 +734,7 @@ Meta-WebIndexer 属于搜索收录。核验时使用 [RIPEstat 的 AS32934 路�
 
 ### 11.2 泛洪攻击日志聚合与 TLS 指纹（JA3 / JA4）
 - `AttackSummary` / `AttackEvent` 新增字段：
-  - `repeat_count`: `int`（聚合命中次数，默认 1；10 秒内同站点同 IP 同引擎同规则同动作自动折叠递增）
+  - `repeat_count`: `int`（聚合命中次数，默认 1；10 秒内同站点同 IP 同引擎同规则同动作自动折叠递增，陷阱路径另按命中条目和是否计分区分）
   - `ja3_hash`: `string`（HTTPS 请求提取的标准 JA3 MD5 指纹）
   - `ja4`: `string`（HTTPS 请求提取的 JA4 简明指纹）
   - `bot_fingerprint`: `string`（命中的已知自动化客户端特征名，如 `"python-requests"` / `"go-http-client"` / `"curl"`）
@@ -744,6 +762,7 @@ Meta-WebIndexer 属于搜索收录。核验时使用 [RIPEstat 的 AS32934 路�
   - `PUT /api/v1/rules/patches/:id` -> 启停或更新虚拟补丁（立即热重载 Coraza！）
   - `POST /api/v1/rules/patches/:id/sync` -> 针对 `source_url` 在线重新拉取热更新规则
   - `DELETE /api/v1/rules/patches/:id` -> 删除非内置虚拟补丁
+  - 命中虚拟补丁的事件，`attack_type` 为 `VirtualPatch`，不计入智能封禁。内置敏感文件规则 `710004` 为 `Exposure`，拦截时按敏感文件探测记 0.5 分。旧版两者都记为 `WAF` 且不计分，历史记录不变。告警的攻击类型填 `WAF` 时仍包含这两类。
 
 ### 11.5 API 资产自动发现与 OpenAPI Schema 防护 (`/api/v1/api-shield`)
 - `GET /api/v1/api-shield/endpoints?site_id=&q=&shadow_only=false`
@@ -930,7 +949,7 @@ Meta-WebIndexer 属于搜索收录。核验时使用 [RIPEstat 的 AS32934 路�
 
 ### 计分和时长
 
-按站点与规范化后的单个 IP 计分。实际阻断的明确攻击（如 SQL 注入、远程命令执行）记 1 分，扫描和敏感文件探测记 0.5 分。白名单优先。普通 404、单纯爬虫标识、普通限流、仅观察、本机自检和封禁期间的重复访问不升级。首次 5 分钟滑动窗口累计 5 分仍由原检测规则阻断当次请求，后续请求按临时封禁处理。每次封禁后清空短期计分。多档同时满足时使用最长时长。
+按站点与规范化后的单个 IP 计分。实际阻断的明确攻击（如 SQL 注入、远程命令执行）记 1 分，扫描和敏感文件探测记 0.5 分，主动访问[陷阱路径](#陷阱路径)记 2.5 分。白名单优先。普通 404、单纯爬虫标识、普通限流、仅观察、本机自检和封禁期间的重复访问不升级。首次 5 分钟滑动窗口累计 5 分仍由原检测规则阻断当次请求，后续请求按临时封禁处理。每次封禁后清空短期计分。多档同时满足时使用最长时长。
 
 | 包含本次的触发次数 | 自动封禁 | 人工操作 |
 | --- | --- | --- |
@@ -953,6 +972,8 @@ Meta-WebIndexer 属于搜索收录。核验时使用 [RIPEstat 的 AS32934 路�
 ## 14. Fleet 节点接入命令
 
 ### 14.1 双向控制通道（v1.6.0 起）
+
+主控在 HTTPS 和 WSS 心跳响应的 `crowdsec` 中返回 `status`、`last_sync`、名单条目数 `count` 和版本 `version`。版本发生变化时，节点使用相同的节点凭据请求 `GET /api/v1/fleet/crowdsec`，响应数据为 `{ "version": "...", "items": [...] }`，条目与主控决策格式相同，保留原始 `created_at` 和 `duration`。整份名单最多 150000 条，响应上限 64 MiB。仅当版本一致且整份校验通过才替换。空数组和 `disabled` 会清空，下载失败或主控首次拉取失败保留未过期缓存。策略快照的 `crowdsec` 为禁用的空配置，不含主控 LAPI 地址、密钥或日志路径。攻击事件沿用 `POST /api/v1/fleet/events`，无需额外上传日志文件。
 
 节点先向 `POST /api/v1/fleet/heartbeat` 发起 HTTPS 心跳。主控返回 `wss_capable: true` 时，节点使用同一主控地址、证书验证策略和节点凭据发起 `GET /api/v1/fleet/stream` WebSocket 升级。请求头使用 `X-MoGate-Node-ID` 和 `Authorization: Bearer <节点令牌>`，禁止浏览器 Origin 和查询参数。每个节点最多一条有效连接，替换连接、移除节点或关闭主控时会断开原连接。
 

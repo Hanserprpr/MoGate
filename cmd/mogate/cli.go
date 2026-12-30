@@ -106,6 +106,11 @@ func runAdmin(cfg config.Config, in io.Reader, out io.Writer) (result error) {
 		fmt.Fprintln(out, "Administrator password reset successfully (admin).")
 		return nil
 	case "crowdsec":
+		if agent, loadErr := fleet.LoadAgentConfig(cfg.DataDir); loadErr != nil {
+			return loadErr
+		} else if agent != nil {
+			return errors.New("请在主控配置 CrowdSec")
+		}
 		err = storage.EditEngine(store, cmd.Name, func(c *model.CrowdSecConfig) error {
 			if cmd.LAPIURL != nil && strings.TrimRight(c.LAPIURL, "/") != strings.TrimRight(*cmd.LAPIURL, "/") &&
 				c.APIKey != "" && cmd.Secret == "" {

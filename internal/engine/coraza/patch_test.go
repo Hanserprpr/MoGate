@@ -30,7 +30,11 @@ func TestBuiltinPatches(t *testing.T) {
 			r.Header.Set(tc.header, "middleware")
 		}
 		v := a.Detect(site, r, client, nil)
-		if v.Action != "block" || v.RuleID != tc.id {
+		kind := "VirtualPatch"
+		if tc.id == model.SensitiveFilePatchRule {
+			kind = "Exposure"
+		}
+		if v.Action != "block" || v.RuleID != tc.id || v.AttackType != kind {
 			t.Errorf("%s %s: %+v", tc.path, tc.header, v)
 		}
 	}

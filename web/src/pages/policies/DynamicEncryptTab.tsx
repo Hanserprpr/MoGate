@@ -1,4 +1,4 @@
-import { Select } from '../../components/Select'
+import { SitePicker, useSitePick } from '../../components/SitePicker'
 import { useSites } from '../../components/SiteSelect'
 import { ArrowRight, FileLock2, Fingerprint, RefreshCw } from 'lucide-react'
 import { useState } from 'react'
@@ -14,6 +14,8 @@ import { dynamicEncrypt, pathsError, splitPaths } from '../../lib/site'
 import type { DynamicEncryptConfig, EncryptPreview, Site } from '../../lib/types'
 import { NoSites } from './WaitingRoomTab'
 
+const enabled = (s: Site) => dynamicEncrypt(s).enabled
+
 export function DynamicEncryptTab() {
   const q = useSites()
   const update = (next: Site) => q.setData((d) => ({ items: (d.items ?? []).map((s) => (s.id === next.id ? { ...s, ...next } : s)) }))
@@ -23,27 +25,33 @@ export function DynamicEncryptTab() {
         !items?.length ? (
           <NoSites />
         ) : (
-          <div className="module-stack">
-            <WriteFields>
-              <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,22rem),1fr))] gap-4">
-                {items.map((s) => (
-                  <EncryptCard key={s.id} site={s} onUpdate={update} />
-                ))}
-              </div>
-            </WriteFields>
-            <WriteOnly><Previewer sites={items} /></WriteOnly>
-          </div>
+          <EncryptSites items={items} onUpdate={update} />
         )
       }
     </Async>
   )
 }
 
-function EncryptCard({ site: s, onUpdate }: { site: Site; onUpdate: (s: Site) => void }) {
+function EncryptSites({ items, onUpdate }: { items: Site[]; onUpdate: (s: Site) => void }) {
+  const [site, pick] = useSitePick(items, enabled)
+  return (
+    <div className="module-stack">
+      <SitePicker items={items} site={site} onPick={pick} on={enabled} what="动态加密" />
+      <WriteFields>
+        {items.map((s) => <EncryptCard key={s.id} active={s.id === site.id} site={s} onUpdate={onUpdate} />)}
+      </WriteFields>
+      <WriteOnly><Previewer site={site} /></WriteOnly>
+    </div>
+  )
+}
+
+/** 切到其他站点时只隐藏，未保存的排除路径仍保留 */
+function EncryptCard({ active, site: s, onUpdate }: { active: boolean; site: Site; onUpdate: (s: Site) => void }) {
   const enc = dynamicEncrypt(s)
   const { pending, run } = useAction()
   const form = useForm({ exclude: enc.exclude_paths.join('\n') }, (f) => collect({ exclude: pathsError(f.exclude) }))
   const put = async (patch: Partial<DynamicEncryptConfig>) => onUpdate(await api.put<Site>(`/sites/${s.id}`, { dynamic_encrypt: { ...enc, ...patch } }))
+  if (!active) return null
 
   return (
     <article className="card p-5" style={tone(enc.enabled ? '--engine-encrypt' : '--text-muted')} aria-label={s.name}>
@@ -95,18 +103,18 @@ const SAMPLE = `<!doctype html>
   </body>
 </html>`
 
-function Previewer({ sites }: { sites: Site[] }) {
-  const [siteId, setSiteId] = useState(sites[0].id)
+function Previewer({ site: { id } }: { site: Site }) {
   const [html, setHtml] = useState(SAMPLE)
   const [antiDebug, setAntiDebug] = useState(false)
-  const [runs, setRuns] = useState<{ n: number; result: EncryptPreview; previous?: string } | null>(null)
+  const [last, setLast] = useState<{ id: string; n: number; result: EncryptPreview; previous?: string } | null>(null)
+  // 每个站点的密钥不同，换站点后重新计数
+  const runs = last?.id === id ? last : null
   const { pending, run } = useAction()
-  const id = sites.some((s) => s.id === siteId) ? siteId : sites[0].id
 
   const generate = () =>
     run('preview', async () => {
       const result = await api.post<EncryptPreview>(`/sites/${id}/encrypt-preview`, { sample_html: html, encrypt_html: true, anti_debug: antiDebug })
-      setRuns((r) => ({ n: (r?.n ?? 0) + 1, result, previous: r?.result.key_fingerprint }))
+      setLast({ id, n: (runs?.n ?? 0) + 1, result, previous: runs?.result.key_fingerprint })
     })
 
   const r = runs?.result
@@ -120,13 +128,6 @@ function Previewer({ sites }: { sites: Site[] }) {
       actions={
         <div className="flex flex-wrap items-center gap-3">
           <Switch showLabel label="反调试" checked={antiDebug} onChange={setAntiDebug} />
-          <Select aria-label="预览使用的站点" className="w-auto! max-w-44" value={id} onValue={setSiteId}>
-            {sites.map((s) => (
-              <option key={s.id} value={s.id}>
-                {s.name}
-              </option>
-            ))}
-          </Select>
           <Button variant="primary" icon={RefreshCw} loading={!!pending} disabled={!html.trim()} onClick={generate}>
             生成实时动态密文
           </Button>

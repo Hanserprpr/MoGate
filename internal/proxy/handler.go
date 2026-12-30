@@ -321,9 +321,9 @@ func (m *Manager) serve(key endpoint, w http.ResponseWriter, r *http.Request) {
 				verdict = v
 			}
 		}
-		if site.BotChallenge.Enabled && verdict.Action != "block" && verdict.Action != "challenge" {
+		if verdict.Action != "block" && verdict.Action != "challenge" {
 			rule := ""
-			if site.BotChallenge.AlwaysOn {
+			if site.BotChallenge.SiteWide() {
 				rule = "-always"
 			} else if waitingroom.RequiresChallenge(site) && (presenceRequest || waitingroom.ProtectedRequest(r, site)) {
 				rule = "-waiting-room"

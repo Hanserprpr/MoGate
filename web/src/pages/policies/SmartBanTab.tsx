@@ -1,27 +1,31 @@
 import { Select } from '../../components/Select'
 import { Ban, RefreshCw } from 'lucide-react'
 import { useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import { confirmAction } from '../../components/Feedback'
+import { siteEditURL } from '../../components/SitePicker'
 import { useSites } from '../../components/SiteSelect'
 import { Async, Badge, Button, Empty, Segmented } from '../../components/ui'
-import { useAccess } from '../../lib/access'
+import { useAccess, WriteOnly } from '../../lib/access'
 import { api } from '../../lib/api'
 import { dateTime, dec1 } from '../../lib/format'
 import { useAction, useNow, useQuery } from '../../lib/hooks'
 import { attackLabel } from '../../lib/meta'
+import { trapConfig } from '../../lib/site'
 
 type RecordRow = { override?: 'whitelist' | 'blacklist' | 'permanent'; site_id: string; ip: string; history: number[]; changed: number; until: number; reason: string }
 type Network = { site_id: string; prefix: string; addresses: number; malicious: number; requests: number; review: boolean; node_id?: string }
 type Report = { recurring?: { site_id: string; prefix: string; days: number }[]; items: RecordRow[]; networks: Network[]; managed: boolean }
 const endpoint = '/rules/smart-bans'
+const TRAP_STATE = { off: '未启用', observe: '仅记录', block: '拦截' }
 
 export function SmartBanTab() {
   const sites = useSites(30_000)
   const q = useQuery<Report>(endpoint, { interval: 30_000 })
   const { admin, readOnly } = useAccess()
   const { run, pending } = useAction()
-  const [id, setId] = useState('')
+  const [params, setParams] = useSearchParams()
+  const id = params.get('site_id')
   const [search, setSearch] = useState('')
   const [tab, setTab] = useState<'ip' | 'net'>('ip')
   const [limit, setLimit] = useState(50)
@@ -33,6 +37,7 @@ export function SmartBanTab() {
       <Async q={q}>{({ managed, items: records, networks, recurring = [] }) => {
         const site = items?.find((s) => s.id === id) ?? items?.[0]
         if (!site) return <Empty icon={Ban} title="还没有 HTTP 站点">添加站点后即可启用智能封禁。</Empty>
+        const traps = trapConfig(site)
         const active = site.smart_ban && site.mode === 'protect' && site.enabled
         const writable = !managed && !readOnly && !q.error && !sites.error
         const needle = search.trim().toLowerCase()
@@ -74,17 +79,21 @@ export function SmartBanTab() {
           <div className="space-y-3 p-4">
             <div className="flex flex-wrap items-center gap-3">
               <h2 className="font-semibold">智能封禁</h2>
-              <Select className="min-w-0 sm:w-56!" aria-label="选择防护站点" value={site.id} onValue={(choice) => { setId(choice); setLimit(50); setSearch('') }}>
+              <Select className="min-w-0 sm:w-56!" aria-label="选择防护站点" value={site.id} onValue={(choice) => { setParams({ tab: 'smart-ban', site_id: choice }, { replace: true }); setLimit(50); setSearch('') }}>
                 {items?.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
               </Select>
               <Badge tone={active ? 'accent' : 'neutral'}>{active ? '防护中' : site.smart_ban ? '等待站点进入防护模式' : '未启用'}</Badge>
               {admin && writable && <Button className="ml-auto" variant={site.smart_ban ? 'default' : 'primary'} disabled={!!pending} loading={pending === 'toggle'} onClick={toggle}>{site.smart_ban ? '停用智能封禁' : '启用智能封禁'}</Button>}
             </div>
             <p className="text-sm text-ink-2">5 分钟内累计 5 分，首次封禁 15 分钟。重复攻击逐级延长，最长 30 天。永久封禁和网段封禁须由管理员确认。</p>
+            <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] text-ink-2">
+              <span>陷阱路径：<span className="text-ink">{TRAP_STATE[traps.mode]}</span>{traps.mode !== 'off' && `，共 ${traps.paths.length} 条`}。{traps.mode !== 'block' && '改为拦截后，扫描器命中两次即可触发临时封禁。'}</span>
+              <WriteOnly><Link className="inline-flex items-center text-accent-text hover:underline max-md:min-h-11" to={siteEditURL(site.id, 'traps')}>设置陷阱路径</Link></WriteOnly>
+            </p>
             {managed && <p className="text-sm text-warn-text">当前为受管节点，请到主控操作。</p>}
             <details className="text-[13px] leading-6 text-ink-2">
               <summary className="cursor-pointer text-accent-text">计分与升级规则</summary>
-              <p>明确攻击每次 1 分，扫描和敏感文件探测每次 0.5 分。白名单、仅观察、普通限流和封禁期间的访问不计分。</p>
+              <p>明确攻击每次 1 分，扫描和敏感文件探测每次 0.5 分，主动访问陷阱路径每次 2.5 分。白名单、仅观察、普通限流和封禁期间的访问不计分。</p>
               <p>24 小时内第二次封 2 小时，第三次封 24 小时。7 天内满 5 次封 7 天，30 天内满 10 次封 30 天并提示复核。各档取最长时长。</p>
               <p>近 10 分钟同一网段满 5 个 IP 触发封禁时标记，满 10 个时对已有计分的来源限速至每分钟 10 次。满 20 个、节点有至少 20 次计分请求且占比超过 90% 时建议封禁网段 30 分钟。</p>
             </details>

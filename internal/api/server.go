@@ -142,6 +142,7 @@ func New(t *Telemetry, p *engine.Pipeline, m *proxy.Manager, secret string) (*Se
 		return nil, err
 	}
 	p.SetOnDynamicBan(s.onDynamicBan)
+	p.OnCrowdSecChange(func() { s.fleetStreams.wake("") })
 	p.Start(context.Background(), t.Publish)
 	if err := s.loadFeeds(); err != nil {
 		return nil, err
@@ -540,6 +541,9 @@ func (s *Server) changeSite(r *http.Request) (any, error) {
 	}
 	next := append([]model.Site(nil), sites...)
 	edited := old
+	if old.WaitingRoom.RequireChallenge != nil {
+		edited.WaitingRoom.RequireChallenge = new(*old.WaitingRoom.RequireChallenge)
+	}
 	edited.BotMonitor = old.BotMonitor.Normalized()
 	edited.ImportReview = slices.Clone(old.ImportReview)
 	edited.Maintenance.AllowIPs = slices.Clone(old.Maintenance.AllowIPs)
@@ -585,6 +589,7 @@ func (s *Server) changeSite(r *http.Request) (any, error) {
 				Upstreams       *[]model.Upstream       `json:"upstreams"`
 				Routes          *[]model.PathRoute      `json:"routes"`
 				SemanticEditors *[]model.SemanticEditor `json:"semantic_editors"`
+				Traps           model.TrapConfig        `json:"traps"`
 				Web             *model.WebConfig        `json:"web"`
 				Stream          *model.StreamConfig     `json:"stream"`
 				ClearWeb        bool                    `json:"clear_web"`
@@ -592,6 +597,9 @@ func (s *Server) changeSite(r *http.Request) (any, error) {
 			}{Site: &edited, AuthGate: authGateInput{AuthGateConfig: old.AuthGate}}
 			if err := decode(r, &input); err != nil {
 				return nil, err
+			}
+			if edited.WaitingRoom.RequireChallenge == nil && old.WaitingRoom.RequireChallenge != nil {
+				return nil, bad("waiting_room.require_challenge must be a boolean")
 			}
 			if len(input.VibeGuard) > 0 {
 				if err := applyVibeGuard(&edited.VibeGuard, input.VibeGuard); err != nil {
@@ -642,6 +650,14 @@ func (s *Server) changeSite(r *http.Request) (any, error) {
 				// Decode replacements into new storage so old remains a reliable
 				// permission baseline, including nested path upstreams.
 				edited.Routes = *input.Routes
+			}
+			// Fields can be updated separately. Decoding into new storage keeps
+			// the previous list intact when the edit is rejected.
+			if input.Traps.Mode != "" {
+				edited.Traps.Mode = input.Traps.Mode
+			}
+			if input.Traps.Paths != nil {
+				edited.Traps.Paths = input.Traps.Paths
 			}
 			if input.SemanticEditors != nil {
 				edited.SemanticEditors = *input.SemanticEditors

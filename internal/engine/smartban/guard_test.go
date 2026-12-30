@@ -53,7 +53,7 @@ func TestLadder(t *testing.T) {
 func TestConfidenceAndWindow(t *testing.T) {
 	g, now := clocked()
 	for range 12 {
-		for _, v := range []model.Verdict{{Engine: "vibeguard", Action: "block", AttackType: "AIBot"}, {Engine: "cc", Action: "block"}, {Engine: "semantic", Action: "observe", AttackType: "SQLi"}, {Engine: "coraza", Action: "block", AttackType: "RCE", StatusCode: 503}, {}} {
+		for _, v := range []model.Verdict{{Engine: "vibeguard", Action: "block", AttackType: "AIBot"}, {Engine: "cc", Action: "block"}, {Engine: "semantic", Action: "observe", AttackType: "SQLi"}, {Engine: "coraza", Action: "block", AttackType: "RCE", StatusCode: 503}, {Engine: "coraza", Action: "block", AttackType: "VirtualPatch", StatusCode: 403}, {Engine: "coraza", Action: "observe", AttackType: "Exposure", StatusCode: 403}, {}} {
 			g.Record("s", ip, v)
 		}
 	}
@@ -69,6 +69,21 @@ func TestConfidenceAndWindow(t *testing.T) {
 	g.Record("s", ip, medium)
 	if len(g.Rows()) != 1 {
 		t.Fatal("no ban")
+	}
+}
+
+func TestSensitiveFilePatchCounts(t *testing.T) {
+	g, _ := clocked()
+	probe := model.Verdict{Engine: "coraza", Action: "block", AttackType: "Exposure", StatusCode: 403}
+	for range 9 {
+		g.Record("s", ip, probe)
+	}
+	if len(g.Rows()) > 0 {
+		t.Fatal("banned below the threshold")
+	}
+	g.Record("s", ip, probe)
+	if rows := g.Rows(); len(rows) != 1 || rows[0].Reason != "Exposure" {
+		t.Fatal(rows)
 	}
 }
 

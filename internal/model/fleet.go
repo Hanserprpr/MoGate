@@ -142,7 +142,22 @@ type FleetStreamFrame struct {
 	WatchSeconds int                     `json:"watch_seconds,omitempty"`
 }
 
+// FleetCrowdSec is a small heartbeat hint. Decision sets travel separately
+// so even a full LAPI refresh cannot crowd out heartbeats or room reports.
+type FleetCrowdSec struct {
+	Count    int       `json:"count"`
+	Status   string    `json:"status"`
+	Version  string    `json:"version,omitempty"`
+	LastSync time.Time `json:"last_sync"`
+}
+
+type FleetCrowdSecSet struct {
+	Version string     `json:"version"`
+	Items   []Decision `json:"items"`
+}
+
 type FleetHeartbeatResponse struct {
+	CrowdSec          *FleetCrowdSec      `json:"crowdsec,omitempty"`
 	WSSCapable        bool                `json:"wss_capable,omitempty"`
 	RoomClears        []FleetRoomClear    `json:"room_clears,omitempty"`
 	Smart             *SmartPage          `json:"smart,omitempty"`

@@ -95,6 +95,17 @@ func patchRules(patches []model.VirtualPatch) (string, error) {
 	return b.String(), nil
 }
 
+// compiledPatchIDs reads the output of patchRules, which holds one valid rule per line.
+func compiledPatchIDs(rules string) map[string]bool {
+	out := map[string]bool{}
+	for line := range strings.SplitSeq(rules, "\n") {
+		if ids, err := PatchIDs(line); err == nil {
+			out[ids[0]] = true
+		}
+	}
+	return out
+}
+
 // Validate even a disabled subscription against the embedded rules before saving.
 func ValidatePatches(patches []model.VirtualPatch) error {
 	all := make([]model.VirtualPatch, len(patches))

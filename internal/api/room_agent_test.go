@@ -20,7 +20,7 @@ func TestWaitingRoomFleetRoundTrip(t *testing.T) {
 	t.Cleanup(server.Close)
 	n := joinPeer(hub, "edge")
 	cfg := model.FleetAgentConfig{HubURL: server.URL, HubCertPin: fmt.Sprintf("%x", sha256.Sum256(server.Certificate().Raw)), NodeID: n.NodeID, NodeToken: n.NodeToken}
-	hub.call("PUT", "/sites/site-1", fmt.Sprintf(`{"node_id":%q,"listen_port":%d,"waiting_room":{"enabled":true,"max_concurrent":1,"path_pattern":"/shop","custom_title":"等候中","exclude_routes":"GET /shop/feed"}}`, n.NodeID, edge.port), 200)
+	hub.call("PUT", "/sites/site-1", fmt.Sprintf(`{"node_id":%q,"listen_port":%d,"bot_challenge":{"enabled":true,"always_on":false},"waiting_room":{"enabled":true,"require_challenge":false,"max_concurrent":1,"path_pattern":"/shop","custom_title":"等候中","exclude_routes":"GET /shop/feed"}}`, n.NodeID, edge.port), 200)
 	edge.s.SetFleetManaged(&cfg)
 	worker, err := fleet.NewAgent(fleet.AgentOptions{
 		Config: cfg, HeartbeatInterval: 50 * time.Millisecond,

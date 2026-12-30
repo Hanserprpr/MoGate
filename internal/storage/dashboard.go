@@ -12,8 +12,8 @@ import (
 )
 
 var engineLabels = map[string]string{
-	"botmonitor": "行为反爬",
-	"smartban":   "智能封禁", "vibeguard": "Vibe 加固", "apishield": "API Shield", "geo": "GeoIP", "dlp": "数据防泄漏", "challenge": "人机验证",
+	"botmonitor": "行为反爬", "trap": "陷阱路径",
+	"smartban": "智能封禁", "vibeguard": "Vibe 加固", "apishield": "API Shield", "geo": "GeoIP", "dlp": "数据防泄漏", "challenge": "人机验证",
 	"semantic": "墨关语义", "coraza": "Coraza WAF", "crowdsec": "CrowdSec", "cc": "CC 防护", "openappsec": "open-appsec ML", "ipfilter": "IP 黑名单", "custom": "自定义规则",
 }
 

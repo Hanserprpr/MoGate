@@ -181,7 +181,7 @@ func send(ctx context.Context, client *http.Client, cfg model.FleetAgentConfig, 
 	}
 	// Snapshots can contain large rule sets, but responses must stay bounded.
 	maxResponse := int64(1 << 20)
-	if endpoint == "snapshot" || endpoint == "heartbeat" {
+	if endpoint == "snapshot" || endpoint == "heartbeat" || endpoint == "crowdsec" {
 		maxResponse = 64 << 20
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponse+1))

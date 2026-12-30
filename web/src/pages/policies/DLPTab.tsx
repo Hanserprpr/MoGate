@@ -1,4 +1,4 @@
-import { Select } from '../../components/Select'
+import { SitePicker, useSitePick } from '../../components/SitePicker'
 import { useSites } from '../../components/SiteSelect'
 import { FlaskConical, ScanEye } from 'lucide-react'
 import { useState } from 'react'
@@ -48,16 +48,9 @@ function Coverage() {
   )
 }
 
-export function DLPTab() {
-  return (
-    <div className="module-stack">
-      <Coverage />
-      <DLPSites />
-    </div>
-  )
-}
+const enabled = (s: Site) => dlpConfig(s).enabled
 
-function DLPSites() {
+export function DLPTab() {
   const q = useSites()
   const update = (next: Site) => q.setData((d) => ({ items: (d.items ?? []).map((s) => (s.id === next.id ? { ...s, ...next } : s)) }))
   return (
@@ -66,29 +59,36 @@ function DLPSites() {
         !items?.length ? (
           <NoSites />
         ) : (
-          <div className="module-stack">
-            <WriteFields>
-              <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,22rem),1fr))] gap-4">
-                {items.map((s) => (
-                  <DLPCard key={s.id} site={s} onUpdate={update} />
-                ))}
-              </div>
-            </WriteFields>
-            <WriteOnly><Tester sites={items} /></WriteOnly>
-          </div>
+          <DLPSites items={items} onUpdate={update} />
         )
       }
     </Async>
   )
 }
 
-function DLPCard({ site: s, onUpdate }: { site: Site; onUpdate: (s: Site) => void }) {
+function DLPSites({ items, onUpdate }: { items: Site[]; onUpdate: (s: Site) => void }) {
+  const [site, pick] = useSitePick(items, enabled)
+  return (
+    <div className="module-stack">
+      <SitePicker items={items} site={site} onPick={pick} on={enabled} what="数据防泄漏" />
+      <WriteFields>
+        {items.map((s) => <DLPCard key={s.id} active={s.id === site.id} site={s} onUpdate={onUpdate} />)}
+      </WriteFields>
+      <WriteOnly><Tester site={site} /></WriteOnly>
+      <Coverage />
+    </div>
+  )
+}
+
+/** 切到其他站点时只隐藏，未保存的排除路径仍保留 */
+function DLPCard({ active, site: s, onUpdate }: { active: boolean; site: Site; onUpdate: (s: Site) => void }) {
   const dlp = dlpConfig(s)
   const [draft, setDraft] = useState<string | null>(null)
   const paths = draft ?? dlp.exclude_paths.join('\n')
   const error = pathsError(paths)
   const { pending, run } = useAction()
   const put = async (patch: Partial<DLPConfig>) => onUpdate(await api.put<Site>(`/sites/${s.id}`, { dlp: { ...dlp, ...patch } }))
+  if (!active) return null
   return (
     <article className="card p-5" style={tone(dlp.enabled ? '--engine-dlp' : '--text-muted')} aria-label={s.name}>
       <header className="flex items-center gap-3">
@@ -147,23 +147,24 @@ const MASKED = /(\[STACK TRACE REDACTED\]|\[REDACTED\]|\d{6}\*{8}\d{3}[\dXx]|\d{
 
 const typeLabel = (t: string) => DLP_FLAGS.find((o) => o.type === t)?.label ?? t
 
-function Tester({ sites }: { sites: Site[] }) {
-  const [siteId, setSiteId] = useState(sites[0].id)
+function Tester({ site }: { site: Site }) {
   const [text, setText] = useState(SAMPLE)
   const [all, setAll] = useState(true)
-  const [result, setResult] = useState<DLPPreview | null>(null)
+  const [tested, setTested] = useState<{ id: string; result: DLPPreview } | null>(null)
+  // 换站点后旧结果不再对应，不显示以免误读
+  const result = tested?.id === site.id ? tested.result : null
   const { pending, run } = useAction()
-  const site = sites.find((s) => s.id === siteId) ?? sites[0]
 
   const test = () =>
     run('preview', async () => {
       const every = all ? Object.fromEntries(DLP_FLAGS.map((o) => [o.key, true])) : {}
-      setResult(await api.post<DLPPreview>(`/sites/${site.id}/dlp-preview`, { sample_text: text, dlp: { ...dlpConfig(site), ...every } }))
+      const next = await api.post<DLPPreview>(`/sites/${site.id}/dlp-preview`, { sample_text: text, dlp: { ...dlpConfig(site), ...every } })
+      setTested({ id: site.id, result: next })
     })
   // 条件变化后旧结果不再对应，清掉以免误读
   const change = (fn: () => void) => {
     fn()
-    setResult(null)
+    setTested(null)
   }
 
   return (
@@ -175,13 +176,6 @@ function Tester({ sites }: { sites: Site[] }) {
       actions={
         <div className="flex flex-wrap items-center gap-3">
           <Switch showLabel label="检测全部类型" checked={all} onChange={(v) => change(() => setAll(v))} />
-          <Select aria-label="测试使用的站点" className="w-auto! max-w-44" value={site.id} onValue={(choice) => change(() => setSiteId(choice))}>
-            {sites.map((s) => (
-              <option key={s.id} value={s.id}>
-                {s.name}
-              </option>
-            ))}
-          </Select>
           <Button variant="primary" icon={ScanEye} loading={!!pending} disabled={!text.trim()} onClick={test}>
             测试脱敏效果
           </Button>

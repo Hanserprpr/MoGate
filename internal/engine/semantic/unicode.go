@@ -65,8 +65,8 @@ func (a *Adapter) VerifyCorazaText(site model.Site, r *http.Request, key, value 
 	return a.verifyCorazaFP(r, []int{942100}, field{Location: location, Name: key, Value: value})
 }
 
-// Accept letters, attached vowel signs/diacritics and plain spaces across
-// scripts. Check compatibility decompositions too: marks must not hide SQL
+// Accept letters, attached vowel signs/diacritics, decimal digits and plain
+// spaces. Check compatibility decompositions too: marks must not hide SQL
 // words, and a compatibility character must not expand to syntax.
 func unicodeWords(value string) bool {
 	if len(value) > 2048 || !utf8.ValidString(value) || foldWide(value) != value {
@@ -74,23 +74,26 @@ func unicodeWords(value string) bool {
 	}
 	for _, text := range []string{value, norm.NFKD.String(value)} {
 		var plain strings.Builder
-		var base bool
+		var base, nonASCIIText bool
 		for _, r := range text {
 			switch {
 			case unicode.In(r, unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector):
 				return false
 			case unicode.In(r, unicode.Lu, unicode.Ll, unicode.Lt, unicode.Lo):
 				base = true
+				nonASCIIText = nonASCIIText || r > unicode.MaxASCII
 				plain.WriteRune(r)
-			case r == ' ':
+			case r == ' ' || unicode.IsDigit(r):
+				// Digits separate words and cannot anchor a combining mark.
 				base = false
 				plain.WriteByte(' ')
 			case base && unicode.In(r, unicode.Mn, unicode.Mc):
+				nonASCIIText = true
 			default:
 				return false
 			}
 		}
-		if len(text) == utf8.RuneCountInString(text) {
+		if !nonASCIIText {
 			return false
 		}
 		for word := range strings.FieldsFuncSeq(strings.ToUpper(plain.String()), func(r rune) bool { return r < 'A' || r > 'Z' }) {

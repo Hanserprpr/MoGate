@@ -5,11 +5,11 @@ import { openDrill } from '../../components/DrillModal'
 import { EChart, tooltipStyle, type ChartInk } from '../../components/EChart'
 import { Button, Empty, Panel } from '../../components/ui'
 import { WriteOnly } from '../../lib/access'
-import { clock, compact, dec1, int } from '../../lib/format'
+import { clock, compact, dec1, dec2, int } from '../../lib/format'
 import { bucketize, bucketLabel, type Bucket } from '../../lib/timeline'
 import type { Overview, Range } from '../../lib/types'
 
-export function Traffic({ d, range, remote }: { d: Overview; range: Range; remote: boolean }) {
+export function Traffic({ d, range, rangeLabel, remote }: { d: Overview; range: Range; rangeLabel: string; remote: boolean }) {
   const { points, step } = useMemo(() => bucketize(d.timeline ?? [], range), [d.timeline, range])
   const unit = bucketLabel(step)
   const peak = points.reduce<Bucket | null>((m, p) => (p.requests > (m?.requests ?? 0) ? p : m), null)
@@ -26,7 +26,7 @@ export function Traffic({ d, range, remote }: { d: Overview; range: Range; remot
       actions={
         d.traffic_state !== 'unavailable' && !empty && (
           <div className="flex items-center gap-3">
-            {peak && <p className="hidden text-xs text-ink-2 sm:block">
+            {peak && !d.kpi.minute_at && <p className="hidden text-xs text-ink-2 sm:block">
               峰值 <span className="num text-ink">{int(peak.requests)}</span> 次/{unit}，<span className="num text-ink">{clock(peak.t).slice(0, 5)}</span>
             </p>}
             <button type="button" aria-label="双轴显示" aria-pressed={dual} onClick={() => setDual(!dual)}
@@ -62,11 +62,19 @@ export function Traffic({ d, range, remote }: { d: Overview; range: Range; remot
           </Empty>
         </div>
       ) : (
-        <EChart
-          build={build}
-          className="h-[240px] sm:h-[320px] w-full"
-          label={`总流量与拦截量趋势，共 ${int(d.kpi.total_requests)} 次请求，拦截 ${int(d.kpi.blocked_requests)} 次`}
-        />
+        <>
+          {d.kpi.minute_at && (
+            <p className="flex flex-wrap gap-x-5 gap-y-1 px-1 py-3 text-xs text-ink-2">
+              <span title="仅含已上报数据">上一分钟（{clock(d.kpi.minute_at).slice(0, 5)} 起）平均 <span className="num text-ink">{dec2(d.kpi.minute_qps)}</span> QPS</span>
+              <span title="仅含已上报数据">{rangeLabel}最高一分钟平均 <span className="num text-ink">{dec2(d.kpi.peak_minute_qps)}</span> QPS</span>
+            </p>
+          )}
+          <EChart
+            build={build}
+            className="h-[240px] sm:h-[320px] w-full"
+            label={`总流量与拦截量趋势，共 ${int(d.kpi.total_requests)} 次请求，拦截 ${int(d.kpi.blocked_requests)} 次`}
+          />
+        </>
       )}
     </Panel>
   )

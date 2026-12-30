@@ -5,6 +5,7 @@ import {
   KeyRound,
   Cable,
   Network,
+  Radar,
   BrainCircuit,
   Bot,
   EarthLock,
@@ -49,6 +50,7 @@ export const ENGINES: Record<string, EngineMeta> = {
   challenge: { label: '人机验证', short: '人机验证', icon: Bot, color: '--engine-pow' },
   smartban: { label: '智能封禁', short: '智能封禁', icon: ShieldPlus, color: '--engine-vibeguard' },
   botmonitor: { label: '行为反爬', short: '反爬观察', icon: ScanEye, color: '--engine-cc' },
+  trap: { label: '陷阱路径', short: '陷阱路径', icon: Radar, color: '--engine-cc' },
   vibeguard: { label: 'Vibe 加固', short: 'Vibe 加固', icon: ShieldPlus, color: '--engine-vibeguard' },
   dlp: { label: '数据防泄漏', short: '防泄漏', icon: ScanEye, color: '--engine-dlp' },
 }
@@ -72,6 +74,8 @@ const ATTACK_LABELS: Record<string, string> = {
   lfi: '文件包含',
   cc: 'CC 攻击',
   scanner: '扫描器',
+  trap: '陷阱路径',
+  traplink: '陷阱路径（不计分）',
   scraping: '疑似批量采集',
   protocol: '协议异常',
   custom: '自定义规则',
@@ -84,11 +88,32 @@ const ATTACK_LABELS: Record<string, string> = {
   dlp: '数据泄漏',
   bot: '人机验证',
   pow: '人机验证',
+  aibot: 'AI 爬虫',
+  exposure: '敏感文件探测',
+  traversal: '路径穿越',
+  evasion: '编码绕过',
+  rfi: '远程文件包含',
+  php: 'PHP 注入',
+  nodejs: 'Node.js 注入',
+  java: 'Java 攻击',
+  ssti: '模板注入',
+  nosqli: 'NoSQL 注入',
+  cmdi: '命令注入',
+  ldapi: 'LDAP 注入',
+  ssrf: '服务端请求伪造',
+  xxe: 'XML 外部实体',
+  cve: '已知漏洞利用',
+  maliciousupload: '恶意上传',
+  wsattack: 'WebSocket 攻击',
+  grpcprotocol: 'gRPC 协议异常',
+  payloadattack: '载荷攻击',
+  waf: '其他 WAF 规则',
 }
 
-export const ATTACK_TYPES = ['SQLi', 'XSS', 'RCE', 'LFI', 'CC', 'Scanner', 'Scraping', 'GeoIP', 'DataLeak', 'Bot', 'Custom', 'CrowdSec', 'IP', 'ML', 'ShadowAPI', 'VirtualPatch', 'hotlink', 'upload', 'wsgrpc', 'authgate']
+export const ATTACK_TYPES = ['SQLi', 'XSS', 'RCE', 'LFI', 'CC', 'Scanner', 'Exposure', 'Trap', 'TrapLink', 'Scraping', 'GeoIP', 'DataLeak', 'Bot', 'Custom', 'CrowdSec', 'IP', 'ML', 'ShadowAPI', 'VirtualPatch', 'hotlink', 'upload', 'wsgrpc', 'authgate']
 
-const ATTACK_COLOR_ALIAS: Record<string, string> = { hotlink: 'geoip', upload: 'dlp', wsgrpc: 'protocol', authgate: 'pow', shadowapi: 'scanner', scraping: 'scanner', virtualpatch: 'custom', geo: 'geoip', bot: 'pow', dataleak: 'dlp' }
+const ATTACK_COLOR_ALIAS: Record<string, string> = { hotlink: 'geoip', upload: 'dlp', wsgrpc: 'protocol', authgate: 'pow', shadowapi: 'scanner', scraping: 'scanner', trap: 'scanner', traplink: 'scanner', virtualpatch: 'custom', geo: 'geoip', bot: 'pow', dataleak: 'dlp',
+  aibot: 'pow', exposure: 'scanner', traversal: 'lfi', evasion: 'protocol', rfi: 'lfi', php: 'rce', nodejs: 'rce', java: 'rce', ssti: 'rce', nosqli: 'sqli', cmdi: 'rce', ldapi: 'sqli', ssrf: 'rce', xxe: 'lfi', cve: 'custom', maliciousupload: 'dlp', wsattack: 'protocol', grpcprotocol: 'protocol', payloadattack: 'protocol', waf: 'other' }
 /** 攻击类型的语义色变量名 */
 export function attackColor(t: string): string {
   const key = (t ?? '').toLowerCase()

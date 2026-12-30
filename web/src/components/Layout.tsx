@@ -210,7 +210,7 @@ export function Layout() {
             {writable ? (
               <>
                 <EmergencyControl />
-                <Button variant="primary" icon={Crosshair} onClick={openDrill} aria-label="安全演练" className="max-sm:px-3">
+                <Button icon={Crosshair} onClick={openDrill} aria-label="安全演练" className="max-sm:px-3">
                   <span className="max-sm:hidden">安全演练</span>
                 </Button>
               </>

@@ -29,9 +29,11 @@ type Health struct {
 }
 
 type Bouncer struct {
-	Cache  *Cache
-	config atomic.Pointer[model.CrowdSecConfig]
-	health atomic.Pointer[Health]
+	// Set once before Start. Never call back into the bouncer from this hook.
+	OnChange func()
+	Cache    *Cache
+	config   atomic.Pointer[model.CrowdSecConfig]
+	health   atomic.Pointer[Health]
 
 	lifecycle sync.Mutex
 	ctx       context.Context
@@ -107,6 +109,7 @@ func (b *Bouncer) start() {
 		startup := true
 		for ctx.Err() == nil {
 			b.operation.Lock()
+			prev, status := b.Cache.data.Load(), b.Status().Status
 			err := b.poll(ctx, *c, startup)
 			if err != nil {
 				b.failed(err)
@@ -114,6 +117,9 @@ func (b *Bouncer) start() {
 				b.health.Store(&Health{Status: "running", LastSync: time.Now().UTC()})
 			}
 			b.operation.Unlock()
+			if b.OnChange != nil && (prev != b.Cache.data.Load() || status != b.Status().Status) {
+				b.OnChange()
+			}
 			// LAPI may already have advanced the cursor on a failed read.
 			startup = err != nil
 			select {

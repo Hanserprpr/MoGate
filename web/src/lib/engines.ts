@@ -23,6 +23,8 @@ const META: Record<string, StatusMeta> = {
 const ALIAS: Record<string, string> = { online: 'running', ok: 'running', healthy: 'running', active: 'running', connected: 'running' }
 
 const ERRORS: [RegExp, string][] = [
+  [/CrowdSec Fleet sync unavailable/, '未能同步主控决策，请检查 Fleet 连接。已有决策仍按原定时间到期。'],
+  [/CrowdSec Hub LAPI unavailable/, '主控暂时无法同步 CrowdSec，请在主控检查 LAPI 服务和密钥。'],
   [/HTTP 40[13]/, 'LAPI 拒绝了 API Key，请检查密钥是否正确。'],
   [/HTTP (\d+)/, 'LAPI 返回 HTTP $1，请确认地址指向 CrowdSec LAPI。'],
   [/connection refused/, '无法连接 LAPI，请确认 CrowdSec 正在运行，地址和端口正确。'],

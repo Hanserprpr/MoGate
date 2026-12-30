@@ -480,6 +480,11 @@ func (a *Adapter) verifyCorazaFP(r *http.Request, ids []int, text field) bool {
 		if f.Location == "path" && route.MatchString(v) || f.Location == "header" && transportHeader(f.Name, v) {
 			return
 		}
+		// A contact address is transport metadata, never the evidence for
+		// clearing a match. Require the original header, not a decoded view.
+		if len(ids) == 1 && ids[0] == 942100 && f.Location == "header" && f.Name == "From" && obfuscatedFrom(r, v) {
+			return
+		}
 		// Only the independently bound canonical argument may use the
 		// Unicode proof. All alternate views and other fields retain vetoes.
 		if text.Location != "" && f.Location == text.Location && f.Name == text.Name && v == text.Value {
@@ -532,6 +537,20 @@ func sensitiveSegment(path string) bool {
 
 var mongoKey = regexp.MustCompile(`(?:^|\[)\$(?:ne|gte?|lte?|in|nin|eq|exists|regex|where|expr|elemMatch|or|and|nor|not|function|accumulator)(?:$|\]|\[)`)
 var browserValue = regexp.MustCompile(`^[a-zA-Z0-9 ._+,:/()=*;"?-]+$`)
+
+// Some HTTP clients spell the mailbox separator as "(at)". Apply the
+// existing address checks without accepting arbitrary parenthesized text.
+func obfuscatedFrom(r *http.Request, value string) bool {
+	values := r.Header.Values("From")
+	if len(values) != 1 || values[0] != value || len(value) > 64+4+253 || strings.ContainsAny(value, "@ \t\r\n%&") {
+		return false
+	}
+	local, rest, ok := strings.Cut(value, "(")
+	if !ok || len(rest) < 3 || !strings.EqualFold(rest[:3], "at)") || sqlCallCandidate(strings.ToUpper(local)) {
+		return false
+	}
+	return VerifySafe942100(local + "@" + rest[3:])
+}
 
 // Only allow transport punctuation in known headers. In particular, a
 // semicolon in a browser version or quality weight isn't a SQL delimiter.

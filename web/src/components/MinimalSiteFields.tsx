@@ -4,7 +4,7 @@ import { collect, inRange, type Errors } from '../lib/form'
 import { MODES } from '../lib/meta'
 import {
   acmeEligible, DEFAULT_CRS, DEFAULT_HEALTH_CHECK, DEFAULT_MAINTENANCE, DEFAULT_POW,
-  dlpConfig, dynamicEncrypt, gatewayDraft, gatewayInput, geoRule, upstreamErrors, vibeGuard, waitingRoom,
+  dlpConfig, dynamicEncrypt, gatewayDraft, gatewayInput, geoRule, trapConfig, upstreamErrors, vibeGuard, waitingRoom,
 } from '../lib/site'
 import type { GatewayConfig, SiteInput, SiteMode } from '../lib/types'
 import { Field, FieldGroup, NumberInput, Segmented, Switch } from './ui'
@@ -31,6 +31,7 @@ const NEW_SITE: Omit<SiteInput, keyof GatewayConfig> = {
   geo: geoRule(null),
   bot_challenge: DEFAULT_POW,
   vibe_guard: vibeGuard({}),
+  traps: trapConfig({}),
   dlp: dlpConfig({}),
   maintenance: DEFAULT_MAINTENANCE,
 }

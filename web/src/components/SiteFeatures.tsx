@@ -6,7 +6,7 @@ import { DEFAULT_MAINTENANCE } from '../lib/site'
 import { Field, NumberInput, Switch } from './ui'
 
 /** 等候室参数，供站点抽屉与策略页共用；启用开关由调用方放置 */
-export function WaitingRoomFields({ value: w, onChange, errors }: { value: WaitingRoomConfig; onChange: (patch: Partial<WaitingRoomConfig>) => void; errors: Errors }) {
+export function WaitingRoomFields({ value: w, onChange, errors, shield }: { value: WaitingRoomConfig; shield: boolean; onChange: (patch: Partial<WaitingRoomConfig>) => void; errors: Errors }) {
   return (
     <>
       <div className="grid gap-4 sm:grid-cols-2">
@@ -19,9 +19,19 @@ export function WaitingRoomFields({ value: w, onChange, errors }: { value: Waiti
         <Field label="排队超时（秒）" required error={errors.queue_timeout_sec} hint="排队页面关闭后，保留位置的时长">
           <NumberInput min={1} value={w.queue_timeout_sec} onValue={(queue_timeout_sec) => onChange({ queue_timeout_sec })} />
         </Field>
-        <Field label="生效路径" required error={errors.path_pattern} hint="填 / 覆盖全站。防护模式下启用人机验证后，入场前需验证。纯 API 客户端可能无法通过。">
+        <Field label="生效路径" required error={errors.path_pattern} hint="填 / 覆盖全站。">
           <input className="input num" spellCheck={false} value={w.path_pattern} onChange={(e) => onChange({ path_pattern: e.target.value })} />
         </Field>
+      </div>
+      <div className="flex items-center justify-between gap-4">
+        <div>
+          <span className="block text-sm">入场人机验证</span>
+          <p className="mt-1 text-xs leading-5 text-ink-2">
+            开启后，防护模式下的访客须先验证才能排队或占位。纯 API 客户端可能无法通过。
+            {shield ? '全站五秒盾已开启，关闭入场验证后仍需全站验证。' : '关闭后，命中验证规则仍需验证。'}
+          </p>
+        </div>
+        <Switch label="入场人机验证" checked={w.require_challenge} onChange={(require_challenge) => onChange({ require_challenge })} />
       </div>
       <Field label="等候室排除项" error={errors.exclude_routes} hint="每行填写大写请求方法和精确路径，忽略查询参数，不支持通配符。匹配后跳过排队和入场验证，其他防护仍生效。">
         <textarea className="input num" rows={2} spellCheck={false} autoCapitalize="off" placeholder="POST /api/mcp" value={w.exclude_routes ?? ''} onChange={(e) => onChange({ exclude_routes: e.target.value })} />

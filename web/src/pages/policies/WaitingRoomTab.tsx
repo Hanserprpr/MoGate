@@ -1,6 +1,7 @@
+import { SitePicker, useSitePick } from '../../components/SitePicker'
 import { useSites } from '../../components/SiteSelect'
 import { DoorOpen, Hourglass, MonitorPlay, SlidersHorizontal, Users } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { confirmAction } from '../../components/Feedback'
 import { SaveBar } from '../../components/SaveBar'
@@ -11,7 +12,7 @@ import { api, ApiError } from '../../lib/api'
 import { collect } from '../../lib/form'
 import { duration, int, shortDateTime } from '../../lib/format'
 import { useAction, useDebounced, useForm, useQuery } from '../../lib/hooks'
-import { roomErrors, waitingRoom } from '../../lib/site'
+import { roomErrors, shieldEnabled, waitingRoom } from '../../lib/site'
 import { roomStats } from '../../lib/roomStats'
 import { watchRooms, type RoomFeed } from '../../lib/roomFeed'
 import type { Settings, Site, WaitingRoomConfig } from '../../lib/types'
@@ -42,53 +43,56 @@ function useRoomFeed(sites: Site[] | null | undefined) {
 
 export function WaitingRoomTab() {
   const q = useSites(30_000)
-  const { live, refresh } = useRoomFeed(q.data?.items)
-  const [selected, setSelected] = useState<string | null>(null)
-  const [draft, setDraft] = useState<WaitingRoomConfig | null>(null)
 
   const update = (next: Site) => q.setData((d) => ({ items: (d.items ?? []).map((s) => (s.id === next.id ? { ...s, ...next, requests_24h: s.requests_24h, blocked_24h: s.blocked_24h } : s)) }))
 
   return (
     <Async q={q} skeleton={<Skeleton className="h-96" />}>
-      {({ items }) => {
-        if (!items?.length) return <NoSites />
-        const current = items.find((s) => s.id === selected) ?? items.find((s) => waitingRoom(s).enabled) ?? items[0]
-        return (
-          <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_min(48%,30rem)]">
-            <div className="space-y-4">
-              <div className="space-y-1 text-[13px] leading-5 text-ink-2">
-                <p><strong className="font-medium text-ink">前台在线</strong>统计已收到前台心跳的会话。多个标签页共享一张通行证时只计一次。</p>
-                <p><strong className="font-medium text-ink">有效通行</strong>包含临时名额和前台在线会话。首次放行最多占位 15 秒，收到心跳后转为正式占位。最后一次心跳后最多 45 秒释放名额。</p>
-              </div>
-              {live.error && (
-                <div role="alert" className="flex flex-wrap items-center gap-2 rounded-control bg-warn-soft px-3 py-2 text-[13px] text-warn-text">
-                  <span className="flex-1">无法刷新等候室人数。{live.error}</span>
-                  <Button small variant="ghost" onClick={refresh}>重试</Button>
-                </div>
-              )}
-              {live.legacy && <p className="text-xs text-ink-2">主控未提供实时统计，当前每 5 秒刷新站点数据。</p>}
-              {items.map((s) => (
-                <RoomCard
-                  key={s.id}
-                  site={s}
-                  current={s.id === current.id}
-                  open={s.id === selected}
-                  onSelect={() => {
-                    setDraft(null)
-                    setSelected(s.id === selected ? null : s.id)
-                  }}
-                  onUpdate={update}
-                  onDraft={setDraft}
-                  live={live}
-                  onReload={refresh}
-                />
-              ))}
-            </div>
-            <Preview name={current.name} config={draft ?? waitingRoom(current)} />
-          </div>
-        )
-      }}
+      {({ items }) => (items?.length ? <Rooms items={items} onUpdate={update} /> : <NoSites />)}
     </Async>
+  )
+}
+
+const configured = (s: Site) => waitingRoom(s).enabled
+
+function Rooms({ items, onUpdate }: { items: Site[]; onUpdate: (s: Site) => void }) {
+  const { live, refresh } = useRoomFeed(items)
+  const [site, pick] = useSitePick(items, configured)
+  // 编辑中的内容按站点保存，供预览使用
+  const [drafts, setDrafts] = useState<Record<string, WaitingRoomConfig | null>>({})
+  const setDraft = useCallback((id: string, draft: WaitingRoomConfig | null) => setDrafts((d) => ({ ...d, [id]: draft })), [])
+  const queued = (s: Site) => (isActive(s) && live.samples?.get(s.id)?.queued_users) || 0
+  const others = items.filter((s) => s.id !== site.id && queued(s) > 0)
+  return (
+    <div className="module-stack">
+      <SitePicker items={items} site={site} onPick={pick} on={configured} what="等候室"
+        state={(s) => (queued(s) ? `${int(queued(s))} 个会话排队` : configured(s) ? '已启用' : '未启用')} />
+      {live.error && (
+        <div role="alert" className="flex flex-wrap items-center gap-2 rounded-control bg-warn-soft px-3 py-2 text-[13px] text-warn-text">
+          <span className="flex-1">无法刷新等候室人数。{live.error}</span>
+          <Button small variant="ghost" onClick={refresh}>重试</Button>
+        </div>
+      )}
+      {others.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2 rounded-control bg-warn-soft px-3 py-2 text-[13px] text-warn-text">
+          <span>其他站点正在排队</span>
+          {others.map((s) => <Button key={s.id} small className="max-md:min-h-11!" onClick={() => pick(s.id)}>{s.name} · {int(queued(s))}</Button>)}
+        </div>
+      )}
+      <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_min(48%,30rem)]">
+        <div className="min-w-0 space-y-4">
+          {live.legacy && <p className="text-xs text-ink-2">主控未提供实时统计，当前每 5 秒刷新站点数据。</p>}
+          {items.map((s) => (
+            <RoomCard key={s.id} active={s.id === site.id} site={s} onUpdate={onUpdate} onDraft={setDraft} live={live} onReload={refresh} />
+          ))}
+          <div className="space-y-1 text-[13px] leading-5 text-ink-2">
+            <p><strong className="font-medium text-ink">前台在线</strong>统计已收到前台心跳的会话。多个标签页共享一张通行证时只计一次。</p>
+            <p><strong className="font-medium text-ink">有效通行</strong>包含临时名额和前台在线会话。首次放行最多占位 15 秒，收到心跳后转为正式占位。最后一次心跳后最多 45 秒释放名额。</p>
+          </div>
+        </div>
+        <Preview name={site.name} config={drafts[site.id] ?? waitingRoom(site)} />
+      </div>
+    </div>
   )
 }
 
@@ -111,21 +115,22 @@ export const NoSites = () => (
 )
 
 interface RoomCardProps {
+  /** 是否为当前所选站点。切到其他站点时只隐藏，未保存的配置仍保留 */
+  active: boolean
   site: Site
-  /** 右侧预览正在展示该站点 */
-  current: boolean
-  open: boolean
-  onSelect: () => void
   onUpdate: (s: Site) => void
-  onDraft: (c: WaitingRoomConfig) => void
+  onDraft: (id: string, c: WaitingRoomConfig | null) => void
   live: RoomFeed
   onReload: () => Promise<void> | undefined
 }
 
-function RoomCard({ site: s, current, open, onSelect, onUpdate, onDraft, live, onReload }: RoomCardProps) {
+function RoomCard({ active, site: s, onUpdate, onDraft, live, onReload }: RoomCardProps) {
   const { readOnly } = useAccess()
+  const [open, setOpen] = useState(false)
+  const draft = useCallback((c: WaitingRoomConfig) => onDraft(s.id, c), [s.id, onDraft])
   const room = waitingRoom(s)
   const enabled = isActive(s)
+  const shield = shieldEnabled(s.bot_challenge)
   const { pending, run } = useAction()
   const { data, online, label, partial, canClear } = roomStats(s, live.samples?.get(s.id) ?? null)
   const status = !enabled ? '' : live.error ? '读取失败' : !live.samples ? '读取中' : label
@@ -160,8 +165,9 @@ function RoomCard({ site: s, current, open, onSelect, onUpdate, onDraft, live, o
     }, `「${s.name}」的队列已清空，通行凭证已收回`)
   }
 
+  if (!active && !open) return null
   return (
-    <article className={cx('card @container', current && 'border-(--tone)/45!')} style={tone(room.enabled ? '--engine-waiting' : '--text-muted')} aria-label={s.name}>
+    <article hidden={!active} className="card @container" style={tone(room.enabled ? '--engine-waiting' : '--text-muted')} aria-label={s.name}>
       <header className="flex flex-wrap items-center gap-x-3 gap-y-2 px-5 pt-5">
         <span className="tile">
           <Hourglass size={17} aria-hidden />
@@ -209,7 +215,10 @@ function RoomCard({ site: s, current, open, onSelect, onUpdate, onDraft, live, o
       </dl>
 
       <footer className="flex flex-wrap items-center gap-2 border-t border-line px-5 py-3">
-        <Button small icon={SlidersHorizontal} aria-expanded={open} onClick={onSelect}>
+        <Button small icon={SlidersHorizontal} aria-expanded={open} onClick={() => {
+          setOpen(!open)
+          if (open) onDraft(s.id, null)
+        }}>
           {open ? '收起配置' : readOnly ? '查看配置' : '编辑配置'}
         </Button>
         <WriteOnly>
@@ -219,10 +228,10 @@ function RoomCard({ site: s, current, open, onSelect, onUpdate, onDraft, live, o
         </WriteOnly>
         <span className="ml-auto text-xs wrap-anywhere text-ink-2">
           对 <span className="num text-ink">{room.path_pattern}</span> 生效，临时占位 {duration(Math.min(15, room.session_ttl_sec))}，心跳超时 {duration(Math.min(45, room.session_ttl_sec))}
-          {s.mode === 'protect' && s.bot_challenge?.enabled && '，入场需验证'}
+          {enabled && s.mode === 'protect' && (shield ? '，全站五秒盾已开启' : room.require_challenge && '，入场需验证')}
         </span>
       </footer>
-      {open && <WriteFields><Editor room={room} onSave={put} onDraft={onDraft} /></WriteFields>}
+      {open && <WriteFields><Editor room={room} shield={shield} onSave={put} onDraft={draft} /></WriteFields>}
     </article>
   )
 }
@@ -234,7 +243,7 @@ const Stat = ({ label, value, warn }: { label: string; value: string; warn?: boo
   </div>
 )
 
-function Editor({ room, onSave, onDraft }: { room: WaitingRoomConfig; onSave: (c: WaitingRoomConfig) => Promise<void>; onDraft: (c: WaitingRoomConfig) => void }) {
+function Editor({ room, shield, onSave, onDraft }: { room: WaitingRoomConfig; shield: boolean; onSave: (c: WaitingRoomConfig) => Promise<void>; onDraft: (c: WaitingRoomConfig) => void }) {
   const form = useForm(room, (f) => collect(roomErrors(f)))
   const { f } = form
   useEffect(() => onDraft(f), [f, onDraft])
@@ -249,7 +258,7 @@ function Editor({ room, onSave, onDraft }: { room: WaitingRoomConfig; onSave: (c
         void form.submit((v) => onSave({ ...v, path_pattern: v.path_pattern.trim(), enabled: room.enabled }), '等候室配置已保存')
       }}
     >
-      <WaitingRoomFields value={f} onChange={form.set} errors={form.errors} />
+      <WaitingRoomFields value={f} shield={shield} onChange={form.set} errors={form.errors} />
       <SaveBar form={form} label="保存配置" />
     </form>
   )

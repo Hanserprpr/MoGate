@@ -110,7 +110,7 @@ func (g *Guard) RecordBlock(site model.Site, ip, engineName string) {
 		return
 	}
 	switch engineName {
-	case "coraza", "semantic", "custom", "apishield", "vibeguard":
+	case "coraza", "semantic", "custom", "apishield", "vibeguard", "trap":
 	default:
 		return
 	}

@@ -355,6 +355,11 @@ func TestVerificationRequiredAfterPolicyChange(t *testing.T) {
 	w, _ = visit(m, site, "/", "b")
 	ticket := findCookie(t, w, ticketName)
 	site.BotChallenge.Enabled = true
+	beat(t, m, site, "a", presenceRequest(pass), 204)
+	site.BotChallenge.AlwaysOn = true
+	beat(t, m, site, "a", presenceRequest(pass), 409)
+	site.BotChallenge.Enabled = false
+	site.WaitingRoom.RequireChallenge = new(true)
 	beat(t, m, site, "a", presenceRequest(pass), 409)
 	advance(10)
 	if s, w := poll(t, m, site, "b", ticket); s.Admitted || s.Position != 0 || len(w.Result().Cookies()) != 0 {

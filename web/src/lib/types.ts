@@ -157,6 +157,7 @@ export interface MetricsTick {
 
 export interface WaitingRoomConfig {
   enabled: boolean
+  require_challenge: boolean
   exclude_routes?: string
   max_concurrent: number
   session_ttl_sec: number
@@ -308,6 +309,12 @@ export interface VibeGuardConfig {
   adaptive_ban_sec: number
 }
 
+export type TrapMode = 'off' | 'observe' | 'block'
+export interface TrapConfig {
+  mode: TrapMode
+  paths: string[]
+}
+
 export interface DLPConfig {
   strict_mode: boolean
   max_body_kb: number
@@ -444,6 +451,7 @@ export interface Site {
   geo?: Nullable<GeoRuleConfig, 'countries'> | null
   bot_challenge?: Partial<BotChallengeConfig> | null
   vibe_guard?: Partial<VibeGuardConfig> | null
+  traps?: Nullable<TrapConfig, 'paths'> | null
   dlp?: Nullable<DLPConfig, 'exclude_paths'> | null
   force_https?: boolean
   https_port?: number
@@ -473,6 +481,7 @@ export type SiteInput = GatewayConfig & Pick<
   geo: GeoRuleConfig
   bot_challenge: BotChallengeConfig
   vibe_guard: VibeGuardConfig
+  traps: TrapConfig
   dlp: DLPConfig
   maintenance: MaintenanceConfig
 }
@@ -750,6 +759,7 @@ export interface AuditPage {
 }
 
 export interface EngineStatus {
+  fleet_managed?: boolean
   nodes?: { id: string; name: string; state: string; status?: string; feedback_lost?: number; rule_count?: number; last_sync?: string }[]
   id: string
   name: string

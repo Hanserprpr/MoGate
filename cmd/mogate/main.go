@@ -145,6 +145,8 @@ func run(ctx context.Context, cfg config.Config) (result error) {
 	var control *api.Server
 	var agent *fleet.Agent
 	if agentCfg != nil {
+		// Disable local LAPI before api.New loads potentially pre-upgrade settings.
+		pipeline.SetFleetManaged(true)
 		// api.New starts proxy listeners. Install OnEvent before it can publish
 		// events, then start the workers once control is ready.
 		agent, err = fleet.NewAgent(fleet.AgentOptions{
@@ -160,6 +162,7 @@ func run(ctx context.Context, cfg config.Config) (result error) {
 			SmartNetworks:   pipeline.Smart.Networks,
 			MergeSmart:      pipeline.Smart.Merge,
 			ApplyGlobalBans: pipeline.SetFleetBans,
+			ApplyCrowdSec:   pipeline.ApplyFleetCrowdSec,
 			ApplySnapshot:   func(snap model.FleetSnapshot) error { return control.ApplyFleetSnapshot(snap) },
 			Observations:    func() *model.FleetObservations { return control.FleetObservations() },
 			RoomReport:      func() *model.FleetRoomReport { return control.FleetRoomReport() },

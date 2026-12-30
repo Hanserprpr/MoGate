@@ -45,7 +45,7 @@ export default function SettingsPage() {
   const options = SECTIONS.filter((item) => admin || !item.adminOnly)
   const requested = hash === '#acme' ? 'network' : hash === '#password' ? 'security' : params.get('section')
   const { value: section, icon: SectionIcon } = options.find((item) => item.value === requested) ?? SECTIONS[0]
-  const switchSection = (section: string) => setParams({ section }, { replace: true })
+  const switchSection = (next: string) => { if (next !== section) setParams({ section: next }) }
   const onSaved = (next: Settings) => q.setData(() => next)
   const password = useRef<HTMLDivElement>(null)
 

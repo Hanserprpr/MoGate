@@ -1,5 +1,6 @@
 import { Select } from '../components/Select'
 import { GroupedSites } from '../components/GroupedSites'
+import type { SitePart } from '../components/SitePicker'
 import { DeploymentField } from '../components/DeploymentField'
 import { RuntimeDialog } from '../components/SiteRuntime'
 import { SemanticEditorFields } from '../components/SemanticEditorFields'
@@ -9,21 +10,22 @@ import { Conditions, Disclosure, OrderButtons, RedirectCode, Tokens, reorder } f
 import { webError, webInput } from '../lib/web'
 import { Activity, ArrowRight, Bot, CircleAlert, EarthLock, ExternalLink, FileLock2, FolderTree, Globe, HeartPulse, Hourglass, LayoutGrid, Lock, Pencil, Plus, ScanEye, Server, ShieldCheck, Table2, Trash2, Upload, Wrench, type LucideIcon } from 'lucide-react'
 import { ArrowUpRight, ChevronDown, Search, X } from 'lucide-react'
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import '../styles/sites-next.css'
-import { Link } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import { Dialog } from '../components/Dialog'
 import { EMPTY_SITE_DRAFT, MinimalSiteFields, minimalSiteErrors, minimalSiteInput, siteIdentityErrors, splitDomains, type MinimalSiteDraft } from '../components/MinimalSiteFields'
 import { ImportReview } from '../components/ImportReview'
 import { NginxImportModal } from '../components/NginxImportModal'
 import { canAutoSlash, cleanNodes, hasAdvancedRoutes, hasStatic, managedSite, MAX_CACHE_SECONDS, MAX_ROUTES, routeErrors, routeInput, routeKind, routeLabel } from '../lib/routes'
 import { readStored } from '../lib/storage'
+import { toast } from '../lib/toast'
 import { roomStats } from '../lib/roomStats'
 import { MAX_SEMANTIC_EDITORS, semanticEditorErrors } from '../lib/semanticEditors'
 import { confirmAction, confirmDiscard } from '../components/Feedback'
 import { FormDialog } from '../components/FormDialog'
 import { useFleet } from '../components/Layout'
-import { CrsFields, DlpFields, GatewayFields, GeoFields, PowFields, ProtocolFields, VibeGuardFields } from '../components/ProtectionFields'
+import { CrsFields, DlpFields, GatewayFields, GeoFields, PowFields, ProtocolFields, TrapFields, VibeGuardFields } from '../components/ProtectionFields'
 import { EncryptFlags, MaintenanceFields, WaitingRoomFields } from '../components/SiteFeatures'
 import { Async, Badge, Bar, Button, cx, Empty, Field, FieldGroup, IconButton, NumberInput, Segmented, Skeleton, Switch, Tabs, tone } from '../components/ui'
 import { useAccess, WriteOnly } from '../lib/access'
@@ -43,7 +45,6 @@ import {
   DEFAULT_CRS,
   DEFAULT_HEALTH_CHECK,
   DEFAULT_MAINTENANCE,
-  DEFAULT_POW,
   deploymentNode,
   dlpConfig,
   dynamicEncrypt,
@@ -61,8 +62,12 @@ import {
   pathsError,
   powErrors,
   roomErrors,
+  shieldEnabled,
+  shieldSettings,
   splitIps,
   splitPaths,
+  trapConfig,
+  trapsError,
   upstreamErrors,
   upstreams,
   VIBE_LIMITS,
@@ -133,7 +138,7 @@ export default function Sites() {
   }
   const showNodes = !!nodeId || names.size > 0
   const nodeLabel = (id: string) => !id || id === 'local' ? '本机' : id === '*' ? '全网节点' : names.get(id) || id
-  const { admin } = useAccess()
+  const { admin, readOnly } = useAccess()
   const [kind, setKind] = useState<'web' | 'stream'>('web')
   const [runtime, setRuntime] = useState<Site | null>(null)
   const [streamForm, setStreamForm] = useState<Site | 'new' | null>(null)
@@ -156,6 +161,8 @@ export default function Sites() {
   const { run } = useAction()
   const [view, setView] = useState<View>(() => (readStored(VIEW_KEY) === 'grid' ? 'grid' : 'table'))
   const [editing, setEditing] = useState<Site | NewSiteDraft | 'new' | null>(null)
+  const [params, setParams] = useSearchParams()
+  const [part, setPart] = useState<SitePart>()
   const [importingNginx, setImportingNginx] = useState(false)
   const createActions = (
     <WriteOnly>
@@ -166,6 +173,23 @@ export default function Sites() {
       </div>
     </WriteOnly>
   )
+  // 从策略页跳转过来时直接打开对应站点，随后清掉参数，避免刷新后再次弹出
+  const editId = params.get('edit')
+  useEffect(() => {
+    if (!editId || !q.data) return
+    const target = q.data.items?.find((s) => s.id === editId && !s.stream)
+    if (!target) toast.error('没有找到要编辑的站点，可能已被删除')
+    else if (!readOnly) {
+      const wanted = params.get('part')
+      setPart(wanted === 'traps' || wanted === 'dlp' ? wanted : undefined)
+      setEditing(target)
+    }
+    setParams({}, { replace: true })
+  }, [editId, q.data, readOnly, params, setParams])
+  const closeEditor = () => {
+    setEditing(null)
+    setPart(undefined)
+  }
   const { reload } = q
   useEffect(() => {
     if (q.data && !q.error) return
@@ -318,7 +342,7 @@ export default function Sites() {
       {editing === 'new' ? (
         <MinimalCreate onAdvanced={setEditing} onClose={() => setEditing(null)} onSaved={created} />
       ) : editing && (
-        <SiteForm initialSite={editing} onClose={() => setEditing(null)} onSaved={'id' in editing ? reload : created} />
+        <SiteForm initialSite={editing} part={part} onClose={closeEditor} onSaved={'id' in editing ? reload : created} />
       )}
     </div>
   )
@@ -364,7 +388,7 @@ function useSiteActions({ site, onUpdate }: CardProps) {
     setEncrypt: (enabled: boolean) =>
       apply('encrypt', () => api.put<Site>(`/sites/${site.id}`, { dynamic_encrypt: { ...dynamicEncrypt(site), enabled } }), `「${site.name}」已${enabled ? '启用' : '停用'}动态加密`),
     setPow: (enabled: boolean) =>
-      apply('pow', () => api.put<Site>(`/sites/${site.id}`, { bot_challenge: { ...botChallenge(site), enabled } }), `「${site.name}」已${enabled ? '启用' : '停用'}人机验证`),
+      apply('pow', () => api.put<Site>(`/sites/${site.id}`, { bot_challenge: shieldSettings(enabled) }), `「${site.name}」已${enabled ? '启用' : '停用'}全站五秒盾`),
     setDlp: (enabled: boolean) =>
       apply('dlp', () => api.put<Site>(`/sites/${site.id}`, { dlp: { ...dlpConfig(site), enabled } }), `「${site.name}」已${enabled ? '启用' : '停用'}数据防泄漏`),
     setEnabled: (enabled: boolean) => apply('enabled', () => api.put<Site>(`/sites/${site.id}`, { enabled }), `站点「${site.name}」已${enabled ? '启用' : '停用'}`),
@@ -467,8 +491,8 @@ function SiteRow(p: CardProps & { grouped: boolean }) {
   const [expanded, setExpanded] = useState(false)
   const panelId = useId()
   const selectedEngines = ENGINE_KEYS.filter((key) => engineSelected(s, key))
-  const extra = [botChallenge(s), dlpConfig(s), waitingRoom(s), dynamicEncrypt(s)]
-  const configured = selectedEngines.length + extra.filter((feature) => feature.enabled).length
+  const extra = [shieldEnabled(s.bot_challenge), dlpConfig(s).enabled, waitingRoom(s).enabled, dynamicEncrypt(s).enabled]
+  const configured = selectedEngines.length + extra.filter(Boolean).length
   const total = ENGINE_KEYS.length + extra.length
   const idle = selectedEngines.filter((key) => p.engines?.[key] && p.engines[key].status !== 'running')
   const measured = s.traffic_state !== 'unavailable'
@@ -842,12 +866,11 @@ function Capabilities({ site: s, engines, pending, act, compact }: { site: Site;
       <Chip
         icon={Bot}
         color="--engine-pow"
-        label="人机验证"
-        on={pow.enabled}
+        label="全站五秒盾"
+        on={shieldEnabled(pow)}
         pending={pending}
         compact={compact}
-        note={<span className={pow.always_on ? 'text-warn-text' : 'text-ink-2'}>{pow.always_on ? '全站' : '按需'}</span>}
-        title={pow.enabled ? `人机验证：${pow.mode === 'captcha' ? 'SVG 图形验证码' : `PoW 难度 ${pow.difficulty}`}，${pow.always_on ? '所有访客都需验证' : room.enabled && s.mode === 'protect' ? '等候室入场或规则触发时验证' : '仅规则触发时验证'}` : '人机验证：已停用'}
+        title={shieldEnabled(pow) ? `全站五秒盾已开启，${pow.mode === 'captcha' ? 'SVG 图形验证码' : `PoW 难度 ${pow.difficulty}`}` : '全站五秒盾已关闭，等候室入场验证和规则验证仍按各自配置生效。'}
         onToggle={act.setPow}
       />
       <Chip
@@ -878,11 +901,11 @@ function Capabilities({ site: s, engines, pending, act, compact }: { site: Site;
   )
 }
 
-type SiteDraft = Omit<SiteInput, keyof GatewayConfig | 'domains' | 'auto_tls' | 'upstream'> & { gateway: GatewayDraft; domains: string; auto_tls: boolean; exclude: string; dlpPaths: string; allow_ips: string }
+type SiteDraft = Omit<SiteInput, keyof GatewayConfig | 'domains' | 'auto_tls' | 'upstream'> & { gateway: GatewayDraft; domains: string; auto_tls: boolean; exclude: string; dlpPaths: string; trapPaths: string; allow_ips: string }
 
 const pemBlock = (v: string, type: string) => new RegExp(`-----BEGIN [A-Z ]*${type}-----[\\s\\S]+-----END [A-Z ]*${type}-----`).test(v)
 
-function validateSite(f: SiteDraft, keySaved = false): Errors {
+function validateSite(f: SiteDraft, keySaved = false, savedTTL?: number): Errors {
   const { auth_gate: gate, upload_guard: upload, force_https, https_port } = f.gateway
   const manual = f.tls_enabled && !f.auto_tls
   return collect({
@@ -911,9 +934,10 @@ function validateSite(f: SiteDraft, keySaved = false): Errors {
     ...(f.vibe_guard.enabled && f.vibe_guard.adaptive_ban && Object.fromEntries(
       VIBE_LIMITS.map(({ key, min, max }) => [key, !inRange(f.vibe_guard[key], min, max) && `请填写 ${min} 到 ${max} 的整数`]),
     )),
+    trap_paths: f.traps.mode !== 'off' && trapsError(f.trapPaths),
     dlp_paths: f.dlp.enabled && pathsError(f.dlpPaths),
     ...(f.geo.enabled && geoErrors(f.geo)),
-    ...(f.bot_challenge.enabled && powErrors(f.bot_challenge)),
+    ...powErrors(f.bot_challenge, savedTTL),
     ...(f.waiting_room.enabled && roomErrors(f.waiting_room)),
     exclude: f.dynamic_encrypt.enabled && pathsError(f.exclude),
     allow_ips: allowIpsError(f.allow_ips),
@@ -925,9 +949,10 @@ const FORM_TABS: { value: FormTab; label: string; fields: RegExp }[] = [
   { value: 'basic', label: '基础与路由', fields: /^(name$|domains$|listen_port$|listen_addresses$|node_|weight_|hc_|route)/ },
   { value: 'web', label: '网关策略', fields: /^web$/ },
   { value: 'tls', label: '证书与模式', fields: /(_pem|^allow_ips|^https_port|^gateway_tls)$/ },
-  { value: 'security', label: '核心安全', fields: /^(crs|geo|adaptive|semantic)_/ },
+  { value: 'security', label: '核心安全', fields: /^(crs|geo|adaptive|semantic|trap)_/ },
   { value: 'advanced', label: '高级防护', fields: /^(dlp_|gate_|upload_|pow_|max_concurrent$|session_ttl_sec$|queue_timeout_sec$|path_pattern$|exclude$)/ },
 ]
+const PART_TAB: Record<SitePart, FormTab> = { traps: 'security', dlp: 'advanced' }
 const hasError = (t: (typeof FORM_TABS)[number], errors: Errors) => Object.keys(errors).some((k) => t.fields.test(k))
 
 /** 停用的功能可能留有未填完的参数，改用默认值提交以免被服务端拒绝 */
@@ -976,20 +1001,27 @@ function MinimalCreate({ onAdvanced, onClose, onSaved }: { onAdvanced: (draft: N
   )
 }
 
-function SiteForm({ initialSite, onClose, onSaved }: { initialSite: Site | NewSiteDraft; onClose: () => void; onSaved: () => void }) {
+function SiteForm({ initialSite, part, onClose, onSaved }: { initialSite: Site | NewSiteDraft; part?: SitePart; onClose: () => void; onSaved: () => void }) {
   const site = 'id' in initialSite ? initialSite : null
   const engines = useQuery<EngineMap>('/engines', { interval: 15_000 }).data
   const { admin } = useAccess()
   const staticLocked = !admin && managedSite(site)
   const advancedLocked = !admin && hasAdvancedRoutes(site)
   const settings = useQuery<Settings>(admin ? '/system/settings' : null)
-  const [tab, setTab] = useState<FormTab>('basic')
+  const [tab, setTab] = useState<FormTab>(part ? PART_TAB[part] : 'basic')
+  useLayoutEffect(() => {
+    // 只滚动弹窗正文。scrollIntoView 会连带移动弹窗本身，把标题和标签栏推出屏幕。
+    const target = part && document.getElementById(`site-part-${part}`)
+    const body = target && target.closest('.overflow-y-auto')
+    if (body) body.scrollTop += target.getBoundingClientRect().top - body.getBoundingClientRect().top - 16
+  }, [part])
   const [initial] = useState<SiteDraft>(() => {
     const s = 'id' in initialSite ? initialSite : minimalSiteInput(initialSite)
     const { name, listen_port, tls_enabled, cert_pem, key_pem, mode, enabled } = s
     const dynamic_encrypt = dynamicEncrypt(s)
     const maintenance = maintenanceConfig(s)
     const dlp = dlpConfig(s)
+    const traps = trapConfig(s)
     return {
       gateway: gatewayDraft(site),
       web: site?.web,
@@ -1018,6 +1050,8 @@ function SiteForm({ initialSite, onClose, onSaved }: { initialSite: Site | NewSi
       geo: geoRule(s.geo),
       bot_challenge: botChallenge(s),
       vibe_guard: vibeGuard(s),
+      traps,
+      trapPaths: traps.paths.join('\n'),
       dlp,
       dlpPaths: dlp.exclude_paths.join('\n'),
       maintenance,
@@ -1034,13 +1068,13 @@ function SiteForm({ initialSite, onClose, onSaved }: { initialSite: Site | NewSi
       )}
       onInvalid={(errors) => setTab((cur) => (hasError(FORM_TABS.find((t) => t.value === cur)!, errors) ? cur : (FORM_TABS.find((t) => hasError(t, errors))?.value ?? cur)))}
       initial={initial}
-      validate={(f) => validateSite(f, site?.key_pem_set)}
+      validate={(f) => validateSite(f, site?.key_pem_set, site?.bot_challenge?.ttl_sec)}
       submitLabel={site ? '保存站点' : '创建站点'}
       success={site ? '站点已保存' : '站点已创建'}
       onClose={onClose}
       onSaved={onSaved}
       save={(f) => {
-        const { exclude, dlpPaths, allow_ips, gateway, ...rest } = f
+        const { exclude, dlpPaths, trapPaths, allow_ips, gateway, ...rest } = f
         const nodes = cleanNodes(f.upstreams)
         const web = admin ? webInput(f.web) : undefined
         const body: SiteInput = {
@@ -1055,8 +1089,9 @@ function SiteForm({ initialSite, onClose, onSaved }: { initialSite: Site | NewSi
           upstreams: nodes,
           health_check: settled({ ...f.health_check, path: f.health_check.path.trim() }, healthErrors(f.health_check), DEFAULT_HEALTH_CHECK),
           crs_override: settled(f.crs_override, crsErrors(f.crs_override), DEFAULT_CRS),
-          bot_challenge: settled(f.bot_challenge, powErrors(f.bot_challenge), DEFAULT_POW),
           vibe_guard: vibeInput(f.vibe_guard),
+          // 关闭时可能留有未改完的清单，沿用原值以免被服务端拒绝
+          traps: { mode: f.traps.mode, paths: trapsError(trapPaths) ? f.traps.paths : splitPaths(trapPaths) },
           dlp: { ...f.dlp, exclude_paths: pathsError(dlpPaths) ? f.dlp.exclude_paths : splitPaths(dlpPaths) },
           domains: splitDomains(f.domains),
           // 总开关关闭后，再次提交 auto_tls: true 会被拒绝；未改动时不提交，其余修改仍可保存
@@ -1201,6 +1236,25 @@ function SiteForm({ initialSite, onClose, onSaved }: { initialSite: Site | NewSi
               {f.vibe_guard.enabled && <VibeGuardFields value={f.vibe_guard} errors={err} onChange={(patch) => set({ vibe_guard: { ...f.vibe_guard, ...patch } })} />}
             </Section>
             <Section
+              id="site-part-traps"
+              icon={engineMeta('trap').icon}
+              color={engineMeta('trap').color}
+              title="陷阱路径"
+              active={f.traps.mode !== 'off'}
+              hint="列出本站点不存在、只有扫描器才会访问的路径，尽早识别并封禁扫描来源。"
+            >
+              <TrapFields
+                mode={f.traps.mode}
+                paths={f.trapPaths}
+                error={err.trap_paths}
+                protect={f.mode === 'protect'}
+                bans={site?.smart_ban ? 'smart' : f.vibe_guard.enabled && f.vibe_guard.adaptive_ban ? 'vibe' : null}
+                onMode={(mode) => set({ traps: { ...f.traps, mode } })}
+                onPaths={(trapPaths) => set({ trapPaths })}
+              />
+              {site && f.traps.mode === 'block' && <PolicyLink tab="smart-ban" site={site}>{site.smart_ban ? '查看智能封禁' : '启用智能封禁'}</PolicyLink>}
+            </Section>
+            <Section
               icon={ShieldCheck}
               color="--engine-coraza"
               title="站点独立 OWASP CRS"
@@ -1231,10 +1285,9 @@ function SiteForm({ initialSite, onClose, onSaved }: { initialSite: Site | NewSi
               icon={Bot}
               color="--engine-pow"
               title="人机验证"
-              hint="通过浏览器算力验证或图形验证码识别自动化请求。"
-              action={<Switch label="启用人机验证" checked={f.bot_challenge.enabled} onChange={(enabled) => set({ bot_challenge: { ...f.bot_challenge, enabled } })} />}
+              hint="全站五秒盾、等候室入场验证和规则验证共用以下参数。"
             >
-              {f.bot_challenge.enabled && <PowFields value={f.bot_challenge} errors={err} onChange={(patch) => set({ bot_challenge: { ...f.bot_challenge, ...patch } })} />}
+              <PowFields value={f.bot_challenge} errors={err} onChange={(patch) => set({ bot_challenge: { ...f.bot_challenge, ...patch } })} />
             </Section>
 
             <Section
@@ -1244,7 +1297,7 @@ function SiteForm({ initialSite, onClose, onSaved }: { initialSite: Site | NewSi
               hint="有效通行会话占满名额后，新访客开始排队。静态资源不单独占用名额。"
               action={<Switch label="启用等候室" checked={f.waiting_room.enabled} onChange={(enabled) => set({ waiting_room: { ...f.waiting_room, enabled } })} />}
             >
-              {f.waiting_room.enabled && <WaitingRoomFields value={f.waiting_room} errors={err} onChange={(patch) => set({ waiting_room: { ...f.waiting_room, ...patch } })} />}
+              {f.waiting_room.enabled && <WaitingRoomFields value={f.waiting_room} shield={shieldEnabled(f.bot_challenge)} errors={err} onChange={(patch) => set({ waiting_room: { ...f.waiting_room, ...patch } })} />}
             </Section>
 
             <Section
@@ -1265,6 +1318,7 @@ function SiteForm({ initialSite, onClose, onSaved }: { initialSite: Site | NewSi
             </Section>
 
             <Section
+              id="site-part-dlp"
               icon={ScanEye}
               color="--engine-dlp"
               title="敏感信息防泄漏 (DLP)"
@@ -1280,6 +1334,7 @@ function SiteForm({ initialSite, onClose, onSaved }: { initialSite: Site | NewSi
                   pathsError={err.dlp_paths}
                 />
               )}
+              {site && <PolicyLink tab="dlp" site={site}>测试脱敏效果</PolicyLink>}
             </Section>
           </FormPanel>
         </>
@@ -1287,6 +1342,13 @@ function SiteForm({ initialSite, onClose, onSaved }: { initialSite: Site | NewSi
     </FormDialog>
   )
 }
+
+/** 在新标签页打开策略页，保留弹窗中未保存的修改 */
+const PolicyLink = ({ tab, site, children }: { tab: string; site: Site; children: ReactNode }) => (
+  <Link to={`/policies?tab=${tab}&site_id=${encodeURIComponent(site.id)}`} target="_blank" className="inline-flex items-center gap-1 text-[13px] text-accent-text hover:underline max-md:min-h-11">
+    {children}<ArrowUpRight size={14} aria-hidden /><span className="sr-only">（在新标签页打开）</span>
+  </Link>
+)
 
 /** 面板始终挂载，切换标签不会丢失输入 */
 function FormPanel({ value, current, children }: { value: FormTab; current: FormTab; children: ReactNode }) {
@@ -1547,19 +1609,20 @@ function UpstreamSection({ f, set, err, site }: DraftProps) {
 }
 
 interface SectionProps {
+  id?: string
   icon: LucideIcon
   color: string
   title: string
   hint: ReactNode
-  action: ReactNode
+  action?: ReactNode
   /** 以 color 高亮边框 */
   active?: boolean
   children?: ReactNode
 }
 
-function Section({ icon: Icon, color, title, hint, action, active, children }: SectionProps) {
+function Section({ id, icon: Icon, color, title, hint, action, active, children }: SectionProps) {
   return (
-    <section className={cx('space-y-4 rounded-card border bg-(--bg-input) p-5', active ? 'border-(--tone)/35' : 'border-line')} style={tone(color)}>
+    <section id={id} className={cx('space-y-4 rounded-card border bg-(--bg-input) p-5', active ? 'border-(--tone)/35' : 'border-line')} style={tone(color)}>
       <div className="flex items-start gap-3">
         <span className="tile" style={tone(color)}>
           <Icon size={17} aria-hidden />

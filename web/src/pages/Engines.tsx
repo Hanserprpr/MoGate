@@ -19,7 +19,7 @@ import { Countdown } from './policies/IPTab'
 const DESCRIPTIONS: Record<EngineKey, string> = {
   coraza: '按 OWASP CRS 规则检查请求内容。',
   semantic: '使用纯 Go AST 分析请求，可独立运行或与 Coraza 协同。',
-  crowdsec: '同步社区与本地情报，拦截已知恶意 IP。',
+  crowdsec: '按 CrowdSec 决策封禁 IP 或发起人机验证。',
   openappsec: '汇总外部 Agent 的机器学习检测告警。',
   cc: '按路径限制单个 IP 的访问频率。',
 }
@@ -306,6 +306,20 @@ function SemanticPanel({ form, locked, corazaEnabled, onSaved }: {
 
 function CrowdSecPanel({ e: engine, onSaved }: { e: EngineStatus; onSaved: () => void }) {
   const { admin } = useAccess()
+  if (engine.fleet_managed) {
+    return (
+      <Panel title="CrowdSec 联动" icon={Users} color="--engine-crowdsec" bodyClass="">
+        <p id="crowdsec" className="scroll-mt-30 border-b border-line p-5 text-sm text-ink-2">
+          本节点通过 Fleet 同步决策。请在主控配置 CrowdSec 和管理封禁。
+        </p>
+        <Decisions engine={engine} />
+      </Panel>
+    )
+  }
+  return <CrowdSecSettings engine={engine} onSaved={onSaved} admin={admin} />
+}
+
+function CrowdSecSettings({ engine, onSaved, admin }: { engine: EngineStatus; onSaved: () => void; admin: boolean }) {
   const config = engine.config as CrowdSecConfig
   const form = useForm<CrowdSecConfig>({ ...config, api_key: '' }, (f) =>
     collect({
@@ -323,7 +337,7 @@ function CrowdSecPanel({ e: engine, onSaved }: { e: EngineStatus; onSaved: () =>
   return (
     <Panel title="CrowdSec 联动" icon={Users} color="--engine-crowdsec" className="scroll-mt-18" bodyClass="">
       <QuickCommand id="crowdsec" command="sudo mogate-ctl crowdsec enable">
-        自动拉起容器、生成并回填 LAPI API Key，同时打通攻击日志回传，无需手工配置。
+        集群只需在主控运行。子节点通过 Fleet 同步决策，无需安装 CrowdSec。请为要防护的站点开启 CrowdSec。
       </QuickCommand>
       <div className="grid xl:grid-cols-[24rem_minmax(0,1fr)]">
         <form
@@ -357,7 +371,7 @@ function CrowdSecPanel({ e: engine, onSaved }: { e: EngineStatus; onSaved: () =>
             </Field>
             <div className="space-y-3 border-t border-line pt-4">
               <Switch showLabel label="回传攻击日志" checked={f.log_feedback_enabled} onChange={(log_feedback_enabled) => set({ log_feedback_enabled })} />
-              <p className="text-xs text-ink-3">把 Coraza、CC 和 open-appsec 的攻击事件写入本机日志文件，供 CrowdSec 读取并生成封禁决策。</p>
+              <p className="text-xs text-ink-3">将本机和子节点上报的 Coraza、CC 和 open-appsec 攻击事件写入本机日志，供 CrowdSec 分析。</p>
               {!!engine.feedback_lost && (
                 <p className="text-[13px] text-danger-text">
                   有 <span className="num">{int(engine.feedback_lost)}</span> 条事件未能写入，请检查文件路径和写入权限。
@@ -393,7 +407,7 @@ function QuickCommand({ id, command, children }: { id: string; command: string; 
         <code className="num min-w-0 flex-1 text-[13px] [overflow-wrap:anywhere]">{command}</code>
         <CopyButton text={command} what="一键开启命令" label="复制命令" />
       </div>
-      <p className="text-xs text-ink-2">在 WAF 主机上运行。{children}</p>
+      <p className="text-xs text-ink-2">{id === 'openappsec' && '在 WAF 主机上运行。'}{children}</p>
     </section>
   )
 }
@@ -434,7 +448,7 @@ function Decisions({ engine }: { engine: EngineStatus }) {
   const unban = async (d: Decision) => {
     const ok = await confirmAction({
       title: `解封 ${d.value}？`,
-      body: `将移除这条${isCommunity(d.origin) ? '社区' : '本地'}决策（${d.scenario || '未注明场景'}），该地址的请求恢复正常检测。`,
+      body: `将移除这条${isCommunity(d.origin) ? '社区' : '本地'}决策（${d.scenario || '未注明场景'}），已连接的子节点将在同步后移除这条决策。`,
       action: '解封地址',
       danger: true,
     })
@@ -484,7 +498,7 @@ function Decisions({ engine }: { engine: EngineStatus }) {
               <Empty icon={SearchX} title="没有该来源的决策" action={<Button onClick={() => setOrigin('all')}>显示全部</Button>} />
             ) : (
               <Empty icon={ShieldCheck} title="当前没有封禁决策">
-                {engine.enabled ? '从 LAPI 同步到的封禁会显示在这里。' : '启用 CrowdSec 联动并填写 API Key 后，这里会显示同步到的封禁。'}
+                {engine.fleet_managed || node ? '从主控同步到的决策会显示在这里。' : engine.enabled ? '从 LAPI 同步到的封禁会显示在这里。' : '启用 CrowdSec 联动并填写 API Key 后，这里会显示同步到的封禁。'}
               </Empty>
             )
           ) : (
@@ -520,7 +534,7 @@ function Decisions({ engine }: { engine: EngineStatus }) {
                           {secs === null ? d.duration || '永久' : <Countdown until={new Date(d.created_at).getTime() + secs * 1000} />}
                         </td>
                         <td className="text-right">
-                          {node ? <span className="text-xs text-ink-2">只读</span> : <Button small disabled={!admin} loading={pending === d.id} aria-label={`解封 ${d.value}`} onClick={() => unban(d)}>
+                          {node || engine.fleet_managed ? <span className="text-xs text-ink-2">只读</span> : <Button small disabled={!admin} loading={pending === d.id} aria-label={`解封 ${d.value}`} onClick={() => unban(d)}>
                             解封
                           </Button>}
                         </td>

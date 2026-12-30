@@ -12,6 +12,26 @@ import (
 	"mogate/internal/model"
 )
 
+func TestLegacyRoomChallenge(t *testing.T) {
+	s := openStore(t, t.TempDir())
+	for _, enabled := range []bool{false, true} {
+		site := model.Site{ID: "legacy", WaitingRoom: model.DefaultWaitingRoom()}
+		site.WaitingRoom.Enabled = true
+		site.WaitingRoom.RequireChallenge = nil
+		site.BotChallenge.Enabled = enabled
+		check(t, put(s.db, "sites", site.ID, site))
+		got, err := s.Site(site.ID)
+		check(t, err)
+		got.BotChallenge.Enabled = !enabled
+		check(t, s.SaveSite(got))
+		got, err = s.Site(site.ID)
+		check(t, err)
+		if required := got.WaitingRoom.RequireChallenge; required == nil || *required != enabled {
+			t.Fatal("legacy admission setting changed with site switch", enabled)
+		}
+	}
+}
+
 func TestUpgradeVersionOne(t *testing.T) {
 	dir := t.TempDir()
 	db, err := sql.Open("sqlite", filepath.Join(dir, "mogate.db"))
@@ -41,7 +61,7 @@ func TestUpgradeVersionOne(t *testing.T) {
 	}
 	site, err := s.Site("old")
 	check(t, err)
-	if site.Name != "original" || site.ListenPort != 8088 || site.AutoTLS || site.CertStatus != "none" || site.WaitingRoom != model.DefaultWaitingRoom() || !reflect.DeepEqual(site.DynamicEncrypt, model.DefaultDynamicEncrypt()) {
+	if site.Name != "original" || site.ListenPort != 8088 || site.AutoTLS || site.CertStatus != "none" || !reflect.DeepEqual(site.WaitingRoom, model.DefaultWaitingRoom()) || !reflect.DeepEqual(site.DynamicEncrypt, model.DefaultDynamicEncrypt()) {
 		t.Fatal(site)
 	}
 	settings.PageTheme = "linear"

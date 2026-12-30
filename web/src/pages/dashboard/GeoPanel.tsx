@@ -37,7 +37,7 @@ export function GeoPanel({ d, rangeLabel, eventsURL }: { eventsURL: string; d: O
         <>
           <OriginMap rows={rows} />
           <p className="px-2 pb-2 text-[13px] text-ink-2">
-            {rangeLabel}来自 <span className="num text-ink">{rows.length}</span> 个地区，共 <span className="num text-ink">{int(total)}</span> 次攻击
+            {rangeLabel}来自 <span className="num text-ink">{rows.length}</span> 个地区，共 <span className="num text-ink">{int(total)}</span> 次命中（含仅记录）
           </p>
           <ol className="max-h-40 overflow-y-auto">
             {rows.map((r) => {
