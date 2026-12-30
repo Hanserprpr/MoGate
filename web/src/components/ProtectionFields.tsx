@@ -169,7 +169,7 @@ export function PowFields({ value: p, onChange, errors }: { value: BotChallengeC
       <div className="flex items-center justify-between gap-4">
         <span>
           <span className="block text-sm">全站五秒盾</span>
-          <span className="block text-xs text-ink-2">{p.always_on ? '首次访问需验证，读取 /robots.txt 除外。' : '仅在命中要求人机验证的规则时触发。'}</span>
+          <span className="block text-xs text-ink-2">{p.always_on ? '首次访问需验证，读取 /robots.txt 除外。' : '命中验证规则或进入防护模式下的等候室时触发。'}</span>
         </span>
         <Switch label="全站五秒盾" checked={p.always_on} onChange={(always_on) => onChange({ always_on })} />
       </div>

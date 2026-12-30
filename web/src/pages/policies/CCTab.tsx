@@ -143,7 +143,7 @@ function PowSection() {
 
   return (
     <Panel title="人机验证" icon={Bot} color="--engine-pow" bodyClass="">
-      <p className="border-b border-line px-5 py-3 text-[13px] text-ink-2">规则触发时使用站点指定的验证模式。开启全站五秒盾后，所有访客首次访问都需要验证。</p>
+      <p className="border-b border-line px-5 py-3 text-[13px] text-ink-2">防护模式下启用人机验证后，命中验证规则或进入等候室时需通过验证。开启全站五秒盾后，所有访客首次访问都需要验证。</p>
       <Async
         q={q}
         skeleton={

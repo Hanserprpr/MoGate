@@ -57,8 +57,8 @@ export function WaitingRoomTab() {
           <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_min(48%,30rem)]">
             <div className="space-y-4">
               <div className="space-y-1 text-[13px] leading-5 text-ink-2">
-                <p><strong className="font-medium text-ink">前台在线</strong>只统计近 45 秒内收到可见页面心跳的有效通行会话。同一通行凭证只计一次，仅能检测支持脚本的页面，无法精确统计人数。</p>
-                <p><strong className="font-medium text-ink">有效通行</strong>决定名额占用。页面切到后台后停止心跳续期，凭证到期才释放名额。静态资源不单独占位。</p>
+                <p><strong className="font-medium text-ink">前台在线</strong>统计已收到前台心跳的会话。多个标签页共享一张通行证时只计一次。</p>
+                <p><strong className="font-medium text-ink">有效通行</strong>包含临时名额和前台在线会话。首次放行最多占位 15 秒，收到心跳后转为正式占位。最后一次心跳后最多 45 秒释放名额。</p>
               </div>
               {live.error && (
                 <div role="alert" className="flex flex-wrap items-center gap-2 rounded-control bg-warn-soft px-3 py-2 text-[13px] text-warn-text">
@@ -218,7 +218,8 @@ function RoomCard({ site: s, current, open, onSelect, onUpdate, onDraft, live, o
           </Button>
         </WriteOnly>
         <span className="ml-auto text-xs wrap-anywhere text-ink-2">
-          对 <span className="num text-ink">{room.path_pattern}</span> 生效，通行有效期 {duration(room.session_ttl_sec)}
+          对 <span className="num text-ink">{room.path_pattern}</span> 生效，临时占位 {duration(Math.min(15, room.session_ttl_sec))}，心跳超时 {duration(Math.min(45, room.session_ttl_sec))}
+          {s.mode === 'protect' && s.bot_challenge?.enabled && '，入场需验证'}
         </span>
       </footer>
       {open && <WriteFields><Editor room={room} onSave={put} onDraft={onDraft} /></WriteFields>}

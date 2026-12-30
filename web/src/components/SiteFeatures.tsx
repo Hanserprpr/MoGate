@@ -13,13 +13,13 @@ export function WaitingRoomFields({ value: w, onChange, errors }: { value: Waiti
         <Field label="有效通行会话上限" required error={errors.max_concurrent} hint="每个节点独立计数。名额用完后，新访客开始排队。">
           <NumberInput min={1} value={w.max_concurrent} onValue={(max_concurrent) => onChange({ max_concurrent })} />
         </Field>
-        <Field label="通行有效期（秒）" required error={errors.session_ttl_sec} hint="前台页面可通过心跳续期。切到后台后心跳停止，通行到期才释放名额。">
+        <Field label="占位时长上限（秒）" required error={errors.session_ttl_sec} hint="首次放行最多 15 秒，前台每次心跳最多续期 45 秒。设置更短时按此上限执行。">
           <NumberInput min={1} value={w.session_ttl_sec} onValue={(session_ttl_sec) => onChange({ session_ttl_sec })} />
         </Field>
         <Field label="排队超时（秒）" required error={errors.queue_timeout_sec} hint="排队页面关闭后，保留位置的时长">
           <NumberInput min={1} value={w.queue_timeout_sec} onValue={(queue_timeout_sec) => onChange({ queue_timeout_sec })} />
         </Field>
-        <Field label="生效路径" required error={errors.path_pattern} hint="填 / 对全站生效">
+        <Field label="生效路径" required error={errors.path_pattern} hint="填 / 覆盖全站。防护模式下启用人机验证后，入场前需验证。纯 API 客户端可能无法通过。">
           <input className="input num" spellCheck={false} value={w.path_pattern} onChange={(e) => onChange({ path_pattern: e.target.value })} />
         </Field>
       </div>

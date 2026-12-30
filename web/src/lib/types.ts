@@ -386,7 +386,22 @@ export interface SemanticEditor {
   language: 'sql' | 'template'
 }
 
+export interface BotMonitorConfig {
+  mode: 'off' | 'observe'
+  prefixes: string[]
+  exclude_paths: string[]
+  key_type: 'ip' | 'cookie' | 'header'
+  key_name: string
+  resource_param: string
+  window_sec: number
+  requests: number
+  resources: number
+  sequence: number
+  concurrent: number
+}
+
 export interface Site {
+  bot_monitor?: BotMonitorConfig
   smart_ban?: boolean
   traffic_state?: TrafficState
   listen_addresses?: string[]

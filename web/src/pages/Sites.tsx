@@ -846,7 +846,7 @@ function Capabilities({ site: s, engines, pending, act, compact }: { site: Site;
         pending={pending}
         compact={compact}
         note={<span className={pow.always_on ? 'text-warn-text' : 'text-ink-2'}>{pow.always_on ? '全站' : '按需'}</span>}
-        title={pow.enabled ? `人机验证：${pow.mode === 'captcha' ? 'SVG 图形验证码' : `PoW 难度 ${pow.difficulty}`}，${pow.always_on ? '所有访客都需验证' : '仅规则触发时验证'}` : '人机验证：已停用'}
+        title={pow.enabled ? `人机验证：${pow.mode === 'captcha' ? 'SVG 图形验证码' : `PoW 难度 ${pow.difficulty}`}，${pow.always_on ? '所有访客都需验证' : room.enabled && s.mode === 'protect' ? '等候室入场或规则触发时验证' : '仅规则触发时验证'}` : '人机验证：已停用'}
         onToggle={act.setPow}
       />
       <Chip

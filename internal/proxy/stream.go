@@ -77,7 +77,7 @@ func validateStreamSite(site model.Site) (*streamRule, error) {
 	}
 	if site.Web != nil || site.TLSEnabled || site.AutoTLS || site.ForceHTTPS || site.HTTP3Enabled ||
 		site.Upstream != "" || len(site.Routes)+len(site.Upstreams) > 0 || site.CertPEM != "" || site.KeyPEM != "" ||
-		site.AuthGate.Enabled || site.WSGRPCInspect || site.WaitingRoom.Enabled || site.DLP.Enabled || site.DynamicEncrypt.Enabled ||
+		site.BotMonitor.Mode == "observe" || site.AuthGate.Enabled || site.WSGRPCInspect || site.WaitingRoom.Enabled || site.DLP.Enabled || site.DynamicEncrypt.Enabled ||
 		site.Hotlink.Enabled || site.UploadGuard.Enabled || site.SecurityHeaders.Enabled || site.HealthCheck.Enabled ||
 		site.CRSOverride.Enabled || site.Geo.Enabled || site.BotChallenge.Enabled || site.VibeGuard.Enabled {
 		return nil, errors.New("四层透传不能同时配置 HTTP 站点、证书或应用防护")

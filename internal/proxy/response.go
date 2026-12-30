@@ -16,6 +16,9 @@ import (
 )
 
 func validateSitePolicies(site model.Site) error {
+	if err := site.BotMonitor.Validate(); err != nil {
+		return err
+	}
 	if !site.BotChallenge.Valid() {
 		return fmt.Errorf("invalid bot_challenge mode, difficulty (12-22) or ttl_sec")
 	}

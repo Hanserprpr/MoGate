@@ -48,6 +48,7 @@ export const ENGINES: Record<string, EngineMeta> = {
   geo: { label: '地区封禁', short: '地区封禁', icon: EarthLock, color: '--engine-geo' },
   challenge: { label: '人机验证', short: '人机验证', icon: Bot, color: '--engine-pow' },
   smartban: { label: '智能封禁', short: '智能封禁', icon: ShieldPlus, color: '--engine-vibeguard' },
+  botmonitor: { label: '行为反爬', short: '反爬观察', icon: ScanEye, color: '--engine-cc' },
   vibeguard: { label: 'Vibe 加固', short: 'Vibe 加固', icon: ShieldPlus, color: '--engine-vibeguard' },
   dlp: { label: '数据防泄漏', short: '防泄漏', icon: ScanEye, color: '--engine-dlp' },
 }
@@ -71,6 +72,7 @@ const ATTACK_LABELS: Record<string, string> = {
   lfi: '文件包含',
   cc: 'CC 攻击',
   scanner: '扫描器',
+  scraping: '疑似批量采集',
   protocol: '协议异常',
   custom: '自定义规则',
   crowdsec: '情报封禁',
@@ -84,9 +86,9 @@ const ATTACK_LABELS: Record<string, string> = {
   pow: '人机验证',
 }
 
-export const ATTACK_TYPES = ['SQLi', 'XSS', 'RCE', 'LFI', 'CC', 'Scanner', 'GeoIP', 'DataLeak', 'Bot', 'Custom', 'CrowdSec', 'IP', 'ML', 'ShadowAPI', 'VirtualPatch', 'hotlink', 'upload', 'wsgrpc', 'authgate']
+export const ATTACK_TYPES = ['SQLi', 'XSS', 'RCE', 'LFI', 'CC', 'Scanner', 'Scraping', 'GeoIP', 'DataLeak', 'Bot', 'Custom', 'CrowdSec', 'IP', 'ML', 'ShadowAPI', 'VirtualPatch', 'hotlink', 'upload', 'wsgrpc', 'authgate']
 
-const ATTACK_COLOR_ALIAS: Record<string, string> = { hotlink: 'geoip', upload: 'dlp', wsgrpc: 'protocol', authgate: 'pow', shadowapi: 'scanner', virtualpatch: 'custom', geo: 'geoip', bot: 'pow', dataleak: 'dlp' }
+const ATTACK_COLOR_ALIAS: Record<string, string> = { hotlink: 'geoip', upload: 'dlp', wsgrpc: 'protocol', authgate: 'pow', shadowapi: 'scanner', scraping: 'scanner', virtualpatch: 'custom', geo: 'geoip', bot: 'pow', dataleak: 'dlp' }
 /** 攻击类型的语义色变量名 */
 export function attackColor(t: string): string {
   const key = (t ?? '').toLowerCase()

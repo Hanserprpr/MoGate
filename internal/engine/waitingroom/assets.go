@@ -5,13 +5,14 @@ import (
 	"path"
 	"strings"
 
+	"mogate/internal/engine/challenge"
 	"mogate/internal/model"
 )
 
 // ProtectedRequest is shared by admission and cache handling. The status
 // endpoint looks up an existing ticket independently of the configured path.
 func ProtectedRequest(req *http.Request, site model.Site) bool {
-	return roomEnabled(site) && req.URL.Path != StatusPath && req.URL.Path != HeartbeatPath && req.URL.Path != PresenceScriptPath &&
+	return roomEnabled(site) && !challenge.RobotsRead(req) && req.URL.Path != StatusPath && req.URL.Path != HeartbeatPath && req.URL.Path != PresenceScriptPath &&
 		matches(site.WaitingRoom.PathPattern, req.URL.Path) && !staticAsset(req)
 }
 

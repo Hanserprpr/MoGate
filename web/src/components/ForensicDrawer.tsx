@@ -67,8 +67,8 @@ export function ForensicDrawer({ id, nodeName, onClose, onChanged }: {
               <span className="min-w-0 text-[13px] text-ink-2 [overflow-wrap:anywhere]">{e.site_name || '未关联站点'}</span>
               {source && <Badge icon={Server}><span className="max-w-36 truncate" title={source}><span className="sr-only">来源节点 </span>{source}</span></Badge>}
             </div>
-            {e.site_id && <Link className="text-[13px] text-accent-text hover:underline" to={'/access-logs' + qs({site_id:e.site_id, node_id:e.node_id || 'local', event_id:e.id})}>关联访问日志</Link>}
-            <WriteOnly>
+            {e.engine !== 'botmonitor' && e.site_id && <Link className="text-[13px] text-accent-text hover:underline" to={'/access-logs' + qs({site_id:e.site_id, node_id:e.node_id || 'local', event_id:e.id})}>关联访问日志</Link>}
+            {e.engine !== 'botmonitor' && <WriteOnly>
               <Button icon={ShieldPlus} disabled={!!pending} onClick={() => setWhitelisting(true)}>
                 一键加白
               </Button>
@@ -81,7 +81,7 @@ export function ForensicDrawer({ id, nodeName, onClose, onChanged }: {
                   </Button>
                 )}
               />}
-            </WriteOnly>
+            </WriteOnly>}
           </div>
         )
       }
@@ -115,13 +115,14 @@ function Report({ e }: { e: AttackEventDetail }) {
   const possibleFingerprint = e.engine === 'coraza' && e.rule_id === '942100' && /^[A-Za-z0-9&|!?()+\-:]{1,5}$/.test(e.matched_payload ?? '')
   const redacted = e.matched_payload === '[redacted]'
   const { segments, found } = highlight(raw, possibleFingerprint ? '' : e.matched_payload ?? '')
+  const observation = e.engine === 'botmonitor'
   const semantic = e.engine === 'semantic'
   const showScore = e.engine === 'openappsec' || e.ml_score > 0
   return (
     <div className="space-y-5">
       <section aria-label="引擎判定">
         <dl className="card grid grid-cols-2 gap-4 p-4 sm:grid-cols-4" style={tone(engineMeta(e.engine).color)}>
-          <Fact label="请求目标" wide>
+          <Fact label={observation ? '观察范围' : '请求目标'} wide>
             <span className="num text-[13px]"><strong className="text-cyber-text">{e.method}</strong> {e.host}{e.uri}</span>
           </Fact>
           <Fact label="命中引擎">
@@ -140,12 +141,12 @@ function Report({ e }: { e: AttackEventDetail }) {
             {e.rule_msg || '该引擎未提供描述'}
           </Fact>
           {showScore && (
-            <Fact label={semantic ? '语义置信分' : 'ML 置信度'} wide>
+            <Fact label={observation ? '行为风险分' : semantic ? '语义置信分' : 'ML 置信度'} wide>
               <span className="flex items-center gap-3">
                 <span className="flex-1">
                   <Bar ratio={e.ml_score} color={semantic ? '--engine-semantic' : '--engine-openappsec'} />
                 </span>
-                <span className="num">{dec1(e.ml_score * 100)}%</span>
+                <span className="num">{observation ? Math.round(e.ml_score * 100) + ' / 100' : dec1(e.ml_score * 100) + '%'}</span>
               </span>
             </Fact>
           )}
@@ -169,7 +170,9 @@ function Report({ e }: { e: AttackEventDetail }) {
         </dl>
       </section>
 
-      <section aria-labelledby="raw-title" className="overflow-hidden rounded-card border border-line">
+      {observation ? (
+        <p className="text-sm text-ink-2">仅记录行为摘要。共享出口可能包含多位访客，风险分不代表已确认的爬虫。此事件未采集原始报文。</p>
+      ) : <section aria-labelledby="raw-title" className="overflow-hidden rounded-card border border-line">
         <header className="flex flex-wrap items-center gap-2 border-b border-line bg-surface px-4 py-2">
           <h3 id="raw-title" className="mr-auto flex items-center gap-2 text-[13px] font-semibold max-sm:w-full">
             <Terminal size={14} className="text-ink-2" aria-hidden />
@@ -196,7 +199,7 @@ function Report({ e }: { e: AttackEventDetail }) {
         {e.matched_payload && !redacted && !possibleFingerprint && !found && (
           <p className="border-t border-line px-3 py-2 text-xs text-ink-2">载荷在引擎内经过解码或拼接，无法在报文中逐字定位，请对照上方「命中载荷」。</p>
         )}
-      </section>
+      </section>}
     </div>
   )
 }

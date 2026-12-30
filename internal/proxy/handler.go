@@ -254,8 +254,12 @@ func (m *Manager) serve(key endpoint, w http.ResponseWriter, r *http.Request) {
 		return
 	case waitingroom.HeartbeatPath:
 		presenceRequest = true
-		m.rooms.Heartbeat(w, r, site, ip)
-		return
+		if len(r.Header.Values(waitingroom.RecoveryHeader)) == 0 {
+			m.rooms.Heartbeat(w, r, site, ip)
+			return
+		}
+		// Only explicit recovery can allocate capacity. Run request
+		// protection before admission, then terminate locally in forward.
 	}
 	if r.URL.Path == waitingroom.StatusPath && m.rooms.Handle(w, r, site, ip, m.settings.Load().PageTheme) {
 		return
@@ -317,8 +321,16 @@ func (m *Manager) serve(key endpoint, w http.ResponseWriter, r *http.Request) {
 				verdict = v
 			}
 		}
-		if site.BotChallenge.Enabled && site.BotChallenge.AlwaysOn && verdict.Action != "block" && verdict.Action != "challenge" && !challenge.Passed(r, site, ip) {
-			verdict = model.Verdict{Engine: "challenge", AttackType: "Bot", Action: "challenge", RuleID: site.BotChallenge.Mode + "-always", RuleMsg: "浏览器人机验证", StatusCode: http.StatusTooManyRequests}
+		if site.BotChallenge.Enabled && verdict.Action != "block" && verdict.Action != "challenge" {
+			rule := ""
+			if site.BotChallenge.AlwaysOn {
+				rule = "-always"
+			} else if waitingroom.RequiresChallenge(site) && (presenceRequest || waitingroom.ProtectedRequest(r, site)) {
+				rule = "-waiting-room"
+			}
+			if rule != "" && !challenge.Passed(r, site, ip) {
+				verdict = model.Verdict{Engine: "challenge", AttackType: "Bot", Action: "challenge", RuleID: site.BotChallenge.Mode + rule, RuleMsg: "浏览器人机验证", StatusCode: http.StatusTooManyRequests}
+			}
 		}
 		timing.WAF = time.Since(inspectStart)
 	}
@@ -332,14 +344,33 @@ func (m *Manager) serve(key endpoint, w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
+		if presenceRequest {
+			m.rooms.Recover(w, r, site, ip)
+			return
+		}
 		if !m.rooms.Handle(w, r, site, ip, m.settings.Load().PageTheme) {
 			admitted = true
+			// Observe only admitted reads. This independent event never enters
+			// the verdict, smart-ban, challenge or request snapshot paths.
+			if target.botPolicy != nil {
+				sample := m.botTracker.Begin(target.botPolicy, r, ip)
+				defer sample.End()
+				if e := sample.Event; e != nil {
+					defer func() {
+						e.SiteID, e.SiteName = site.ID, site.Name
+						e.StatusCode = finalStatus()
+						e.LatencyMS = float64(time.Since(start)) / float64(time.Millisecond)
+						publishEvent(m.sink, e)
+					}()
+				}
+			}
 			// Decide on the public URL, before any internal rewrite. Neither
 			// the queue page nor a bypassed route reaches this hook as admitted.
 			state.prompt = waitingroom.DocumentNavigation(r) && presenceNavigation(r) && m.pipeline.MayChallenge(site)
 			if waitingroom.ProtectedRequest(r, site) {
 				state.roomPass, writer.roomPass = true, true
 				state.presence = waitingroom.ProtectedDocument(r, site) && presenceNavigation(r)
+				state.prompt = state.prompt || (state.presence && waitingroom.RequiresChallenge(site))
 			}
 			if site.Mode != "bypass" {
 				stripDisallowedUpgrade(r.Header)

@@ -252,6 +252,7 @@ func NormalizeSettings(s *Settings) {
 // NormalizeSite upgrades older documents and detaches mutable policy slices.
 // Live health is owned by the proxy, never by an API client or a backup.
 func NormalizeSite(s *Site) {
+	s.BotMonitor = s.BotMonitor.Normalized()
 	s.ListenAddresses = canonicalAddresses(s.ListenAddresses)
 	s.ImportReview = slices.Clone(s.ImportReview)
 	normalizeGateway(s)

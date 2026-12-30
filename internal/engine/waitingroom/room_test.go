@@ -82,7 +82,7 @@ func TestConcurrentCap(t *testing.T) {
 	}
 }
 
-func TestFIFOPromotionAndRefresh(t *testing.T) {
+func TestFIFOPromotionAndHeartbeat(t *testing.T) {
 	m, site, advance := setup()
 	w, handled := visit(m, site, "/", "active")
 	if handled {
@@ -99,8 +99,11 @@ func TestFIFOPromotionAndRefresh(t *testing.T) {
 	}
 	advance(6)
 	w, handled = visit(m, site, "/", "active", pass)
-	if handled || findCookie(t, w, passName).Value == pass.Value {
-		t.Fatal("pass did not refresh")
+	if handled || len(w.Result().Cookies()) != 0 {
+		t.Fatal("business request must not extend the provisional lease")
+	}
+	if beat(t, m, site, "active", presenceRequest(pass), 204).Value == pass.Value {
+		t.Fatal("heartbeat did not renew")
 	}
 	advance(4)
 	s, _ := poll(t, m, site, "first", first)

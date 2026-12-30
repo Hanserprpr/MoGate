@@ -184,6 +184,9 @@ func applyVibeGuard(v *model.VibeGuardConfig, raw json.RawMessage) error {
 }
 
 func validateFeatures(site model.Site) error {
+	if err := site.BotMonitor.Validate(); err != nil {
+		return bad(err.Error())
+	}
 	if err := model.ValidateSemanticEditors(site.SemanticEditors); err != nil {
 		return bad(err.Error())
 	}

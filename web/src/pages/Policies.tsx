@@ -1,9 +1,10 @@
 import { Select } from '../components/Select'
 import { useSearchParams } from 'react-router-dom'
-import { Ban, Braces, EarthLock, FileLock2, Gauge, ListFilter, LockKeyhole, ShieldCheck, SlidersHorizontal, Users } from 'lucide-react'
+import { Ban, Braces, ScanEye, EarthLock, FileLock2, Gauge, ListFilter, LockKeyhole, ShieldCheck, SlidersHorizontal, Users } from 'lucide-react'
 import { cx, Tabs } from '../components/ui'
 import { APIShieldTab } from './policies/APIShieldTab'
 import { PresetsPatchesTab } from './policies/PresetsPatchesTab'
+import { BotMonitorTab } from './policies/BotMonitorTab'
 import { CCTab } from './policies/CCTab'
 import { CorazaTab } from './policies/CorazaTab'
 import { CustomTab } from './policies/CustomTab'
@@ -28,6 +29,7 @@ const GROUPS = [
     label: '抗压防爬',
     items: [
       { value: 'cc', label: 'CC 与人机验证', icon: Gauge, Panel: CCTab },
+      { value: 'bot-monitor', label: '行为反爬', icon: ScanEye, Panel: BotMonitorTab },
       { value: 'waiting', label: '等候室限流', icon: Users, Panel: WaitingRoomTab },
     ],
   },

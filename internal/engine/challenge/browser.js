@@ -301,7 +301,13 @@
   window.fetch = async function fetch(input, init) {
     const incoming = input instanceof Request;
     const url = new URL(incoming ? input.url : input,document.baseURI);
-    if (!eligible(url) || init?.credentials === "omit" || init?.mode === "no-cors" ||
+    // Only the explicit, bodyless same-origin room recovery may open a
+    // prompt. Never retry ordinary heartbeats or queue polls.
+    const recovery = url.origin === origin && url.pathname === "/__mogate_wr/heartbeat" &&
+      !url.search && !url.username && !url.password && init?.method === "POST" &&
+      init.body == null && init.headers?.["X-MoGate-Recover"] === "1" &&
+      init.headers?.["X-MoGate-Presence"] === "1";
+    if ((!eligible(url) && !recovery) || init?.credentials === "omit" || init?.mode === "no-cors" ||
         (incoming && input.body && init?.body == null) || snapshot(init?.body) === undefined)
       return request(input,init);
     const original = new Request(input,init);

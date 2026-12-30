@@ -19,6 +19,7 @@ import (
 
 	"golang.org/x/crypto/acme"
 	"mogate/internal/engine"
+	"mogate/internal/engine/botmonitor"
 	"mogate/internal/engine/challenge"
 	"mogate/internal/engine/coraza"
 	"mogate/internal/engine/ipfilter"
@@ -39,6 +40,7 @@ type Manager struct {
 	access       accessLog
 	pipeline     *engine.Pipeline
 	rooms        *waitingroom.Manager
+	botTracker   botmonitor.Tracker
 	dlpStats     dlpCounters
 	acme         atomic.Pointer[acmeState]
 	dataDir      string
@@ -78,6 +80,7 @@ type vhosts struct {
 }
 
 type route struct {
+	botPolicy        *botmonitor.Policy
 	realIP           *RealIPResolver
 	clientCAs        *x509.CertPool
 	originTLS        *tls.Config
@@ -268,7 +271,7 @@ func compile(site model.Site, tr http.RoundTripper) (*route, error) {
 		}
 		site.Domains[i] = name
 	}
-	r := &route{site: site, authTransport: tr}
+	r := &route{site: site, authTransport: tr, botPolicy: botmonitor.Compile(site)}
 	if site.Web != nil {
 		if code := site.Web.RedirectCode; code != 0 && !model.ValidRedirect(code) {
 			return nil, errors.New("HTTPS 跳转状态码必须使用 301、302、307 或 308")

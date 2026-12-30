@@ -8,7 +8,7 @@ import (
 )
 
 // Version is reported by both the management console and fleet agents.
-const Version = "1.6.12"
+const Version = "1.6.13"
 
 func NewID(prefix string) string { return prefix + "-" + uuid.NewString() }
 
@@ -138,6 +138,7 @@ type Site struct {
 	HealthCheck      HealthCheckConfig     `json:"health_check"`
 	CRSOverride      CRSOverride           `json:"crs_override"`
 	Geo              GeoRuleConfig         `json:"geo"`
+	BotMonitor       BotMonitorConfig      `json:"bot_monitor"`
 	BotChallenge     BotChallengeConfig    `json:"bot_challenge"`
 	DLP              DLPConfig             `json:"dlp"`
 	SmartBan         bool                  `json:"smart_ban,omitempty"`

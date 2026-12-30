@@ -19,6 +19,7 @@ func TestChallengeScriptPolicy(t *testing.T) {
 	}{
 		{"strict", strict, "no-store", page, true, false, true},
 		{"combined", "script-src 'self'", "", page, true, true, true},
+		{"nonce-with-self", "base-uri 'self'; script-src 'nonce-" + nonce + "' 'self'", "no-store", page, true, true, true},
 		{"strict-room-alone", strict, "no-store", page, false, true, false},
 		{"cacheable", strict, "public", page, true, false, false},
 		{"foreign-base", strict, "no-store", strings.Replace(page, "</head>", `<base href="https://example.org/"></head>`, 1), true, false, false},

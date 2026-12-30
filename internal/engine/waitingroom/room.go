@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"mogate/internal/engine/challenge"
 	"mogate/internal/model"
 )
 
@@ -24,6 +25,7 @@ const (
 	StatusPath      = "/__mogate_wr/status"
 	passName        = "__mogate_wr_pass"
 	ticketName      = "__mogate_wr_ticket"
+	provisionalSec  = 15
 	maxQueued       = 65536            // ~2 MiB of ticket data per saturated site
 	idleTicketGrace = 20 * time.Second // ten missed waiting-page polls
 )
@@ -36,11 +38,11 @@ type Manager struct {
 }
 
 type room struct {
-	mu     sync.Mutex
-	key    [32]byte
-	active map[uint64]*list.Element
-	expiry list.List // sessions in last-activity order
-	online list.List // subset of active sessions, ordered by last foreground heartbeat
+	mu      sync.Mutex
+	key     [32]byte
+	active  map[uint64]*list.Element
+	pending list.List // provisional passes in admission order
+	online  list.List // subset of active sessions, ordered by last foreground heartbeat
 	// IDs never change when an earlier or later ticket claims its slot.
 	nextID               uint64
 	nextIdleSweep        int64
@@ -51,10 +53,9 @@ type room struct {
 }
 
 type session struct {
-	id           uint64
-	expires      int64
-	online       *list.Element
-	visibleUntil int64 // nonzero even after the first presence window expires
+	id        uint64
+	expires   int64
+	confirmed bool
 }
 
 type ticket struct {
@@ -142,6 +143,7 @@ func defaults(c model.WaitingRoomConfig) model.WaitingRoomConfig {
 	if c.CustomSubtitle == "" {
 		c.CustomSubtitle = d.CustomSubtitle
 	}
+	c.SessionTTLSec = min(c.SessionTTLSec, presenceWindowSec)
 	return c
 }
 
@@ -220,6 +222,19 @@ func (r *room) reclaimIdle(now time.Time) bool {
 	return len(r.queue) != before
 }
 
+// Each list has a fixed lease length. Compare their heads so a short
+// provisional lease cannot get stuck behind a renewed foreground lease.
+func (r *room) earliest() *session {
+	p, o := r.pending.Front(), r.online.Front()
+	if p != nil && (o == nil || p.Value.(*session).expires <= o.Value.(*session).expires) {
+		return p.Value.(*session)
+	}
+	if o != nil {
+		return o.Value.(*session)
+	}
+	return nil
+}
+
 func (r *room) prune(now time.Time, c model.WaitingRoomConfig) {
 	// Shortening a TTL on reload must not put a new earlier deadline
 	// behind an old later one. Normal requests only inspect the heads.
@@ -237,28 +252,34 @@ func (r *room) prune(now time.Time, c model.WaitingRoomConfig) {
 		}
 	}
 	r.sessionTTL, r.queueTTL = c.SessionTTLSec, c.QueueTimeoutSec
-	for e := r.expiry.Front(); e != nil; e = r.expiry.Front() {
-		s := e.Value.(*session)
-		if s.expires > now.UnixNano() && len(r.active) <= c.MaxConcurrent {
+	for {
+		s := r.earliest()
+		if s == nil || s.expires > now.UnixNano() {
 			break
 		}
-		delete(r.active, s.id)
-		r.expiry.Remove(e)
-		if s.online != nil {
-			r.online.Remove(s.online)
-		}
+		r.removePass(s)
 	}
-	for e := r.online.Front(); e != nil; e = r.online.Front() {
-		s := e.Value.(*session)
-		if s.visibleUntil > now.UnixNano() {
-			break
+	// Prefer keeping confirmed sessions when the operator lowers the cap.
+	for len(r.active) > c.MaxConcurrent {
+		e := r.pending.Front()
+		if e == nil {
+			e = r.online.Front()
 		}
-		r.online.Remove(e)
-		s.online = nil
+		r.removePass(e.Value.(*session))
 	}
 	for len(r.queue) > 0 && r.queue[0].expires <= now.UnixNano() {
 		r.removeTicket(0)
 	}
+}
+
+func (r *room) removePass(s *session) {
+	e := r.active[s.id]
+	if s.confirmed {
+		r.online.Remove(e)
+	} else {
+		r.pending.Remove(e)
+	}
+	delete(r.active, s.id)
 }
 
 func (r *room) mac(name, site, ip string, token []byte) []byte {
@@ -300,12 +321,8 @@ func (m *Manager) visit(w http.ResponseWriter, req *http.Request, site, ip strin
 	r.prune(now, c)
 	s := status{MaxConcurrent: c.MaxConcurrent, ActiveUsers: len(r.active)}
 	if id, valid := r.read(req, passName, site, ip, now); valid {
-		if e := r.active[id]; e != nil {
-			// A tab that already reports visibility cannot stay active via
-			// background polling. Preserve dynamic requests for non-JS clients.
-			if !poll && (e.Value.(*session).visibleUntil == 0 || documentNavigation(req)) {
-				r.renew(w, req, site, ip, e, now)
-			}
+		if r.active[id] != nil {
+			// Only a foreground heartbeat may promote or renew a pass.
 			s.Admitted = true
 			return s
 		}
@@ -348,8 +365,9 @@ func (m *Manager) visit(w http.ResponseWriter, req *http.Request, site, ip strin
 			r.removeTicket(index)
 			r.set(w, req, ticketName, site, ip, 0, now, -1)
 		}
-		r.active[id] = r.expiry.PushBack(&session{id: id, expires: deadline(now, c.SessionTTLSec)})
-		r.set(w, req, passName, site, ip, id, now, c.SessionTTLSec)
+		ttl := min(provisionalSec, c.SessionTTLSec)
+		r.active[id] = r.pending.PushBack(&session{id: id, expires: deadline(now, ttl)})
+		r.set(w, req, passName, site, ip, id, now, ttl)
 		s.ActiveUsers++
 		s.Admitted = true
 		return s
@@ -363,8 +381,8 @@ func (m *Manager) visit(w http.ResponseWriter, req *http.Request, site, ip strin
 	}
 	s.Position = index + 1
 	s.EstimatedWaitSec = ((s.Position - 1) / c.MaxConcurrent) * c.SessionTTLSec
-	if e := r.expiry.Front(); e != nil && len(r.active) == c.MaxConcurrent {
-		s.EstimatedWaitSec += int((e.Value.(*session).expires - now.UnixNano() + int64(time.Second) - 1) / int64(time.Second))
+	if first := r.earliest(); first != nil && len(r.active) == c.MaxConcurrent {
+		s.EstimatedWaitSec += int((first.expires - now.UnixNano() + int64(time.Second) - 1) / int64(time.Second))
 	}
 	return s
 }
@@ -407,7 +425,11 @@ func (m *Manager) Handle(w http.ResponseWriter, req *http.Request, site model.Si
 	}
 	c := defaults(site.WaitingRoom)
 	s := status{Admitted: true, MaxConcurrent: c.MaxConcurrent}
-	if enabled {
+	if poll && enabled && RequiresChallenge(site) && !challenge.Passed(req, site, ip) {
+		// Lost verification: return to the original URL (or explicit recovery)
+		// for verification. A status poll must never return challenge HTML.
+		s.Admitted = false
+	} else if enabled {
 		s = m.visit(w, req, site.ID, ip, c, poll)
 	}
 	if !poll && s.Admitted {

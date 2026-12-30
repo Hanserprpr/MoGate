@@ -247,3 +247,32 @@ func TestPresenceUnbufferedExclusions(t *testing.T) {
 	_, body := fetchPath(t, site, "GET", "/deny", 200, "Accept", "text/html")
 	checkPayload(t, body, roomHTML)
 }
+
+func TestPresenceRecoveryProxy(t *testing.T) {
+	m, sink := setup(t)
+	site := admittedSite(t, localOrigin(t, func(w http.ResponseWriter, r *http.Request) {
+		t.Error("internal recovery reached application", r.URL.Path)
+	}))
+	site.WaitingRoom.PathPattern = "/quiz"
+	load(t, m, site)
+	headers := []string{"Sec-Fetch-Site", "same-origin", "X-MoGate-Presence", "1"}
+	fetchPath(t, site, "POST", waitingroom.HeartbeatPath, 409, headers...)
+	join := append(headers, waitingroom.RecoveryHeader, "1")
+	h, _ := fetchPath(t, site, "POST", waitingroom.HeartbeatPath, 204, join...)
+	pass, _, _ := strings.Cut(h.Get("Set-Cookie"), ";")
+	if !strings.HasPrefix(pass, "__mogate_wr_pass=") {
+		t.Fatal("recovery did not issue a pass")
+	}
+	fetchPath(t, site, "POST", waitingroom.HeartbeatPath, 204, append(headers, "Cookie", pass)...)
+	if stats := m.WaitingRoomStats(site); stats.ActiveUsers != 1 || *stats.OnlineUsers != 1 || sink.requests.Load() != 0 {
+		t.Fatal("unexpected occupancy or application traffic", stats)
+	}
+	m.ClearWaitingRoom(site.ID)
+	if err := m.pipeline.Reload(model.Policy{IPRules: []model.IPRule{{ID: "deny", IPCIDR: "127.0.0.0/8", ListType: "blacklist"}}}); err != nil {
+		t.Fatal(err)
+	}
+	fetchPath(t, site, "POST", waitingroom.HeartbeatPath, 403, join...)
+	if stats := m.WaitingRoomStats(site); stats.ActiveUsers != 0 || stats.QueuedUsers != 0 {
+		t.Fatal("blocked recovery consumed capacity", stats)
+	}
+}

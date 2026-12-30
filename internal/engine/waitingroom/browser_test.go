@@ -34,6 +34,11 @@ func TestPresenceScript(t *testing.T) {
 			t.Fatal(h)
 		}
 	}
+	site.WaitingRoom.QueueTimeoutSec = 1
+	if body := get("GET", 200).Body.String(); !strings.Contains(body, "const pollDelay = 333\n") ||
+		!strings.Contains(body, RecoveryHeader) || !strings.Contains(body, StatusPath) {
+		t.Fatal("missing recovery protocol or poll interval exceeds ticket lifetime")
+	}
 	get("POST", 405)
 	site.Mode = "bypass"
 	get("GET", 410)

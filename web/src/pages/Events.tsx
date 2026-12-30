@@ -260,7 +260,7 @@ export default function Events() {
                           <button
                             type="button"
                             title={`${e.method} ${e.uri}`}
-                            aria-label={`查看报文：${e.method} ${e.uri}`}
+                            aria-label={e.engine === 'botmonitor' ? `查看观察摘要 ${e.uri}` : `查看报文：${e.method} ${e.uri}`}
                             className="num mt-1 block w-full truncate text-left text-xs text-ink-2 hover:underline"
                             onClick={(ev) => {
                               ev.stopPropagation()

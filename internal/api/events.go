@@ -106,6 +106,9 @@ func (s *Server) ban(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	if event.Engine == "botmonitor" {
+		return nil, bad("行为观察记录不能直接封禁 IP")
+	}
 	return s.eventIP(event, "blacklist", req.Reason, req.DurationSeconds)
 }
 
@@ -117,6 +120,9 @@ func (s *Server) whitelist(r *http.Request) (any, error) {
 	event, err := s.Store.Event(r.PathValue("id"))
 	if err != nil {
 		return nil, err
+	}
+	if event.Engine == "botmonitor" {
+		return nil, bad("行为观察记录不能创建放行规则")
 	}
 	var id string
 	switch req.Scope {

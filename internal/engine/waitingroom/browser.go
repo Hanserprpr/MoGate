@@ -33,9 +33,14 @@ func ServePresenceScript(w http.ResponseWriter, r *http.Request, site model.Site
 		w.WriteHeader(http.StatusGone)
 		return
 	}
-	ttl := defaults(site.WaitingRoom).SessionTTLSec
-	interval := min(ttl, presenceWindowSec) * 1000 / 3
-	body := strings.NewReplacer("__INTERVAL_MS__", strconv.Itoa(interval), "__ENDPOINT__", HeartbeatPath).Replace(presenceScript)
+	cfg := defaults(site.WaitingRoom)
+	interval := min(cfg.SessionTTLSec, presenceWindowSec) * 1000 / 3
+	poll := min(cfg.QueueTimeoutSec, 6) * 1000 / 3
+	body := strings.NewReplacer(
+		"__INTERVAL_MS__", strconv.Itoa(interval), "__ENDPOINT__", HeartbeatPath,
+		"__POLL_MS__", strconv.Itoa(poll),
+		"__STATUS_PATH__", StatusPath, "__RECOVERY_HEADER__", RecoveryHeader,
+	).Replace(presenceScript)
 	h.Set("Content-Type", "text/javascript; charset=utf-8")
 	h.Set("Content-Length", strconv.Itoa(len(body)))
 	if r.Method == http.MethodGet {

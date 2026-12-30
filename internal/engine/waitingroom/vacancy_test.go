@@ -16,7 +16,7 @@ func TestVacanciesWithAbsentHead(t *testing.T) {
 	for i := range 91 {
 		visit(m, site, "/", strconv.Itoa(i))
 	}
-	advance(270)
+	advance(10)
 	var passes []*http.Cookie
 	for i := range 9 {
 		w, _ := visit(m, site, "/", "keep"+strconv.Itoa(i))
@@ -28,7 +28,7 @@ func TestVacanciesWithAbsentHead(t *testing.T) {
 		tickets = append(tickets, findCookie(t, w, ticketName))
 	}
 	occupancyCheck(t, m, site, 100, 0, 5)
-	advance(31)
+	advance(5)
 	for i := range 2 {
 		beat(t, m, site, "keep"+strconv.Itoa(i), presenceRequest(passes[i]), 204)
 	}
@@ -47,7 +47,7 @@ func TestVacanciesWithAbsentHead(t *testing.T) {
 		t.Fatal("spare capacity unused")
 	}
 	occupancyCheck(t, m, site, 14, 2, 1)
-	if s := m.Stats(site); s.Promoted != 4 || s.AvgWaitSec != 31 {
+	if s := m.Stats(site); s.Promoted != 4 || s.AvgWaitSec != 5 {
 		t.Fatalf("incorrect wait stats: %+v", s)
 	}
 	if s, _ := poll(t, m, site, "q0", tickets[0]); !s.Admitted {
@@ -58,7 +58,8 @@ func TestVacanciesWithAbsentHead(t *testing.T) {
 func TestContendedVacancySkipsIdleTickets(t *testing.T) {
 	m, site, advance := setup()
 	site.WaitingRoom.SessionTTLSec = 30
-	visit(m, site, "/", "active")
+	first, _ := visit(m, site, "/", "active")
+	beat(t, m, site, "active", presenceRequest(findCookie(t, first, passName)), 204)
 	w, _ := visit(m, site, "/", "gone")
 	gone := findCookie(t, w, ticketName)
 	w, _ = visit(m, site, "/", "live")
@@ -158,4 +159,44 @@ func TestWaitingPollClaimsLastSlotAfterGrace(t *testing.T) {
 	if stats.ActiveUsers != 1 || stats.QueuedUsers != 0 || stats.Promoted != 1 || stats.AvgWaitSec != 20 {
 		t.Fatalf("bad promotion stats: %+v", stats)
 	}
+}
+
+// Reproduce a full room with only a few confirmed foreground sessions.
+// The remaining reservations must expire together without displacing readers.
+func TestFullRoomOnlyConfirmedStay(t *testing.T) {
+	m, site, advance := setup()
+	site.WaitingRoom.MaxConcurrent = 100
+	site.WaitingRoom.SessionTTLSec = 300
+	site.WaitingRoom.QueueTimeoutSec = 120
+	for i := range 100 {
+		ip := strconv.Itoa(i)
+		w, _ := visit(m, site, "/", ip)
+		if i < 3 {
+			beat(t, m, site, ip, presenceRequest(findCookie(t, w, passName)), 204)
+		}
+	}
+	tickets := make([]*http.Cookie, 110)
+	for i := range tickets {
+		w, _ := visit(m, site, "/", "waiting"+strconv.Itoa(i))
+		tickets[i] = findCookie(t, w, ticketName)
+	}
+	advance(14)
+	occupancyCheck(t, m, site, 100, 3, 110)
+	advance(1)
+	occupancyCheck(t, m, site, 3, 3, 110)
+	var wg sync.WaitGroup
+	for i, ticket := range tickets {
+		wg.Go(func() {
+			s, _ := poll(t, m, site, "waiting"+strconv.Itoa(i), ticket)
+			if s.Admitted != (i < 97) {
+				t.Errorf("unexpected promotion %d: %+v", i, s)
+			}
+		})
+	}
+	wg.Wait()
+	occupancyCheck(t, m, site, 100, 3, 13)
+	advance(15)
+	occupancyCheck(t, m, site, 3, 3, 13)
+	advance(15)
+	occupancyCheck(t, m, site, 0, 0, 13)
 }

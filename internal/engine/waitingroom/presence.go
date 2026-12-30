@@ -1,12 +1,11 @@
 package waitingroom
 
 import (
-	"container/list"
 	"net/http"
 	"net/url"
 	"strings"
-	"time"
 
+	"mogate/internal/engine/challenge"
 	"mogate/internal/model"
 )
 
@@ -16,9 +15,50 @@ func roomEnabled(site model.Site) bool {
 	return site.Enabled && site.WaitingRoom.Enabled && site.Mode != "bypass"
 }
 
-// Heartbeat only renews a valid existing pass. An expired page must return
-// through its original URL; this endpoint never creates a room or joins FIFO.
+// Require the site's configured challenge for admission even if the rest
+// of the site uses rule-triggered verification only.
+func RequiresChallenge(site model.Site) bool {
+	return roomEnabled(site) && site.Mode == "protect" && site.BotChallenge.Enabled
+}
+
+const RecoveryHeader = "X-MoGate-Recover"
+
+// Heartbeat only renews a valid existing pass. Joining the queue requires
+// a separate, explicit request that has passed the proxy's request checks.
 func (m *Manager) Heartbeat(w http.ResponseWriter, req *http.Request, site model.Site, ip string) {
+	if !validatePresence(w, req, site) {
+		return
+	}
+	if (RequiresChallenge(site) && !challenge.Passed(req, site, ip)) || !m.touch(w, req, site, ip) {
+		w.WriteHeader(http.StatusConflict)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// Recover uses ordinary admission, including FIFO reservations. It never
+// forwards a navigation or a business request, even when a slot is available.
+func (m *Manager) Recover(w http.ResponseWriter, req *http.Request, site model.Site, ip string) {
+	if !validatePresence(w, req, site) {
+		return
+	}
+	if v := req.Header.Values(RecoveryHeader); len(v) != 1 || v[0] != "1" || req.ContentLength != 0 {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	s := m.visit(w, req, site.ID, ip, defaults(site.WaitingRoom), false)
+	switch {
+	case s.Admitted:
+		w.WriteHeader(http.StatusNoContent)
+	case s.Position > 0:
+		w.WriteHeader(http.StatusAccepted)
+	default:
+		w.Header().Set("Retry-After", "15")
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}
+}
+
+func validatePresence(w http.ResponseWriter, req *http.Request, site model.Site) bool {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	switch {
@@ -29,11 +69,10 @@ func (m *Manager) Heartbeat(w http.ResponseWriter, req *http.Request, site model
 		w.WriteHeader(http.StatusGone)
 	case !sameOriginHeartbeat(req):
 		w.WriteHeader(http.StatusForbidden)
-	case !m.touch(w, req, site, ip):
-		w.WriteHeader(http.StatusConflict)
 	default:
-		w.WriteHeader(http.StatusNoContent)
+		return true
 	}
+	return false
 }
 
 func sameOriginHeartbeat(req *http.Request) bool {
@@ -84,21 +123,16 @@ func (m *Manager) touch(w http.ResponseWriter, req *http.Request, site model.Sit
 		return false
 	}
 	s := e.Value.(*session)
-	s.visibleUntil = deadline(now, presenceWindowSec)
-	if s.online == nil {
-		s.online = r.online.PushBack(s)
+	if !s.confirmed {
+		r.pending.Remove(e)
+		s.confirmed = true
+		r.active[id] = r.online.PushBack(s)
 	} else {
-		r.online.MoveToBack(s.online)
+		r.online.MoveToBack(e)
 	}
-	r.renew(w, req, site.ID, ip, e, now)
-	return true
-}
-
-func (r *room) renew(w http.ResponseWriter, req *http.Request, site, ip string, e *list.Element, now time.Time) {
-	s := e.Value.(*session)
 	s.expires = deadline(now, r.sessionTTL)
-	r.expiry.MoveToBack(e)
-	r.set(w, req, passName, site, ip, s.id, now, r.sessionTTL)
+	r.set(w, req, passName, site.ID, ip, id, now, r.sessionTTL)
+	return true
 }
 
 func documentNavigation(req *http.Request) bool {

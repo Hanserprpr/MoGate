@@ -536,6 +536,7 @@ func (s *Server) changeSite(r *http.Request) (any, error) {
 	}
 	next := append([]model.Site(nil), sites...)
 	edited := old
+	edited.BotMonitor = old.BotMonitor.Normalized()
 	edited.ImportReview = slices.Clone(old.ImportReview)
 	edited.Maintenance.AllowIPs = slices.Clone(old.Maintenance.AllowIPs)
 	edited.Domains = append([]string(nil), old.Domains...)

@@ -121,7 +121,9 @@ func (s *Store) EnqueueLive(e *model.AttackEvent) bool {
 	var agg *flood
 	// Nodes have already aggregated these IDs. The SQL upsert takes the
 	// maximum cumulative count, including retries and out-of-order batches.
-	if !nodeAggregate && s.aggregateWindow > 0 && e.ClientIP != "" && !e.SelfTest {
+	// Bot observations already represent a window. Do not collapse distinct
+	// sessions or prefixes sharing one campus IP into the first summary.
+	if !nodeAggregate && e.Engine != "botmonitor" && s.aggregateWindow > 0 && e.ClientIP != "" && !e.SelfTest {
 		a := s.floods[key]
 		if a != nil && now.Before(a.expires) && e.Timestamp.Sub(a.first).Abs() < s.aggregateWindow {
 			// A retry of the canonical event must not inflate the count.

@@ -27,7 +27,7 @@ func noTransform(h http.Header) bool {
 	return strings.Contains(strings.ToLower(strings.Join(h.Values("Cache-Control"), ",")), "no-transform")
 }
 
-// Admission refreshes a visitor-specific pass, even on a 304 or an error
+// Admission can issue a visitor-specific pass, even on a 304 or an error
 // from the origin. Apply this after all upstream and custom header rules.
 func privateRoomHeaders(h http.Header) {
 	value := "private, no-store"
@@ -162,16 +162,22 @@ func (s *requestState) browserTags(resp *http.Response) string {
 		s.blocked || !browserHTML(resp.Header, nonce) {
 		return ""
 	}
+	allowPresence := s.presence && (nonce == "" || browserHTML(resp.Header, ""))
 	if s.policy != nil {
 		if rules := s.policy.ResponseHeaders; len(rules) != 0 {
 			final := resp.Header.Clone()
 			if s.headers(final, nil, rules) != nil || !browserHTML(final, nonce) || nonce != "" && nonce != promptNonce(final) {
 				return ""
 			}
+			allowPresence = allowPresence && (nonce == "" || browserHTML(final, ""))
 		}
 	}
 	if nonce != "" {
-		return `<script nonce="` + nonce + `" src="` + challenge.BrowserPath + `"></script>`
+		tags := `<script nonce="` + nonce + `" src="` + challenge.BrowserPath + `"></script>`
+		if allowPresence {
+			tags += presenceTag
+		}
+		return tags
 	}
 	if !s.prompt {
 		return presenceTag
