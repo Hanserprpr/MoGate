@@ -253,7 +253,7 @@ func (s *state) inspect(verify *fpVerifier, document *DocumentChecks, rules *com
 		tx.AddRequestHeader("Transfer-Encoding", encoding)
 	}
 	if in := tx.ProcessRequestHeaders(); in != nil {
-		return verdict(tx, in, except, verify, site, r, nil)
+		return rules.limits.verdict(tx, in, except, verify, site, r, nil)
 	}
 	if r.Body != nil && r.Body != http.NoBody && tx.IsRequestBodyAccessible() {
 		limit := rules.limits.total
@@ -261,7 +261,7 @@ func (s *state) inspect(verify *fpVerifier, document *DocumentChecks, rules *com
 			limit = rules.limits.nonFile
 		}
 		if r.ContentLength > int64(limit) {
-			return bodyError(http.StatusRequestEntityTooLarge)
+			return rules.limits.overflow(limit, r.ContentLength, 0)
 		}
 		if body.data == nil {
 			data, err := body.capture(r, limit)
@@ -271,8 +271,18 @@ func (s *state) inspect(verify *fpVerifier, document *DocumentChecks, rules *com
 			if err != nil {
 				return bodyError(http.StatusBadRequest)
 			}
-			if len(data) > limit || exceedsNonFileLimit(data, r.Header.Get("Content-Type"), rules.limits.nonFile) {
-				return bodyError(http.StatusRequestEntityTooLarge)
+			if len(data) > limit {
+				return rules.limits.overflow(limit, r.ContentLength, len(data))
+			}
+			if len(data) > rules.limits.nonFile {
+				nonFile, ok := multipartNonFileBytes(data, r.Header.Get("Content-Type"))
+				if !ok || nonFile > int64(rules.limits.nonFile) {
+					reason := "multipart 解析失败，无法核实非文件大小"
+					if ok {
+						reason = "非文件部分超限 · 实测非文件部分 " + model.BodyBytes(nonFile)
+					}
+					return rules.limits.bodyRejection(reason, "请求体实测 "+model.BodyBytes(int64(len(data))))
+				}
 			}
 			body.data = data
 		}
@@ -289,7 +299,7 @@ func (s *state) inspect(verify *fpVerifier, document *DocumentChecks, rules *com
 		}
 		in, n, err := tx.WriteRequestBody(body.data)
 		if in != nil {
-			return verdict(tx, in, except, verify, site, r, body.data)
+			return rules.limits.verdict(tx, in, except, verify, site, r, body.data)
 		}
 		if err != nil || n != len(body.data) {
 			return bodyError(http.StatusBadRequest)
@@ -309,7 +319,7 @@ func (s *state) inspect(verify *fpVerifier, document *DocumentChecks, rules *com
 			(document.review(tx, site, r, body.data) || document.reviewUnicode(tx, site, r, body.data)) {
 			return model.Verdict{}
 		}
-		return verdict(tx, in, except, verify, site, r, body.data)
+		return rules.limits.verdict(tx, in, except, verify, site, r, body.data)
 	}
 	if err != nil {
 		return bodyError(http.StatusBadRequest)
@@ -442,28 +452,25 @@ func (b *capturedBody) capture(r *http.Request, limit int) ([]byte, error) {
 
 // Coraza 3.9 parses SecRequestBodyNoFilesLimit but does not enforce it.
 // Only larger multipart uploads need a pass to subtract actual file bytes.
-func exceedsNonFileLimit(data []byte, contentType string, limit int) bool {
-	if len(data) <= limit {
-		return false
-	}
+func multipartNonFileBytes(data []byte, contentType string) (int64, bool) {
 	media, params, err := mime.ParseMediaType(contentType)
 	if err != nil || media != "multipart/form-data" || params["boundary"] == "" {
-		return true
+		return 0, false
 	}
 	reader := multipart.NewReader(bytes.NewReader(data), params["boundary"])
 	nonFile := int64(len(data))
 	for {
 		part, err := reader.NextRawPart()
 		if err == io.EOF {
-			return nonFile > int64(limit)
+			return nonFile, true
 		}
 		if err != nil {
-			return true
+			return 0, false
 		}
 		if part.FileName() != "" {
 			size, err := io.Copy(io.Discard, part)
 			if err != nil {
-				return true
+				return 0, false
 			}
 			nonFile -= size
 		}
@@ -474,12 +481,34 @@ func bodyError(status int) model.Verdict {
 	return model.Verdict{Engine: "coraza", AttackType: "WAF", RuleID: "request-body", RuleMsg: http.StatusText(status), Action: "block", StatusCode: status}
 }
 
-func verdict(tx types.Transaction, in *types.Interruption, except func(string) bool, verify *fpVerifier, site model.Site, r *http.Request, body []byte) model.Verdict {
+func (limits bodyLimits) overflow(limit int, declared int64, read int) model.Verdict {
+	reason := "请求体总量超限"
+	if limit < limits.total {
+		reason = "非文件部分超限"
+	}
+	return limits.bodyRejection(reason, model.BodySizeEvidence(declared, int64(read)))
+}
+
+func (limits bodyLimits) bodyRejection(reason, size string) model.Verdict {
+	v := bodyError(http.StatusRequestEntityTooLarge)
+	v.RuleMsg += " · " + reason + " · " + size + " · 总量上限 " + model.BodyBytes(int64(limits.total)) + " · 非文件上限 " + model.BodyBytes(int64(limits.nonFile))
+	return v
+}
+
+func (limits bodyLimits) verdict(tx types.Transaction, in *types.Interruption, except func(string) bool, verify *fpVerifier, site model.Site, r *http.Request, body []byte) model.Verdict {
 	if in.RuleID == 200006 {
 		return argumentLimitError()
 	}
 	if in.Status == http.StatusRequestEntityTooLarge {
-		return bodyError(in.Status)
+		size := model.BodySizeEvidence(r.ContentLength, 0)
+		if body != nil {
+			size = "请求体实测 " + model.BodyBytes(int64(len(body)))
+		}
+		reason := "Coraza 返回 413，具体限制未确认"
+		if in.RuleID == 0 && !limits.inclusive && len(body) == limits.total {
+			reason = "请求体总量达到默认拒绝阈值"
+		}
+		return limits.bodyRejection(reason, size)
 	}
 	var best, evaluator types.MatchedRule
 	var specific bool
@@ -545,7 +574,16 @@ func verdict(tx types.Transaction, in *types.Interruption, except func(string) b
 			v.AttackType = cat.attack
 		}
 		if specific {
-			v.MatchedPayload = payload(best, body)
+			if id == 921140 {
+				// The capture itself is a control character. Never fall back
+				// to logging the entire decoded header.
+				v.MatchedPayload = "[redacted]"
+			} else {
+				v.MatchedPayload = payload(best, body)
+			}
+			if id == 921140 || id == 942230 {
+				v.RuleMsg += matchDetails(tx, id, best.MatchedDatas())
+			}
 			// Libinjection may only supply a fingerprint. Record the variable
 			// category, never copy a private argument name or its value to RuleMsg.
 			if id == 942100 && len(best.MatchedDatas()) > 0 {
@@ -590,10 +628,17 @@ func payload(match types.MatchedRule, body []byte) string {
 	}
 	value := first.Value()
 	// Libinjection supplies a fingerprint instead of a literal capture.
-	if raw, ok := strings.CutPrefix(first.Data(), "Matched Data: "); ok {
-		if part, _, found := strings.Cut(raw, " found within "); found && part != "" && strings.Contains(value, part) {
+	if part := literalCapture(first); part != "" {
+		return part
+	}
+	return value
+}
+
+func literalCapture(d types.MatchData) string {
+	if raw, ok := strings.CutPrefix(d.Data(), "Matched Data: "); ok {
+		if part, _, found := strings.Cut(raw, " found within "); found && part != "" && strings.Contains(d.Value(), part) {
 			return part
 		}
 	}
-	return value
+	return ""
 }

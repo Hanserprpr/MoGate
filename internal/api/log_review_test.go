@@ -2,6 +2,7 @@ package api
 
 import (
 	"fmt"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -98,6 +99,64 @@ func TestEventSearchAndLegacyPrivacy(t *testing.T) {
 	e := f.call("GET", "/events/a", "", 200)
 	if e["headers"].(map[string]any)["X-Origin-Verify"] != "[redacted]" || e["raw_request"] != "GET / HTTP/1.1\r\nX-Origin-Verify: [redacted]\r\n\r\n" {
 		t.Fatal("legacy header visible")
+	}
+}
+
+func TestHeaderDiagnosticEvent(t *testing.T) {
+	f := setup(t)
+	next := f.stream()
+	req, err := http.NewRequest("POST", f.url+"/message-bus/example/poll?dlp=t", strings.NewReader("last_id=1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Cookie", "pref=private%0Avalue")
+	req.Header.Set("Referer", "https://example.org/private")
+	resp, err := (&http.Client{Timeout: 3 * time.Second}).Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 403 {
+		t.Fatal(resp.StatusCode)
+	}
+	e := next()
+	if e.ID != resp.Header.Get("X-MoGate-Event-ID") || e.RuleID != "921140" ||
+		!strings.HasSuffix(e.RuleMsg, "请求头 Cookie 的值含换行（LF）") || strings.Contains(e.RuleMsg, "private") {
+		t.Fatalf("unexpected event for rule %s", e.RuleID)
+	}
+	detail := f.call("GET", "/events/"+e.ID, "", 200)
+	if detail["rule_msg"] != e.RuleMsg || detail["matched_payload"] != "[redacted]" || strings.Contains(fmt.Sprint(detail), "private") {
+		t.Fatal("event detail lost diagnostics or exposed a private header")
+	}
+}
+
+func TestBodyLimitDiagnosticEvent(t *testing.T) {
+	f := setup(t)
+	next := f.stream()
+	req, err := http.NewRequest("POST", f.url+"/uploads.json", strings.NewReader(strings.Repeat("private!", 1<<17)+"x"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "multipart/form-data; boundary=sample")
+	req.Header.Set("Expect", "100-continue")
+	resp, err := (&http.Client{Timeout: 3 * time.Second}).Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 413 || resp.Header.Get("X-MoGate-Event-ID") == "" {
+		t.Fatal(resp.StatusCode, resp.Header)
+	}
+	e := next()
+	if e.ID != resp.Header.Get("X-MoGate-Event-ID") || e.RuleID != "request-body" ||
+		!strings.Contains(e.RuleMsg, "请求体总量超限 · Content-Length 声明 1048577 字节") ||
+		!strings.Contains(e.RuleMsg, "总量上限 1 MiB") || !strings.Contains(e.RuleMsg, "非文件上限 128 KiB") {
+		t.Fatalf("missing 413 diagnostics for %s: %s", e.RuleID, e.RuleMsg)
+	}
+	detail := f.call("GET", "/events/"+e.ID, "", 200)
+	if detail["rule_msg"] != e.RuleMsg || detail["request_body"] != "" || strings.Contains(fmt.Sprint(detail), "private!") {
+		t.Fatal("event detail lost diagnostics or exposed upload data")
 	}
 }
 

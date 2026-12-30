@@ -27,18 +27,7 @@ func projectedNames(id string, rules []types.MatchedRule, v plugintypes.Transact
 				!documentScore(m.MatchedDatas(), v, count, false) {
 				return nil
 			}
-			args := v.ArgsPost().FindAll()
-			if len(args) == 0 || len(args) > 128 {
-				return nil
-			}
-			names := make(map[string]string, len(args))
-			for _, arg := range args {
-				if _, duplicate := names[arg.Key()]; duplicate {
-					return nil
-				}
-				names[arg.Key()] = arg.Value()
-			}
-			return names
+			return documentArguments(v)
 		}
 		if documentControl(m) {
 			continue
@@ -95,4 +84,19 @@ func projectedComment(d types.MatchData) bool {
 	}
 	hit, fp := libinjection.IsSQLi(d.Value())
 	return hit && fp == "nc" && d.Data() == "Matched Data: "+fp+" found within ARGS_NAMES:"+raw+": "+d.Value()
+}
+
+func documentArguments(v plugintypes.TransactionVariables) map[string]string {
+	args := v.ArgsPost().FindAll()
+	if len(args) == 0 || len(args) > 128 {
+		return nil
+	}
+	names := make(map[string]string, len(args))
+	for _, arg := range args {
+		if _, duplicate := names[arg.Key()]; duplicate {
+			return nil
+		}
+		names[arg.Key()] = arg.Value()
+	}
+	return names
 }

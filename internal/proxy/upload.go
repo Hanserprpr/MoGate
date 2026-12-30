@@ -22,9 +22,11 @@ func uploadVerdict(status int, id, msg string) model.Verdict {
 // per connection. Keep the exact bytes replayable for later policy stages.
 func inspectUpload(cfg model.UploadGuardConfig, r *http.Request) (model.Verdict, func()) {
 	limit := int64(cfg.MaxBodyMB) << 20
-	tooLarge := uploadVerdict(http.StatusRequestEntityTooLarge, "upload-size", "请求体大小超过限制")
+	tooLarge := func(read int64) model.Verdict {
+		return uploadVerdict(http.StatusRequestEntityTooLarge, "upload-size", model.BodyLimitMessage("上传防护请求体总量超限", r.ContentLength, read, limit))
+	}
 	if r.ContentLength > limit {
-		return tooLarge, nil
+		return tooLarge(0), nil
 	}
 	if r.Body == nil || r.Body == http.NoBody {
 		return model.Verdict{}, nil
@@ -67,7 +69,7 @@ func inspectUpload(cfg model.UploadGuardConfig, r *http.Request) (model.Verdict,
 	// In observe mode the proxy must also forward an oversized tail.
 	r.Body = replay{io.MultiReader(io.NewSectionReader(body, 0, size), r.Body), r.Body}
 	if size > limit {
-		return tooLarge, cleanup
+		return tooLarge(size), cleanup
 	}
 	if !isForm {
 		return model.Verdict{}, cleanup

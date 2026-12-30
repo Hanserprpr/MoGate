@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"io"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -175,6 +176,15 @@ func TestStandaloneBodyGuard(t *testing.T) {
 			v := a.Detect(site, r, "", nil)
 			if v.Action != "block" || v.Engine != "semantic" || v.AttackType != "Protocol" || v.RuleID != tc.rule || v.StatusCode != tc.code || v.Score != .95 || v.MatchedPayload != "" {
 				t.Fatalf("guard: %+v", v)
+			}
+			if tc.code == 413 {
+				want := "Content-Length 声明 " + strconv.Itoa(len(large)) + " 字节"
+				if tc.name == "chunked" {
+					want = "已读取至少 1048577 字节"
+				}
+				if !strings.Contains(v.RuleMsg, want) || !strings.Contains(v.RuleMsg, "上限 1 MiB") {
+					t.Fatal(v.RuleMsg)
+				}
 			}
 			if v := a.Detect(dual, r, "", nil); v.Action != "" {
 				t.Errorf("dual: %+v", v)

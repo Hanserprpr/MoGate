@@ -113,6 +113,7 @@ function Fact({ label, children, wide }: { label: string; children: ReactNode; w
 function Report({ e }: { e: AttackEventDetail }) {
   const raw = rawRequest(e)
   const possibleFingerprint = e.engine === 'coraza' && e.rule_id === '942100' && /^[A-Za-z0-9&|!?()+\-:]{1,5}$/.test(e.matched_payload ?? '')
+  const redacted = e.matched_payload === '[redacted]'
   const { segments, found } = highlight(raw, possibleFingerprint ? '' : e.matched_payload ?? '')
   const semantic = e.engine === 'semantic'
   const showScore = e.engine === 'openappsec' || e.ml_score > 0
@@ -158,7 +159,11 @@ function Report({ e }: { e: AttackEventDetail }) {
           {e.matched_payload && (
             <Fact label={possibleFingerprint ? '检测结果' : '命中载荷'} wide>
               {possibleFingerprint && <p className="text-xs text-ink-2">此值可能是检测器生成的指纹，无法据此定位原文。</p>}
-              <code className="num mt-1 block rounded-control border border-danger/25 bg-danger-soft px-2.5 py-1.5 text-[13px] text-danger-text">{e.matched_payload}</code>
+              {redacted ? (
+                <p className="text-ink-2">载荷已脱敏。报文中的脱敏标记不代表命中位置。</p>
+              ) : (
+                <code className="num mt-1 block rounded-control border border-danger/25 bg-danger-soft px-2.5 py-1.5 text-[13px] text-danger-text">{e.matched_payload}</code>
+              )}
             </Fact>
           )}
         </dl>
@@ -188,7 +193,7 @@ function Report({ e }: { e: AttackEventDetail }) {
             ),
           )}
         </pre>
-        {e.matched_payload && !possibleFingerprint && !found && (
+        {e.matched_payload && !redacted && !possibleFingerprint && !found && (
           <p className="border-t border-line px-3 py-2 text-xs text-ink-2">载荷在引擎内经过解码或拼接，无法在报文中逐字定位，请对照上方「命中载荷」。</p>
         )}
       </section>

@@ -8,11 +8,9 @@ import (
 	"github.com/corazawaf/coraza/v3/types/variables"
 )
 
-// Only the complete default PL1 transaction can support display review.
-// Require every group's level guards, both adjacent detections and every
-// score reset and addition before the final denial. An excluded group or
-// another contribution, even a silent one, changes this sequence.
-func displayTransaction(rules []types.MatchedRule, processor string) bool {
+// Require all default PL1 guards, the exact detections in their original
+// groups and every score reset and addition before the final denial.
+func orderedDocumentTransaction(rules []types.MatchedRule, processor string, rce, sql []int) bool {
 	take := func(ids ...int) bool {
 		for _, id := range ids {
 			if len(rules) == 0 || rules[0].Rule().ID() != id || len(rules[0].MatchedDatas()) != 1 ||
@@ -43,7 +41,8 @@ func displayTransaction(rules []types.MatchedRule, processor string) bool {
 	}
 	if !take(911014, 913014) || processor == "JSON" && !take(920539) || !take(920014, 921014) ||
 		processor == "MULTIPART" && !take(922140) ||
-		!take(930014, 931014, 932235, 932260, 932014, 933014, 934014, 941014, 942014, 943014, 944014) ||
+		!take(930014, 931014) || !take(rce...) || !take(932014, 933014, 934014, 941014) ||
+		!take(sql...) || !take(942014, 943014, 944014) ||
 		len(rules) != 5 {
 		return false
 	}

@@ -3,6 +3,7 @@ package proxy
 import (
 	"bufio"
 	"bytes"
+	"compress/gzip"
 	"crypto/tls"
 	"encoding/binary"
 	"errors"
@@ -89,6 +90,41 @@ func TestHTTP3Lifecycle(t *testing.T) {
 
 func grpcFrame(s string) []byte {
 	return append(binary.BigEndian.AppendUint32([]byte{0}, uint32(len(s))), s...)
+}
+
+func TestGRPCSizeDiagnostics(t *testing.T) {
+	var m Manager
+	var compressed bytes.Buffer
+	z := gzip.NewWriter(&compressed)
+	if _, err := z.Write(make([]byte, grpcLimit+10)); err != nil {
+		t.Fatal(err)
+	}
+	if err := z.Close(); err != nil {
+		t.Fatal(err)
+	}
+	frame := grpcFrame(compressed.String())
+	frame[0] = 1
+	wire := grpcFrame(strings.Repeat("a", grpcLimit))
+	for _, tc := range []struct {
+		raw     []byte
+		chunked bool
+		want    string
+	}{
+		{wire, false, "请求体总量超限 · Content-Length 声明 1048581 字节"},
+		{wire, true, "请求体总量超限 · 已读取至少 1048577 字节"},
+		{append(grpcFrame("abc"), frame...), false, "解码后消息累计超限 · 已读取至少 1048577 字节"},
+	} {
+		r := httptest.NewRequest("POST", "/", bytes.NewReader(tc.raw))
+		r.Header.Set("Content-Type", "application/grpc")
+		r.Header.Set("Grpc-Encoding", "gzip")
+		if tc.chunked {
+			r.ContentLength = -1
+		}
+		v := m.inspectGRPC(model.Site{}, r, "")
+		if v.StatusCode != 413 || !strings.Contains(v.RuleMsg, tc.want) || !strings.Contains(v.RuleMsg, "上限 1 MiB") {
+			t.Fatal(v)
+		}
+	}
 }
 
 func TestGRPCInspection(t *testing.T) {

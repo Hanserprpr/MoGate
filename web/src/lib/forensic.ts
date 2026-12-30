@@ -47,7 +47,7 @@ const fold = (s: string) => {
 export function highlight(raw: string, payload: string): { segments: Segment[]; found: boolean } {
   const needle = payload.trim()
   const none = { segments: [{ text: raw, hit: false }], found: false }
-  if (!needle || !raw) return none
+  if (!needle || !raw || needle === '[redacted]') return none
 
   const literal = {
     text: raw,

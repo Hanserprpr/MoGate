@@ -33,7 +33,10 @@ type DocumentMatch struct {
 type DocumentChecks struct {
 	// JSONNames independently checks the original request and binds the complete
 	// set of flattened names and values. It cannot authorize other rule classes.
-	JSONNames    func(model.Site, *http.Request, map[string]string) bool
+	JSONNames func(model.Site, *http.Request, map[string]string) bool
+	// Program independently binds all JSON arguments and proves that the
+	// sole 942230 capture belongs to a comparison in a complete function.
+	Program      func(site model.Site, r *http.Request, args map[string]string, key, capture string) bool
 	Verify       func(model.Site, *http.Request, []DocumentMatch) bool
 	Aggregate    func(string) bool
 	CanonicalXML bool
@@ -115,12 +118,23 @@ func (verify *DocumentChecks) review(tx types.Transaction, site model.Site, r *h
 			return false
 		}
 	}
-	if verify.JSONNames != nil && !display && !site.MergedPlain && !site.CRSOverride.Enabled &&
+	if !display && !site.MergedPlain && !site.CRSOverride.Enabled &&
+		(verify.JSONNames != nil || verify.Program != nil) &&
 		v.RequestBodyProcessor().Get() == "JSON" && documentCarrier(ct, body, v) {
-		if names := projectedNames(tx.ID(), rules, v); len(names) > 0 {
+		clone := func() *http.Request {
 			request := r.Clone(r.Context())
 			request.Body = io.NopCloser(bytes.NewReader(body))
-			return verify.JSONNames(site, request, names)
+			return request
+		}
+		if verify.JSONNames != nil {
+			if names := projectedNames(tx.ID(), rules, v); len(names) > 0 {
+				return verify.JSONNames(site, clone(), names)
+			}
+		}
+		if verify.Program != nil && len(site.SemanticEditors) == 0 {
+			if args, key, capture := programEvidence(tx.ID(), rules, v); args != nil {
+				return verify.Program(site, clone(), args, key, capture)
+			}
 		}
 	}
 	matches := documentContributions(tx.ID(), rules, v, node, display)
@@ -171,7 +185,7 @@ func collectDocumentMatches(txID string, rules []types.MatchedRule, v plugintype
 func documentContributions(txID string, rules []types.MatchedRule, v plugintypes.TransactionVariables, node *xmlDocumentNode, display bool) []DocumentMatch {
 	processor := v.RequestBodyProcessor().Get()
 	if txID == "" || len(rules) == 0 || (processor == "XML") != (node != nil) ||
-		display && !displayTransaction(rules, processor) {
+		display && !orderedDocumentTransaction(rules, processor, []int{932235, 932260}, nil) {
 		return nil
 	}
 	var matches []DocumentMatch

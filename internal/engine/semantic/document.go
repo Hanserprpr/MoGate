@@ -181,6 +181,13 @@ func documentHeaders(r *http.Request) bool {
 // encoding/json. Escaped quotes require a verified presentation format.
 // None of these may appear in a valid document field name or metadata.
 func documentEnvelope(r *http.Request, quotedFormat bool) bool {
+	if quotedFormat {
+		return documentEnvelopeWithEscape(r, `\"`)
+	}
+	return documentEnvelopeWithEscape(r, "")
+}
+
+func documentEnvelopeWithEscape(r *http.Request, extraEscape string) bool {
 	if r == nil || r.URL == nil || r.Body == nil || r.Body == http.NoBody ||
 		(r.Method != http.MethodPost && r.Method != http.MethodPut && r.Method != http.MethodPatch) ||
 		r.ContentLength <= 0 || r.ContentLength > documentBytes || len(r.TransferEncoding) != 0 || len(r.Trailer) != 0 ||
@@ -210,8 +217,8 @@ func documentEnvelope(r *http.Request, quotedFormat bool) bool {
 				break
 			}
 			_, size := layoutEscape(body[i:])
-			if quotedFormat && bytes.HasPrefix(body[i:], []byte("\\\"")) {
-				size = 2
+			if extraEscape != "" && bytes.HasPrefix(body[i:], []byte(extraEscape)) {
+				size = len(extraEscape)
 			}
 			if size == 0 {
 				return false

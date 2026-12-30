@@ -65,6 +65,19 @@ func TestSiteBodyLimits(t *testing.T) {
 			if v.StatusCode != tt.status || (tt.status == 0 && v.Action != "") {
 				t.Fatalf("unexpected verdict %+v", v)
 			}
+			if tt.status == 413 {
+				evidence := "Content-Length 声明 " + strconv.Itoa(tt.size) + " 字节"
+				if tt.chunked {
+					limit := maxNonFile
+					if tt.s.CRSOverride.Enabled && tt.s.CRSOverride.NonFileLimitKiB > 0 {
+						limit = tt.s.CRSOverride.NonFileLimitKiB << 10
+					}
+					evidence = "已读取至少 " + strconv.Itoa(limit+1) + " 字节"
+				}
+				if v.RuleID != "request-body" || !strings.Contains(v.RuleMsg, evidence) {
+					t.Fatalf("incorrect overflow evidence: %s", v.RuleMsg)
+				}
+			}
 			got, err := io.ReadAll(r.Body)
 			if err != nil || string(got) != payload {
 				t.Fatalf("incorrect replay length %d: %v", len(got), err)
@@ -99,9 +112,53 @@ func TestSiteMultipartLimits(t *testing.T) {
 	for _, tc := range []struct{ total, fields, status int }{{128, 4, 0}, {128, 1, 413}, {64, 4, 413}} {
 		r := bodyJSON(content.String(), true)
 		r.Header.Set("Content-Type", w.FormDataContentType())
-		if v := a.Detect(bodySite(tc.total, tc.fields), r, client, nil); v.StatusCode != tc.status {
+		v := a.Detect(bodySite(tc.total, tc.fields), r, client, nil)
+		if v.StatusCode != tc.status {
 			t.Fatalf("%+v: %+v", tc, v)
 		}
+		if tc.fields == 1 {
+			for _, want := range []string{"非文件部分超限", "实测非文件部分 " + strconv.Itoa(content.Len()-(64<<10)) + " 字节", "请求体实测 " + strconv.Itoa(content.Len()) + " 字节", "总量上限 128 KiB", "非文件上限 1 KiB"} {
+				if !strings.Contains(v.RuleMsg, want) || strings.Contains(v.RuleMsg, "sample.txt") {
+					t.Fatalf("multipart size diagnostic: %s", v.RuleMsg)
+				}
+			}
+		}
+		if tc.total == 64 && !strings.Contains(v.RuleMsg, "请求体总量超限 · 已读取至少 65537 字节") {
+			t.Fatal(v.RuleMsg)
+		}
+	}
+	r := bodyJSON(content.String(), false)
+	r.Header.Set("Content-Type", "multipart/form-data; boundary=wrong")
+	v := a.Detect(bodySite(128, 1), r, client, nil)
+	if v.StatusCode != 413 || !strings.Contains(v.RuleMsg, "multipart 解析失败") || strings.Contains(v.RuleMsg, "非文件部分超限") {
+		t.Fatalf("failed parsing is not proof of overflow: %+v", v)
+	}
+}
+
+func TestMultipartDefaultBodyThreshold(t *testing.T) {
+	var a Adapter
+	load(t, &a, config)
+	var content strings.Builder
+	w := multipart.NewWriter(&content)
+	file, err := w.CreateFormFile("upload", "sample.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tail := "\r\n--" + w.Boundary() + "--\r\n"
+	if _, err = io.WriteString(file, strings.Repeat("a", maxBody-content.Len()-len(tail))); err != nil {
+		t.Fatal(err)
+	}
+	if err = w.Close(); err != nil || content.Len() != maxBody {
+		t.Fatalf("multipart length %d: %v", content.Len(), err)
+	}
+	r := bodyJSON(content.String(), false)
+	r.Header.Set("Content-Type", w.FormDataContentType())
+	v := a.Detect(site, r, client, nil)
+	if v.StatusCode != 413 || !strings.Contains(v.RuleMsg, "达到默认拒绝阈值 · 请求体实测 1 MiB") {
+		t.Fatal(v)
+	}
+	if v := a.Detect(bodySite(1024, 128), r, client, nil); v.Action != "" {
+		t.Fatalf("explicit inclusive limit: %+v", v)
 	}
 }
 

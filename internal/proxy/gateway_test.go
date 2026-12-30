@@ -185,8 +185,14 @@ func TestGatewayUploadGuard(t *testing.T) {
 			if !bytes.Equal(w.Body.Bytes(), b.Bytes()) {
 				t.Fatalf("body changed on replay got %d expected %d", w.Body.Len(), b.Len())
 			}
-		} else if w.Header().Get("X-MoGate-Engine") != "upload" || (<-sink.events).AttackType != "MaliciousUpload" {
-			t.Fatal(w.Header())
+		} else {
+			e := <-sink.events
+			if w.Header().Get("X-MoGate-Engine") != "upload" || e.AttackType != "MaliciousUpload" {
+				t.Fatal(w.Header())
+			}
+			if want == 413 && (!strings.Contains(e.RuleMsg, "已读取至少 1048577 字节") || !strings.Contains(e.RuleMsg, "上限 1 MiB")) {
+				t.Fatal(e.RuleMsg)
+			}
 		}
 	}
 	req := httptest.NewRequest("PUT", "http://app.local/file", strings.NewReader(strings.Repeat("a", 1<<20+1)))
@@ -194,5 +200,8 @@ func TestGatewayUploadGuard(t *testing.T) {
 	m.serve(endpoint{port: site.ListenPort}, w, req)
 	if w.Code != 413 {
 		t.Fatal(w.Code)
+	}
+	if e := <-sink.events; !strings.Contains(e.RuleMsg, "Content-Length 声明 1048577 字节") {
+		t.Fatal(e.RuleMsg)
 	}
 }

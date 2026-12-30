@@ -58,6 +58,9 @@ func (a *Adapter) VerifyJSONNames(site model.Site, r *http.Request, args map[str
 type jsonNameReview struct {
 	nodes int
 	inner fieldInspector
+	// A program uses the same exhaustive wire-to-ARGS binding, but its
+	// string leaves require a separate grammar and cannot embed JSON.
+	program func(path, value string) bool
 }
 
 func (r *jsonNameReview) document(src io.Reader, args map[string]string, depth int) bool {
@@ -98,6 +101,9 @@ func (r *jsonNameReview) document(src io.Reader, args map[string]string, depth i
 			}
 			switch v := tok.(type) {
 			case string:
+				if r.program != nil {
+					return bind(path, v) && r.program(path, v)
+				}
 				if !bind(path, v) || !r.stringValue(v, level, args == nil) {
 					return false
 				}
@@ -123,7 +129,7 @@ func (r *jsonNameReview) document(src io.Reader, args map[string]string, depth i
 			if object {
 				t, err := d.Token()
 				key, ok := t.(string)
-				if err != nil || !ok || !simpleJSONName(key) {
+				if err != nil || !ok || !simpleJSONName(key) || r.program != nil && !programKey(key) {
 					return false
 				}
 				part, childName = key, key

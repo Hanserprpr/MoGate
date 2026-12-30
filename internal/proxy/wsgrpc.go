@@ -58,8 +58,13 @@ func (m *Manager) inspectGRPC(site model.Site, r *http.Request, ip string) model
 	invalid := func(code int) model.Verdict {
 		return model.Verdict{Engine: "wsgrpc", AttackType: "GRPCProtocol", Action: "block", RuleID: "grpc-framing", RuleMsg: "Invalid or oversized gRPC payload", StatusCode: code}
 	}
+	tooLarge := func(reason string, read int64) model.Verdict {
+		v := invalid(http.StatusRequestEntityTooLarge)
+		v.RuleMsg = model.BodyLimitMessage(reason, r.ContentLength, read, grpcLimit)
+		return v
+	}
 	if r.ContentLength > grpcLimit {
-		return invalid(http.StatusRequestEntityTooLarge)
+		return tooLarge("gRPC 请求体总量超限", 0)
 	}
 	raw, err := io.ReadAll(io.LimitReader(r.Body, grpcLimit+1))
 	r.Body = replay{io.MultiReader(bytes.NewReader(raw), r.Body), r.Body}
@@ -67,7 +72,7 @@ func (m *Manager) inspectGRPC(site model.Site, r *http.Request, ip string) model
 		return invalid(http.StatusBadRequest)
 	}
 	if len(raw) > grpcLimit {
-		return invalid(http.StatusRequestEntityTooLarge)
+		return tooLarge("gRPC 请求体总量超限", int64(len(raw)))
 	}
 	var text strings.Builder
 	budget := grpcLimit
@@ -98,7 +103,7 @@ func (m *Manager) inspectGRPC(site model.Site, r *http.Request, ip string) model
 		}
 		budget -= len(data)
 		if budget < 0 {
-			return invalid(http.StatusRequestEntityTooLarge)
+			return tooLarge("gRPC 解码后消息累计超限", int64(grpcLimit-budget))
 		}
 		// Protobuf control bytes and invalid UTF-8 delimit printable runs.
 		// Keep each message separate without creating a transaction per field.

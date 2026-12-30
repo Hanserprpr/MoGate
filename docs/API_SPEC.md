@@ -284,6 +284,10 @@ AttackEvent 详情（额外字段）：
   "raw_request": "GET /search?q=1'%20OR%20'1'='1 HTTP/1.1\r\nHost: demo.local:8080\r\n..."
 }
 ```
+Coraza 新事件的 `rule_msg` 可附带命中说明。规则 `921140` 区分请求头名称和头值，标明解码后的回车（CR）或换行（LF）。命中头值时仅显示格式安全、长度不超过 64 字节的头名，`matched_payload` 固定为 `[redacted]`。规则 `942230` 在来源可确认时区分查询参数、JSON、其他请求体参数、Cookie 和 XML，并可附带条件类型，例如 `JSON 参数值（IF 比较）`。这些说明不包含参数名、Cookie 名或值，不改变原始报文的脱敏策略。旧事件不回填。聚合记录的说明只对应留存的请求样本。
+
+请求体被拦截时，413 事件的 `rule_msg` 标明限制类型、大小和生效上限。提前拒绝时显示 `Content-Length` 声明值，限量读取时显示已读下限，完整读取后才显示实测大小。Coraza 的 `request-body` 同时列出请求体总量和非文件上限。multipart 的非文件大小包含分隔符、分段头和普通字段，解析失败时单独说明。上传防护、独立语义引擎和 gRPC 的 413 事件也会标明各自的上限，gRPC 区分请求体与解码后消息累计大小。诊断不包含上传内容，拦截快照只保留请求行和脱敏请求头。旧记录不回填。
+
 - `GET /api/v1/events?page=1&page_size=20&engine=&attack_type=&action=&ip=&site_id=&q=&start=&end=`
   - `country`、`method`、`rule_id`、`status`、`ja3_hash`、`ja4`、`id` 和 `path` 精确匹配。`path` 不含查询串。`min_latency_ms` 是耗时下界，`engine` 可传最多 16 个逗号分隔的引擎，`order=asc|desc` 指定所有匹配结果的时间顺序。`start`、`end` 为 RFC 3339 时间，包含边界。
   - `total` 统计记录条数，`repeat_count` 表示一条记录累计的命中次数。`watermark` 是当前库的插入位置。`after` 只查在指定位置之后入库的新记录，`through` 限制到指定位置（含），适用于导出时固定范围。两者都不冻结已有记录的累计次数。恢复数据库后应重新读取位置。

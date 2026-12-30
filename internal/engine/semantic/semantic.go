@@ -234,7 +234,8 @@ func detect(cfg model.SemanticConfig, site model.Site, r *http.Request, except f
 	enforce := func(id string) bool { return standalone && (except == nil || !except(id)) }
 	if r != nil && standalone {
 		if r.ContentLength > maxBody && enforce("sem-body-limit") {
-			return s.protocolVerdict("sem-body-limit", "Request body exceeds inspection limit", http.StatusRequestEntityTooLarge)
+			msg := model.BodyLimitMessage("语义引擎请求体总量超限", r.ContentLength, 0, maxBody)
+			return s.protocolVerdict("sem-body-limit", msg, http.StatusRequestEntityTooLarge)
 		}
 		// Standalone pure-semantic mode: cover scanner UAs, Next.js header bypass,
 		// and sensitive exposure paths normally managed by Coraza rule groups & patches.
@@ -281,7 +282,8 @@ func detect(cfg model.SemanticConfig, site model.Site, r *http.Request, except f
 		// error. An exception for their own rule must not trigger a second one.
 		switch {
 		case status.bodyTooLarge && enforce("sem-body-limit"):
-			return s.protocolVerdict("sem-body-limit", "Request body exceeds inspection limit", http.StatusRequestEntityTooLarge)
+			msg := model.BodyLimitMessage("语义引擎请求体总量超限", r.ContentLength, maxBody+1, maxBody)
+			return s.protocolVerdict("sem-body-limit", msg, http.StatusRequestEntityTooLarge)
 		case status.bodyCompressed && enforce("sem-body-encoding"):
 			return s.protocolVerdict("sem-body-encoding", "Unsupported request body encoding", http.StatusUnsupportedMediaType)
 		case !status.bodyTooLarge && (status.bodyReadErr || status.bodyMalformed && !status.bodyCompressed) && enforce("sem-body-malformed"):
