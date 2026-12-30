@@ -108,6 +108,7 @@ func TestBots(t *testing.T) {
 	for _, ua := range strings.Fields("GPTBot ChatGPT-User OAI-SearchBot ClaudeBot Claude-Web anthropic-ai ByteSpider PerplexityBot Perplexity-User CCBot Google-Extended Amazonbot Applebot-Extended Meta-ExternalAgent Meta-ExternalFetcher Diffbot cohere-ai cohere-training-data-crawler omgili webz.io timpiBot YouBot AI2Bot FriendlyCrawler Scrapy") {
 		r.Header.Set("User-Agent", "Mozilla/5.0 (compatible; "+ua+"/1.0)")
 		for policy, status := range map[string]int{"off": 0, "block": 403, "challenge": 429} {
+			s.VibeGuard.AIBotPolicies = model.AIBotPolicies{}
 			s.VibeGuard.AIBotPolicy = policy
 			if v := g.Detect(s, r, "ip", nil); v.StatusCode != status || status != 0 && (v.RuleID != "vibe-ai-bot" || v.MatchedPayload != r.UserAgent()) {
 				t.Errorf("%s %s: %+v", ua, policy, v)
@@ -211,5 +212,45 @@ func TestGraphQLDoesNotBufferGRPC(t *testing.T) {
 	New().Detect(protectedSite(), r, "ip", nil)
 	if src.Len() != len("first frame") {
 		t.Fatal("consumed streaming gRPC data")
+	}
+}
+
+func TestBotCategories(t *testing.T) {
+	g, s := New(), protectedSite()
+	detect := func(ua, path string) model.Verdict {
+		r := httptest.NewRequest("GET", path, nil)
+		r.Header.Set("User-Agent", ua)
+		return g.Detect(s, r, "192.0.2.1", nil)
+	}
+	for _, tc := range []struct{ ua, action string }{
+		{"OAI-SearchBot/1.4", ""}, {"Claude-SearchBot", ""}, {"PerplexityBot", ""},
+		{"GPTBot", "block"}, {"ClaudeBot", "block"}, {"CCBot", "block"},
+		{"ChatGPT-User", ""}, {"Claude-User", ""}, {"Perplexity-User", ""},
+		{"Scrapy", "challenge"}, {"Diffbot", "challenge"}, {"Amazonbot", "challenge"},
+		{"OAI-SearchBot/1.4 Scrapy/1.0 GPTBot/1.0", "block"},
+		{"gptbot/1.0 chatgpt-user", "block"},
+	} {
+		if got := detect(tc.ua, "/"); got.Action != tc.action {
+			t.Errorf("%s: %+v", tc.ua, got)
+		}
+	}
+	if got := detect("OAI-SearchBot", "/.env"); got.RuleID != "vibe-source-artifact" {
+		t.Fatal(got)
+	}
+	s.VibeGuard.AIBotPolicies = model.AIBotPolicies{Search: "challenge", Training: "allow", User: "block", Other: "allow"}
+	for _, tc := range []struct{ ua, action string }{
+		{"Mozilla/5.0 (compatible; Claude-SearchBot/1.0)", "challenge"},
+		{"GPTBot", ""}, {"ClaudeBot", ""}, {"Claude-User", "block"}, {"Scrapy", ""},
+		{"Googlebot", ""}, {"Bingbot", ""}, {"Baiduspider", ""},
+	} {
+		if got := detect(tc.ua, "/"); got.Action != tc.action {
+			t.Errorf("%s: %+v", tc.ua, got)
+		}
+	}
+	if got := detect("OAI-SearchBot", "/robots.txt"); got.Action != "" {
+		t.Fatal(got)
+	}
+	if got := detect("Claude-User", "/robots.txt"); got.Action != "block" {
+		t.Fatal(got)
 	}
 }

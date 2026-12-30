@@ -290,3 +290,31 @@ func TestVibeGuardAndDLPFeatures(t *testing.T) {
 	}
 	check(f.call("GET", "/sites", "", 200)["items"].([]any)[0].(map[string]any))
 }
+
+func TestVibeBotPolicies(t *testing.T) {
+	f := setup(t)
+	const path = "/sites/site-1"
+	check := func(site map[string]any, want ...string) {
+		t.Helper()
+		policies := site["vibe_guard"].(map[string]any)["ai_bot_policies"].(map[string]any)
+		for i, k := range []string{"search", "training", "user", "other"} {
+			if policies[k] != want[i] {
+				t.Fatalf("got %v, want %v", policies, want)
+			}
+		}
+	}
+	check(f.call("PUT", path, `{"vibe_guard":{"enabled":true}}`, 200), "allow", "block", "allow", "challenge")
+	for _, legacy := range []string{"off", "challenge", "block"} {
+		site := f.call("PUT", path, `{"vibe_guard":{"ai_bot_policy":"`+legacy+`"}}`, 200)
+		if legacy == "off" {
+			legacy = "allow"
+		}
+		check(site, legacy, legacy, legacy, legacy)
+	}
+	check(f.call("PUT", path, `{"vibe_guard":{"ai_bot_policies":{"search":"allow","other":"challenge"}}}`, 200), "allow", "block", "block", "challenge")
+	check(f.call("PUT", path, `{"vibe_guard":{"ai_bot_policies":{"user":"allow"}}}`, 200), "allow", "block", "allow", "challenge")
+	for _, value := range []string{`{"search":"bad"}`, `{"training":""}`, `{"user":false}`, `{"other":null}`, `{"unknown":"allow"}`, `null`} {
+		f.call("PUT", path, `{"vibe_guard":{"ai_bot_policies":`+value+`}}`, 400)
+	}
+	check(f.call("GET", "/sites", "", 200)["items"].([]any)[0].(map[string]any), "allow", "block", "allow", "challenge")
+}

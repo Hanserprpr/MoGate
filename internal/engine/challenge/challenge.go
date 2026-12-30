@@ -65,8 +65,18 @@ func valid(value, purpose string, site model.Site, ip string, lifetime int) bool
 		hmac.Equal([]byte(value), []byte(sign(purpose, site, ip, payload)))
 }
 
-// Passed checks a pass issued under the current site's challenge parameters.
+// RobotsRead applies only to the literal public crawler policy path. Never issue a
+// pass cookie or skip the remainder of the WAF for this request.
+func RobotsRead(r *http.Request) bool {
+	return (r.Method == http.MethodGet || r.Method == http.MethodHead) &&
+		r.URL.Path == "/robots.txt" && r.URL.EscapedPath() == "/robots.txt"
+}
+
+// Passed exempts robots.txt reads and checks challenge cookies on other requests.
 func Passed(r *http.Request, site model.Site, ip string) bool {
+	if RobotsRead(r) {
+		return true
+	}
 	c, err := r.Cookie(CookieName)
 	_, ttl := parameters(site)
 	return err == nil && valid(c.Value, "pass", site, ip, ttl)

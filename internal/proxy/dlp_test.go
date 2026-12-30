@@ -333,6 +333,7 @@ func TestVibeGuardChallengeHeaderPrivacy(t *testing.T) {
 	m, _ := setup(t)
 	site := siteFor(t, "http://127.0.0.1:1")
 	site.VibeGuard = model.DefaultVibeGuard()
+	site.VibeGuard.AIBotPolicies.Training = "challenge"
 	site.VibeGuard.Enabled = true
 	if err := m.pipeline.Reload(model.Policy{}); err != nil {
 		t.Fatal(err)
@@ -566,5 +567,40 @@ func TestDLPCoverageAudit(t *testing.T) {
 				t.Fatal("missing DLP event")
 			}
 		})
+	}
+}
+
+func TestRobotsChallengeScope(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(204) }))
+	defer upstream.Close()
+	m, _ := setup(t)
+	site := siteFor(t, upstream.URL)
+	site.VibeGuard = model.DefaultVibeGuard()
+	site.VibeGuard.Enabled = true
+	site.VibeGuard.AdaptiveBan = false
+	if err := m.pipeline.Reload(model.Policy{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"pow", "captcha"} {
+		site.BotChallenge = model.BotChallengeConfig{Enabled: true, AlwaysOn: true, Mode: mode, Difficulty: 16, TTLSec: 300}
+		load(t, m, site)
+		for _, tc := range []struct {
+			method, target, ua string
+			code               int
+		}{
+			{"GET", "/robots.txt", "Scrapy", 204}, {"HEAD", "/robots.txt", "Scrapy", 204},
+			{"GET", "/robots.txt?x=1", "Mozilla", 204}, {"GET", "/robots.txt", "GPTBot", 403},
+			{"GET", "/robots.txt/", "Scrapy", 429}, {"GET", "/Robots.txt", "Mozilla", 429},
+			{"GET", "/robots%2Etxt", "Scrapy", 429}, {"POST", "/robots.txt", "Scrapy", 429},
+			{"GET", "/", "OAI-SearchBot", 429}, {"GET", "/.env", "OAI-SearchBot", 403},
+		} {
+			r := httptest.NewRequest(tc.method, "http://app.local"+tc.target, nil)
+			r.Header.Set("User-Agent", tc.ua)
+			w := httptest.NewRecorder()
+			m.serve(endpoint{port: site.ListenPort}, w, r)
+			if w.Code != tc.code || tc.code == 204 && w.Header().Get("Set-Cookie") != "" {
+				t.Errorf("%s %+v got %d %v", mode, tc, w.Code, w.Header())
+			}
+		}
 	}
 }

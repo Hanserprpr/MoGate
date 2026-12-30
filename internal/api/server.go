@@ -556,6 +556,7 @@ func (s *Server) changeSite(r *http.Request) (any, error) {
 			// auto-TLS site while issuance is suspended.
 			input := struct {
 				*model.Site
+				VibeGuard       json.RawMessage         `json:"vibe_guard"`
 				AuthGate        authGateInput           `json:"auth_gate"`
 				AutoTLS         *bool                   `json:"auto_tls"`
 				Upstream        *string                 `json:"upstream"`
@@ -569,6 +570,11 @@ func (s *Server) changeSite(r *http.Request) (any, error) {
 			}{Site: &edited, AuthGate: authGateInput{AuthGateConfig: old.AuthGate}}
 			if err := decode(r, &input); err != nil {
 				return nil, err
+			}
+			if len(input.VibeGuard) > 0 {
+				if err := applyVibeGuard(&edited.VibeGuard, input.VibeGuard); err != nil {
+					return nil, err
+				}
 			}
 			if edited.SmartBan != old.SmartBan && currentUser(r).Role != "admin" {
 				return nil, &clientError{403, "仅管理员可修改智能封禁"}

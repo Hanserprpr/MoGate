@@ -326,6 +326,7 @@ func TestVibeGuardPipeline(t *testing.T) {
 		{"/", "", "GPTBot", "block", "vibe-ai-bot", "block"},
 		{"/", "", "ClaudeBot", "challenge", "vibe-ai-bot", "challenge"},
 	} {
+		site.VibeGuard.AIBotPolicies = model.AIBotPolicies{}
 		site.VibeGuard.AIBotPolicy = tc.policy
 		r := httptest.NewRequest("POST", tc.target, strings.NewReader(tc.body))
 		r.Header.Set("User-Agent", tc.ua)

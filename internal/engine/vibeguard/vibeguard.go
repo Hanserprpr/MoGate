@@ -31,6 +31,7 @@ type probes struct {
 // The list orders entries by last recorded block. Ordinary traffic never
 // allocates entries or refreshes a ban. Expire lazily on access or eviction.
 type Guard struct {
+	sources botSources
 	mu      sync.Mutex
 	entries map[key]*list.Element
 	order   list.List
@@ -210,7 +211,35 @@ func artifact(p string) bool {
 	return false
 }
 
-var bots = regexp.MustCompile(`(?i)\b(?:gptbot|chatgpt-user|oai-searchbot|claudebot|claude-web|anthropic-ai|bytespider|perplexitybot|perplexity-user|ccbot|google-extended|amazonbot|applebot-extended|meta-externalagent|meta-externalfetcher|diffbot|cohere-ai|cohere-training-data-crawler|omgili|webz\.io|timpibot|youbot|ai2bot|friendlycrawler|scrapy)\b`)
+// A user agent is a classification hint, never an authenticated identity.
+// Evaluate every matching category so a second token cannot weaken a policy.
+var (
+	searchBots   = regexp.MustCompile(`(?i)\b(?:oai-searchbot|claude-searchbot|perplexitybot|youbot|timpibot)\b`)
+	trainingBots = regexp.MustCompile(`(?i)\b(?:gptbot|claudebot|anthropic-ai|bytespider|ccbot|google-extended|applebot-extended|meta-externalagent|cohere-training-data-crawler|ai2bot)\b`)
+	userBots     = regexp.MustCompile(`(?i)\b(?:chatgpt-user|claude-user|claude-web|perplexity-user|meta-externalfetcher)\b`)
+	otherBots    = regexp.MustCompile(`(?i)\b(?:amazonbot|diffbot|cohere-ai|omgili|webz\.io|friendlycrawler|scrapy)\b`)
+)
+
+func botAction(ua string, p model.AIBotPolicies) (action, category string) {
+	for _, group := range [...]struct {
+		agents        *regexp.Regexp
+		policy, label string
+	}{
+		{searchBots, p.Search, "搜索收录"},
+		{trainingBots, p.Training, "模型训练"},
+		{userBots, p.User, "用户主动访问"},
+		{otherBots, p.Other, "其他自动采集"},
+	} {
+		if group.policy == "allow" || !group.agents.MatchString(ua) {
+			continue
+		}
+		if group.policy == "block" {
+			return "block", group.label
+		}
+		action, category = "challenge", group.label
+	}
+	return
+}
 
 func (g *Guard) Detect(site model.Site, r *http.Request, ip string, except func(string) bool) model.Verdict {
 	c := site.VibeGuard
@@ -234,12 +263,19 @@ func (g *Guard) Detect(site model.Site, r *http.Request, ip string, except func(
 	if c.BlockGraphQLIntrospect && enabled("vibe-graphql-introspect") && introspection(r) {
 		return block("Exposure", "vibe-graphql-introspect", "禁止生产环境 GraphQL Schema 内省探测", "__schema/__type")
 	}
-	if (c.AIBotPolicy == "challenge" || c.AIBotPolicy == "block") && enabled("vibe-ai-bot") && bots.MatchString(r.UserAgent()) {
-		if c.AIBotPolicy == "block" {
-			return block("AIBot", "vibe-ai-bot", "禁止 AI 训练与抓取爬虫访问", r.UserAgent())
+	if enabled("vibe-ai-bot") {
+		ua, policies := r.UserAgent(), c.BotPolicies()
+		action, category := botAction(ua, policies)
+		if c.VerifyBotIP && action == "" && !challenge.RobotsRead(r) &&
+			((policies.Search == "allow" && searchBots.MatchString(ua)) || (policies.User == "allow" && userBots.MatchString(ua))) &&
+			!g.sources.verified(ua, ip) {
+			action, category = "challenge", "来源 IP 未核实"
 		}
-		if !challenge.Passed(r, site, ip) {
-			return model.Verdict{Engine: "vibeguard", AttackType: "AIBot", RuleID: "vibe-ai-bot", RuleMsg: "AI 爬虫人机验证挑战", MatchedPayload: r.UserAgent(), Action: "challenge", StatusCode: http.StatusTooManyRequests}
+		if action == "block" {
+			return block("AIBot", "vibe-ai-bot", "拦截 AI 爬虫（"+category+"）", r.UserAgent())
+		}
+		if action == "challenge" && !challenge.Passed(r, site, ip) {
+			return model.Verdict{Engine: "vibeguard", AttackType: "AIBot", RuleID: "vibe-ai-bot", RuleMsg: "AI 爬虫人机验证（" + category + "）", MatchedPayload: r.UserAgent(), Action: "challenge", StatusCode: http.StatusTooManyRequests}
 		}
 	}
 	return model.Verdict{}

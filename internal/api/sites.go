@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -154,6 +155,32 @@ func allowedOperatorHost(host string) bool {
 		}
 	}
 	return false
+}
+
+// Legacy PUTs set all four classes. New clients may update a single class.
+func applyVibeGuard(v *model.VibeGuardConfig, raw json.RawMessage) error {
+	var fields struct {
+		Legacy  *string         `json:"ai_bot_policy"`
+		Classes json.RawMessage `json:"ai_bot_policies"`
+	}
+	if json.Unmarshal(raw, &fields) != nil || json.Unmarshal(raw, v) != nil {
+		return bad("invalid vibe_guard configuration")
+	}
+	if fields.Legacy != nil && fields.Classes == nil {
+		v.AIBotPolicies = model.AIBotPolicies{}
+	}
+	if fields.Classes != nil {
+		var actions map[string]string
+		if json.Unmarshal(fields.Classes, &actions) != nil || actions == nil {
+			return bad("invalid ai_bot_policies")
+		}
+		for key, action := range actions {
+			if (key != "search" && key != "training" && key != "user" && key != "other") || action == "" {
+				return bad("invalid ai_bot_policies")
+			}
+		}
+	}
+	return nil
 }
 
 func validateFeatures(site model.Site) error {

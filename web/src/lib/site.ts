@@ -3,6 +3,7 @@ import type { Tone } from '../components/ui'
 import { inRange, validHttpUrl, validIpCidr } from './form'
 import { toDate } from './format'
 import type {
+  AIBotPolicies,
   BotChallengeConfig,
   CertState,
   ClusterConfig,
@@ -66,12 +67,16 @@ export const DEFAULT_CRS: CRSOverride = {
 }
 export const DEFAULT_GEO: GeoRuleConfig = { enabled: false, mode: 'blacklist', countries: [], action: 'block' }
 export const DEFAULT_POW: BotChallengeConfig = { enabled: false, mode: 'pow', difficulty: 16, ttl_sec: 1800, always_on: false }
+export const DEFAULT_AI_BOTS: AIBotPolicies = { search: 'allow', training: 'block', user: 'allow', other: 'challenge' }
+
 export const DEFAULT_VIBE_GUARD: VibeGuardConfig = {
   enabled: false,
   block_debug_endpoints: true,
   block_source_maps: true,
   block_graphql_introspect: true,
   ai_bot_policy: 'challenge',
+  ai_bot_policies: DEFAULT_AI_BOTS,
+  verify_bot_ip: false,
   adaptive_ban: true,
   adaptive_threshold: 5,
   adaptive_window_sec: 300,
@@ -121,7 +126,12 @@ export const dlpConfig = (s: Pick<Site, 'dlp'>): DLPConfig => ({
   exclude_paths: s.dlp?.exclude_paths ?? [],
 })
 
-export const vibeGuard = (s: Pick<Site, 'vibe_guard'>): VibeGuardConfig => ({ ...DEFAULT_VIBE_GUARD, ...s.vibe_guard })
+export function vibeGuard(s: Pick<Site, 'vibe_guard'>): VibeGuardConfig {
+  const v = s.vibe_guard
+  const legacy = v?.ai_bot_policy === 'off' ? 'allow' : v?.ai_bot_policy
+  const fallback: AIBotPolicies = legacy ? { search: legacy, training: legacy, user: legacy, other: legacy } : DEFAULT_AI_BOTS
+  return { ...DEFAULT_VIBE_GUARD, ...v, ai_bot_policies: { ...fallback, ...v?.ai_bot_policies } }
+}
 
 /** 老版本站点缺省为本机，保留全网标记和暂时不在节点列表中的 ID。 */
 export const deploymentNode = (s: Pick<Site, 'node_id'>) => s.node_id ?? ''
@@ -144,7 +154,8 @@ export function vibePreset(v: VibeGuardConfig, dlp: DLPConfig) {
   return {
     vibe_guard: {
       ...vibeInput(v), enabled: true, block_debug_endpoints: true, block_source_maps: true,
-      block_graphql_introspect: true, ai_bot_policy: 'challenge' as const, adaptive_ban: true,
+      block_graphql_introspect: true, ai_bot_policy: 'challenge' as const,
+      ai_bot_policies: { ...DEFAULT_AI_BOTS }, adaptive_ban: true,
     },
     dlp: { ...dlp, enabled: true, errors_only: true, action: 'mask' as const, detect_secrets: true, detect_stack_trace: true },
   }

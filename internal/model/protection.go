@@ -95,16 +95,55 @@ type DLPStats struct {
 	StrictBlocked   uint64 `json:"strict_blocked"`
 }
 
+// AIBotPolicies is a value so partial site edits never mutate the live snapshot.
+type AIBotPolicies struct {
+	Search   string `json:"search"`
+	Training string `json:"training"`
+	User     string `json:"user"`
+	Other    string `json:"other"`
+}
+
+func DefaultAIBotPolicies() AIBotPolicies {
+	return AIBotPolicies{Search: "allow", Training: "block", User: "allow", Other: "challenge"}
+}
+
+// Legacy sites keep their explicit uniform policy until an operator changes it.
+func (v VibeGuardConfig) BotPolicies() AIBotPolicies {
+	p := v.AIBotPolicies
+	defaults := DefaultAIBotPolicies()
+	if action := v.AIBotPolicy; action != "" {
+		if action == "off" {
+			action = "allow"
+		}
+		defaults = AIBotPolicies{Search: action, Training: action, User: action, Other: action}
+	}
+	if p.Search == "" {
+		p.Search = defaults.Search
+	}
+	if p.Training == "" {
+		p.Training = defaults.Training
+	}
+	if p.User == "" {
+		p.User = defaults.User
+	}
+	if p.Other == "" {
+		p.Other = defaults.Other
+	}
+	return p
+}
+
 type VibeGuardConfig struct {
-	Enabled                bool   `json:"enabled"`
-	BlockDebugEndpoints    bool   `json:"block_debug_endpoints"`
-	BlockSourceMaps        bool   `json:"block_source_maps"`
-	BlockGraphQLIntrospect bool   `json:"block_graphql_introspect"`
-	AIBotPolicy            string `json:"ai_bot_policy"` // "off" | "block" | "challenge"
-	AdaptiveBan            bool   `json:"adaptive_ban"`
-	AdaptiveThreshold      int    `json:"adaptive_threshold"`
-	AdaptiveWindowSec      int    `json:"adaptive_window_sec"`
-	AdaptiveBanSec         int    `json:"adaptive_ban_sec"`
+	VerifyBotIP            bool          `json:"verify_bot_ip"`
+	Enabled                bool          `json:"enabled"`
+	BlockDebugEndpoints    bool          `json:"block_debug_endpoints"`
+	BlockSourceMaps        bool          `json:"block_source_maps"`
+	BlockGraphQLIntrospect bool          `json:"block_graphql_introspect"`
+	AIBotPolicy            string        `json:"ai_bot_policy"` // legacy clients and nodes
+	AIBotPolicies          AIBotPolicies `json:"ai_bot_policies"`
+	AdaptiveBan            bool          `json:"adaptive_ban"`
+	AdaptiveThreshold      int           `json:"adaptive_threshold"`
+	AdaptiveWindowSec      int           `json:"adaptive_window_sec"`
+	AdaptiveBanSec         int           `json:"adaptive_ban_sec"`
 }
 
 func DefaultVibeGuard() VibeGuardConfig {
@@ -113,6 +152,7 @@ func DefaultVibeGuard() VibeGuardConfig {
 		BlockSourceMaps:        true,
 		BlockGraphQLIntrospect: true,
 		AIBotPolicy:            "challenge",
+		AIBotPolicies:          DefaultAIBotPolicies(),
 		AdaptiveBan:            true,
 		AdaptiveThreshold:      5,
 		AdaptiveWindowSec:      300,
@@ -123,6 +163,12 @@ func DefaultVibeGuard() VibeGuardConfig {
 func (v VibeGuardConfig) Valid() bool {
 	if v.AIBotPolicy != "off" && v.AIBotPolicy != "block" && v.AIBotPolicy != "challenge" {
 		return false
+	}
+	p := v.BotPolicies()
+	for _, a := range [...]string{p.Search, p.Training, p.User, p.Other} {
+		if a != "allow" && a != "challenge" && a != "block" {
+			return false
+		}
 	}
 	return v.AdaptiveThreshold >= 2 && v.AdaptiveThreshold <= 100 &&
 		v.AdaptiveWindowSec >= 10 && v.AdaptiveWindowSec <= 3600 &&
@@ -312,6 +358,7 @@ func NormalizeSite(s *Site) {
 	if s.VibeGuard == (VibeGuardConfig{}) {
 		s.VibeGuard = DefaultVibeGuard()
 	}
+	s.VibeGuard.AIBotPolicies = s.VibeGuard.BotPolicies()
 	if s.VibeGuard.AIBotPolicy == "" {
 		s.VibeGuard.AIBotPolicy = "challenge"
 	}

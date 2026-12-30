@@ -5,9 +5,9 @@ import { COMMON_COUNTRIES, COUNTRIES } from '../lib/countries'
 import { inRange, type Errors } from '../lib/form'
 import { duration } from '../lib/format'
 import { useQuery } from '../lib/hooks'
-import { VIBE_LIMITS, type GatewayDraft } from '../lib/site'
+import { DEFAULT_AI_BOTS, VIBE_LIMITS, type GatewayDraft } from '../lib/site'
 import { CRS_LEVELS } from '../lib/meta'
-import type { BotChallengeConfig, CorazaGroups, CRSOverride, DLPConfig, GeoAction, GeoRuleConfig, VibeGuardConfig } from '../lib/types'
+import type { AIBotAction, BotChallengeConfig, CorazaGroups, CRSOverride, DLPConfig, GeoAction, GeoRuleConfig, VibeGuardConfig } from '../lib/types'
 import { Flag } from './badges'
 import { Badge, Button, cx, Field, NumberInput, Segmented, Skeleton, Switch } from './ui'
 
@@ -169,7 +169,7 @@ export function PowFields({ value: p, onChange, errors }: { value: BotChallengeC
       <div className="flex items-center justify-between gap-4">
         <span>
           <span className="block text-sm">全站五秒盾</span>
-          <span className="block text-xs text-ink-2">{p.always_on ? '所有访客首次访问都要先通过验证。' : '仅当 CC、自定义规则或地区策略的动作为「人机验证」时触发。'}</span>
+          <span className="block text-xs text-ink-2">{p.always_on ? '首次访问需验证，读取 /robots.txt 除外。' : '仅在命中要求人机验证的规则时触发。'}</span>
         </span>
         <Switch label="全站五秒盾" checked={p.always_on} onChange={(always_on) => onChange({ always_on })} />
       </div>
@@ -210,6 +210,19 @@ const VIBE_FLAGS = [
   { key: 'block_graphql_introspect', label: '拦截 GraphQL Schema 内省', hint: '拦截 __schema 和 __type 内省请求，不影响正常业务查询。' },
 ] as const
 
+const BOT_TONE: Record<AIBotAction, string> = {
+  allow: 'bg-accent-soft text-accent-text',
+  challenge: 'bg-warn-soft text-warn-text',
+  block: 'bg-danger-soft text-danger-text',
+}
+
+const AI_BOT_GROUPS = [
+  { key: 'search', label: '搜索收录', examples: 'OAI-SearchBot、Claude-SearchBot、PerplexityBot' },
+  { key: 'training', label: '模型训练', examples: 'GPTBot、ClaudeBot、CCBot' },
+  { key: 'user', label: '用户主动访问', examples: 'ChatGPT-User、Claude-User、Perplexity-User' },
+  { key: 'other', label: '其他自动采集', examples: 'Amazonbot、Diffbot、Scrapy' },
+] as const
+
 export function VibeGuardFields({ value: v, onChange, errors }: {
   value: VibeGuardConfig
   onChange: (patch: Partial<VibeGuardConfig>) => void
@@ -229,19 +242,49 @@ export function VibeGuardFields({ value: v, onChange, errors }: {
         ))}
       </ul>
       <div>
-        <Legend>AI 爬虫处置策略</Legend>
-        <Segmented<VibeGuardConfig['ai_bot_policy']>
-          full
-          label="AI 爬虫处置策略"
-          value={v.ai_bot_policy}
-          options={[
-            { value: 'off', label: '关闭' },
-            { value: 'challenge', label: '五秒盾挑战' },
-            { value: 'block', label: '直接拦截' },
-          ]}
-          onChange={(ai_bot_policy) => onChange({ ai_bot_policy })}
-        />
-        <p className="mt-1 text-xs text-ink-2">对 GPTBot、ClaudeBot、Bytespider 等发起挑战或直接拦截，保留 Google 和 Bing 搜索收录。</p>
+        <div className="flex flex-wrap items-center justify-between gap-x-3">
+          <h4 className="text-sm font-medium">AI 爬虫防护</h4>
+          <Button small className="max-md:min-h-11!" onClick={() => onChange({ ai_bot_policies: { ...DEFAULT_AI_BOTS } })}>
+            应用爬虫推荐值
+          </Button>
+        </div>
+        <p className="mt-1 text-xs leading-5 text-ink-2">推荐允许搜索和用户主动访问，拦截模型训练，验证其他采集请求。</p>
+        <ul className="divide-y divide-line">
+          {AI_BOT_GROUPS.map(({ key, label, examples }) => (
+            <li key={key} className="grid min-w-0 items-center gap-2 py-3 sm:grid-cols-[minmax(0,1fr)_13rem]">
+              <div className="min-w-0">
+                <p className="text-sm">{label}</p>
+                <p className="text-xs wrap-anywhere text-ink-2">{examples}</p>
+              </div>
+              <Segmented<AIBotAction>
+                full
+                className="max-md:[&_button]:min-h-11"
+                label={label}
+                tone={(action) => BOT_TONE[action]}
+                value={v.ai_bot_policies[key]}
+                options={[
+                  { value: 'allow', label: '允许' },
+                  { value: 'challenge', label: '验证' },
+                  { value: 'block', label: '拦截' },
+                ]}
+                onChange={(action) => onChange({ ai_bot_policies: { ...v.ai_bot_policies, [key]: action } })}
+              />
+            </li>
+          ))}
+        </ul>
+        <p className="text-xs leading-5 text-ink-2">
+          按 User-Agent 分类。允许后仍执行其他防护。读取 /robots.txt 免人机验证，直接拦截仍生效。
+        </p>
+        <div className="mt-3 flex items-center justify-between gap-4 border-t border-line pt-3">
+          <div>
+            <p className="text-sm">核验爬虫来源 IP</p>
+            <p className="mt-1 text-xs leading-5 text-ink-2">
+              仅核验设为「允许」的搜索收录和用户主动访问。每 6 小时从 OpenAI、Anthropic 和 Perplexity 更新官方 IP 列表。无法核实的来源需人机验证。
+            </p>
+          </div>
+          <Switch label="核验爬虫来源 IP" checked={v.verify_bot_ip} onChange={(verify_bot_ip) => onChange({ verify_bot_ip })} />
+        </div>
+        {v.verify_bot_ip && <p className="mt-1 text-xs text-warn-text">若使用 CDN 或反向代理，请先确认站点能正确获取真实客户端 IP。</p>}
       </div>
       <div className="flex items-center justify-between gap-4">
         <span>

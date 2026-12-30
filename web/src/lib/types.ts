@@ -286,12 +286,17 @@ export interface BotChallengeConfig {
   always_on: boolean
 }
 
+export type AIBotAction = 'allow' | 'challenge' | 'block'
+export type AIBotPolicies = Record<'search' | 'training' | 'user' | 'other', AIBotAction>
+
 export interface VibeGuardConfig {
   enabled: boolean
   block_debug_endpoints: boolean
   block_source_maps: boolean
   block_graphql_introspect: boolean
   ai_bot_policy: 'off' | 'block' | 'challenge'
+  ai_bot_policies: AIBotPolicies
+  verify_bot_ip: boolean
   adaptive_ban: boolean
   adaptive_threshold: number
   adaptive_window_sec: number

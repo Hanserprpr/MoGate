@@ -80,6 +80,7 @@ func (p *Pipeline) Start(ctx context.Context, publish func(model.AttackEvent)) {
 }
 
 func (p *Pipeline) Close() {
+	p.vibe.SetSourceVerification(false)
 	p.ingest.Close()
 	p.feedback.close()
 	p.bouncer.Close()
@@ -105,6 +106,9 @@ func (p *Pipeline) Prepare(policy model.Policy) (func(), error) {
 		}
 		p.current.Store(next)
 		p.inventory.Retain(policy.Sites)
+		p.vibe.SetSourceVerification(slices.ContainsFunc(policy.Sites, func(site model.Site) bool {
+			return site.Enabled && site.VibeGuard.Enabled && site.VibeGuard.VerifyBotIP
+		}))
 		p.ingest.Reload(policy.OpenAppSec)
 	}, nil
 }

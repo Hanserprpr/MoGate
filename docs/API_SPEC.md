@@ -449,8 +449,42 @@ AttackEvent 详情（额外字段）：
   }
   ```
   - `difficulty`: SHA-256 前导零位数（12 ~ 22，默认 16，现代浏览器约 0.3~1.5 秒无感解完）。
-  - `always_on`: `true` 时类似 Cloudflare Under Attack Mode，所有未持通行 Cookie 的访客先完成 PoW 算力验证；`false` 时仅在 CC/自定义规则/GeoIP 动作为 `challenge` 时触发。
+  - `always_on` 为 `true` 时全站启用人机验证，为 `false` 时由具体规则触发。根路径 `/robots.txt` 的 GET 和 HEAD 请求免人机验证。
   - 数据面验证端点 `POST /__mogate_pow/verify`：接收 `{ "token", "nonce" }`，校验 SHA-256 前导零后下发 HMAC 通行 Cookie `__mogate_pow_pass`。
+
+#### AI 爬虫防护
+
+在站点的「核心安全 → Vibe-Coded 项目加固」中设置。下例为启用 Vibe 后的推荐策略，使用 `PUT /api/v1/sites/:id` 保存。四项可单独更新，未提交的类别保留当前设置。
+
+```json
+{
+  "vibe_guard": {
+    "enabled": true,
+    "ai_bot_policies": {
+      "search": "allow",
+      "training": "block",
+      "user": "allow",
+      "other": "challenge"
+    },
+    "verify_bot_ip": false
+  }
+}
+```
+
+| 字段 | 类别 | User-Agent 示例 |
+| --- | --- | --- |
+| `search` | 搜索收录 | OAI-SearchBot、Claude-SearchBot、PerplexityBot |
+| `training` | 模型训练 | GPTBot、ClaudeBot、CCBot |
+| `user` | 用户主动访问 | ChatGPT-User、Claude-User、Perplexity-User |
+| `other` | 其他已识别的自动采集 | Amazonbot、Diffbot、Scrapy |
+
+`allow` 仅跳过该类爬虫的处置，其他检测照常执行。`challenge` 发起人机验证（429），`block` 直接拦截（403）。同一 User-Agent 命中多类时，优先级为拦截、验证、允许。未识别的客户端不匹配此规则。告警和例外沿用 `vibe-ai-bot`。
+
+根路径 `/robots.txt` 的 GET、HEAD 请求免人机验证，包括全站验证、Vibe、地区、CC、自定义和 CrowdSec 验证。保留直接拦截、身份认证和其他安全检测。墨关不代替源站生成此文件。需要向训练爬虫传达抓取限制时，请确保它可读取源站的规则文件。
+
+可选的 `verify_bot_ip` 仅核验设为允许的搜索收录和用户主动访问。启用前请确认可信代理设置正确。各实例在后台通过 HTTPS 获取 [OpenAI 搜索](https://openai.com/searchbot.json)、[OpenAI 用户访问](https://openai.com/chatgpt-user.json)、[Anthropic](https://claude.com/crawling/bots.json)、[Perplexity 搜索](https://www.perplexity.ai/perplexitybot.json)及[用户访问](https://www.perplexity.ai/perplexity-user.json)地址段，每 6 小时刷新。失败时沿用上次成功结果至多 24 小时。首次加载中、无可用地址段、来源不匹配或不支持核验时改为人机验证。请求处理仅查询本地内存，不向供应商发送访客数据。核验通过不授予站点访问权限。
+
+旧配置中的 `ai_bot_policy` 仍可使用，`off`、`challenge`、`block` 分别对应四类统一允许、验证、拦截。仅提交旧字段会重设四类。新旧字段同时提交时，指定的分类值优先。升级后已有站点保留原统一策略，点击「应用爬虫推荐值」并保存可只调整四类处置。旧版节点只能执行旧字段，混合版本集群请先完成节点升级。
 
 ### 9.4 响应敏感信息防泄漏（DLP / Response Shield）
 - 站点新增 `dlp` 配置：
