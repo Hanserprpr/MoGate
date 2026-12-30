@@ -68,11 +68,11 @@ func browserHTML(h http.Header, nonce string) bool {
 	return true
 }
 
-// Only reuse an existing response nonce for the fixed gateway script on
+// Only reuse an existing response nonce for the fixed gateway scripts on
 // non-storable pages with a restricted base. Never change the site's CSP.
 var nonceSource = regexp.MustCompile(`^'nonce-([a-zA-Z0-9+/_-]{16,128}={0,2})'$`)
 
-func promptNonce(h http.Header) string {
+func browserNonce(h http.Header) string {
 	policies := h.Values("Content-Security-Policy")
 	if len(policies) != 1 || strings.Contains(policies[0], ",") {
 		return ""
@@ -116,17 +116,22 @@ func promptNonce(h http.Header) string {
 	return nonce
 }
 
-// Unknown source lists fail closed. The waiting-room script still requires
-// ordinary self permission, independently of the challenge helper.
+// A script nonce never grants permission to make same-origin requests.
 func browserAllowed(value, nonce string) bool {
-	for policy := range strings.SplitSeq(strings.ToLower(value), ",") {
+	for policy := range strings.SplitSeq(value, ",") {
 		sources := make(map[string][]string)
 		for rule := range strings.SplitSeq(policy, ";") {
 			fields := strings.Fields(rule)
 			if len(fields) == 0 {
 				continue
 			}
-			name, args := fields[0], fields[1:]
+			name, args := strings.ToLower(fields[0]), fields[1:]
+			for i, arg := range args {
+				// CSP keywords are case-insensitive, nonce values are not.
+				if strings.HasPrefix(arg, "'") && !strings.HasPrefix(strings.ToLower(arg), "'nonce-") {
+					args[i] = strings.ToLower(arg)
+				}
+			}
 			if name == "sandbox" && (!slices.Contains(args, "allow-scripts") || !slices.Contains(args, "allow-same-origin")) {
 				return false
 			}
@@ -140,7 +145,7 @@ func browserAllowed(value, nonce string) bool {
 				if !ok {
 					continue
 				}
-				if i == 0 && nonce != "" && slices.Contains(args, "'nonce-"+strings.ToLower(nonce)+"'") {
+				if i == 0 && nonce != "" && slices.Contains(args, "'nonce-"+nonce+"'") {
 					break
 				}
 				if slices.Contains(args, "'strict-dynamic'") || !(slices.Contains(args, "'self'") || slices.Contains(args, "*")) {
@@ -154,38 +159,31 @@ func browserAllowed(value, nonce string) bool {
 }
 
 func (s *requestState) browserTags(resp *http.Response) string {
-	nonce := ""
-	if s.prompt {
-		nonce = promptNonce(resp.Header)
-	}
+	nonce := browserNonce(resp.Header)
 	if resp.StatusCode != http.StatusOK || resp.Body == nil || resp.ContentLength == 0 || len(resp.Trailer) != 0 ||
 		s.blocked || !browserHTML(resp.Header, nonce) {
 		return ""
 	}
-	allowPresence := s.presence && (nonce == "" || browserHTML(resp.Header, ""))
 	if s.policy != nil {
 		if rules := s.policy.ResponseHeaders; len(rules) != 0 {
 			final := resp.Header.Clone()
-			if s.headers(final, nil, rules) != nil || !browserHTML(final, nonce) || nonce != "" && nonce != promptNonce(final) {
+			if s.headers(final, nil, rules) != nil || !browserHTML(final, nonce) || nonce != "" && nonce != browserNonce(final) {
 				return ""
 			}
-			allowPresence = allowPresence && (nonce == "" || browserHTML(final, ""))
 		}
 	}
-	if nonce != "" {
-		tags := `<script nonce="` + nonce + `" src="` + challenge.BrowserPath + `"></script>`
-		if allowPresence {
-			tags += presenceTag
-		}
-		return tags
-	}
-	if !s.prompt {
-		return presenceTag
+	var tags string
+	if s.prompt {
+		tags = promptTag
 	}
 	if s.presence {
-		return promptTag + presenceTag
+		tags += presenceTag
 	}
-	return promptTag
+	if nonce != "" {
+		// Only rewrite our constant tags, never scripts from the origin.
+		tags = strings.ReplaceAll(tags, ` src="`, ` nonce="`+nonce+`" src="`)
+	}
+	return tags
 }
 
 func (s *requestState) unbuffered() bool {

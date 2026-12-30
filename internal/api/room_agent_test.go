@@ -20,7 +20,7 @@ func TestWaitingRoomFleetRoundTrip(t *testing.T) {
 	t.Cleanup(server.Close)
 	n := joinPeer(hub, "edge")
 	cfg := model.FleetAgentConfig{HubURL: server.URL, HubCertPin: fmt.Sprintf("%x", sha256.Sum256(server.Certificate().Raw)), NodeID: n.NodeID, NodeToken: n.NodeToken}
-	hub.call("PUT", "/sites/site-1", fmt.Sprintf(`{"node_id":%q,"listen_port":%d,"waiting_room":{"enabled":true,"max_concurrent":1,"path_pattern":"/shop","custom_title":"等候中"}}`, n.NodeID, edge.port), 200)
+	hub.call("PUT", "/sites/site-1", fmt.Sprintf(`{"node_id":%q,"listen_port":%d,"waiting_room":{"enabled":true,"max_concurrent":1,"path_pattern":"/shop","custom_title":"等候中","exclude_routes":"GET /shop/feed"}}`, n.NodeID, edge.port), 200)
 	edge.s.SetFleetManaged(&cfg)
 	worker, err := fleet.NewAgent(fleet.AgentOptions{
 		Config: cfg, HeartbeatInterval: 50 * time.Millisecond,
@@ -51,6 +51,9 @@ func TestWaitingRoomFleetRoundTrip(t *testing.T) {
 		t.Fatal("expected one admitted visitor and one waiting visitor")
 	}
 	await(1)
+	if !strings.Contains(edge.probe("/shop/feed", 200), `"path":"/shop/feed"`) {
+		t.Fatal("excluded route queued at full capacity")
+	}
 	row := hub.call("GET", "/sites", "", 200)["items"].([]any)[0].(map[string]any)["waiting_room_stats"].(map[string]any)
 	if row["queued_users"] != float64(1) || row["active_users"] != float64(1) {
 		t.Fatal("site list did not use the remote counters", row)

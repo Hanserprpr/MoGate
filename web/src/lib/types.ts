@@ -157,6 +157,7 @@ export interface MetricsTick {
 
 export interface WaitingRoomConfig {
   enabled: boolean
+  exclude_routes?: string
   max_concurrent: number
   session_ttl_sec: number
   queue_timeout_sec: number

@@ -406,6 +406,8 @@ Coraza 新事件的 `rule_msg` 可附带命中说明。规则 `921140` 区分请
 - `GET /api/v1/waiting-room/stats`（v1.6.0 起，需登录）
   - 返回 `data.items`，每项为带 `site_id` 的站点统计。只包含启用等候室且已启用、未旁路的 HTTP 站点。统计范围与下方独立接口一致。一次读取续订相关节点的实时上报。控制台仅在等候室页面可见时每秒读取一批，前一次请求未结束时跳过。
 - `GET /api/v1/sites/:id/waiting-room/stats`
+  - 在站点更新接口中设置 `waiting_room.exclude_routes` 可按方法和路径精确排除机器接口。例如 `{"waiting_room":{"exclude_routes":"POST /api/mcp\nGET /.well-known/oauth-protected-resource/api/mcp"}}`。每行一条，支持 GET、HEAD、POST、PUT、PATCH、DELETE、OPTIONS，方法大写，路径区分大小写，忽略查询参数。仅支持规范的非根路径，最长 512 个 ASCII 字符，整个字段最多 8192 字节。空字符串清除排除项。
+  - 匹配的请求不占用或续期名额，不触发等候室入场验证。全站强制验证、单独配置的验证规则、访问控制、限流和源站鉴权仍生效。请在所有节点完成升级后再下发非空排除项。
   - 示例 `{ "site_id": "...", "enabled": true, "state": "ready", "max_concurrent": 100, "active_users": 12, "online_users": 8, "queued_users": 5, "avg_wait_sec": 8, "promoted": 3, "sampled_at": "2026-12-29T10:00:00Z" }`
   - v1.6.2 起，`online_users` 为最近 45 秒收到过前台心跳的有效通行会话数，同一节点按通行证去重，跨节点相加。统计范围内任一节点未提供该字段时汇总也省略，显示未上报。明确返回 0 表示当前未观察到有效前台心跳。
   - `active_users` 是占用容量的有效通行证数，包含临时占位和前台在线会话。`queued_users` 是仍在队列中的票据数。三者均按会话统计。同一用户使用多个浏览器可能分别计数。
@@ -422,6 +424,7 @@ Coraza 新事件的 `rule_msg` 可附带命中说明。规则 `921140` 区分请
   - Res `data`: `{ "auto_tls": true, "cert_status": "active", "cert_issuer": "Let's Encrypt", "cert_expires_at": "2027-03-26T00:00:00Z", "last_error": "" }`
 - 数据面内部路由（无需登录）：
   - `GET /__mogate_wr/presence.js` 由符合条件的受保护 HTML 页面加载。顶层页面可见时立即发送心跳，间隔为通行期的三分之一，最长 15 秒。隐藏或离开时暂停，恢复可见后立即重试。禁用脚本、CSP 限制、跳过改写的文档及纯 API 客户端可能没有在线记录。
+  - 对使用严格 CSP 的页面，心跳脚本与人机验证脚本可以复用本次响应的脚本 nonce。响应须明确设置 `Cache-Control: no-store`，且 `base-uri` 仅允许本站或禁止设置。网关保留原有 CSP，仍要求策略允许同源心跳请求。
   - `POST /__mogate_wr/heartbeat` 要求同源请求、`X-MoGate-Presence: 1` 和有效通行 Cookie，成功续期返回 204。不匹配的来源或标头返回 403，方法错误返回 405，通行失效返回 409，等候室关闭或旁路返回 410。普通心跳只续期，不占新名额。上述两条内部路由不计入业务请求量和处理耗时。
   - 前台脚本收到 409 后向同一地址另发空体 POST，附加 `X-MoGate-Recover: 1`。恢复申请经过请求防护和常规排队规则。有名额或已有有效通行证时返回 204，随后用普通心跳确认。排队时返回 202，浏览器携带排队票轮询 `/__mogate_wr/status`，间隔为票据有效期的三分之一，最长 2 秒。队列已满返回 503，15 秒后重试。收到 410 停止上报。
   - 恢复过程不刷新、不跳转、不修改表单，也不拦截或重放业务请求。排队期间可以继续编辑当前页面，受保护的保存、交卷等请求仍需有效通行证。已加载旧版脚本的页面在下次正常访问时获得新逻辑。

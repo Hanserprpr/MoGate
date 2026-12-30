@@ -174,6 +174,16 @@ func TestAdminClearSiteKey(t *testing.T) {
 
 func TestWaitingRoomAPI(t *testing.T) {
 	f := setup(t)
+	f.call("PUT", "/sites/site-1", `{"waiting_room":{"exclude_routes":"GET /shop/*"}}`, 400)
+	f.call("PUT", "/sites/site-1", `{"waiting_room":{"exclude_routes":"POST /api/mcp"}}`, 200)
+	updated := f.call("PUT", "/sites/site-1", `{"waiting_room":{"enabled":true}}`, 200)
+	if updated["waiting_room"].(map[string]any)["exclude_routes"] != "POST /api/mcp" {
+		t.Fatal("unrelated edit lost exclusions")
+	}
+	cleared := f.call("PUT", "/sites/site-1", `{"waiting_room":{"exclude_routes":""}}`, 200)
+	if _, ok := cleared["waiting_room"].(map[string]any)["exclude_routes"]; ok {
+		t.Fatal("empty exclusions must be omitted from snapshots")
+	}
 	f.call("PUT", "/sites/site-1", `{"waiting_room":{"max_concurrent":0}}`, 400)
 	v := f.call("PUT", "/sites/site-1", `{"waiting_room":{"enabled":true,"max_concurrent":1,"path_pattern":"/shop","custom_title":"等候中"}}`, 200)
 	if v["waiting_room"].(map[string]any)["session_ttl_sec"] != float64(300) {

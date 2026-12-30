@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"mogate/internal/engine/challenge"
+	"mogate/internal/engine/waitingroom"
 )
 
 func TestChallengeScriptPolicy(t *testing.T) {
@@ -20,7 +21,15 @@ func TestChallengeScriptPolicy(t *testing.T) {
 		{"strict", strict, "no-store", page, true, false, true},
 		{"combined", "script-src 'self'", "", page, true, true, true},
 		{"nonce-with-self", "base-uri 'self'; script-src 'nonce-" + nonce + "' 'self'", "no-store", page, true, true, true},
-		{"strict-room-alone", strict, "no-store", page, false, true, false},
+		{"strict-room-alone", strict, "no-store", page, false, true, true},
+		{"strict-combined", strict, "private, no-store", page, true, true, true},
+		{"strict-room-cacheable", strict, "public", page, false, true, false},
+		{"strict-room-connect", strict + "; connect-src 'none'", "no-store", page, false, true, false},
+		{"strict-room-no-base", "script-src 'nonce-" + nonce + "' 'strict-dynamic'", "no-store", page, false, true, false},
+		{"strict-room-ambiguous", strict + " 'nonce-AnotherNonce12345'", "no-store", page, false, true, false},
+		{"strict-room-elem", strict + "; script-src-elem 'none'", "no-store", page, true, true, false},
+		{"strict-room-elem-case", strict + "; script-src-elem 'nonce-" + strings.ToLower(nonce) + "'", "no-store", page, true, true, false},
+		{"strict-room-meta", strict, "no-store", strings.Replace(page, "</head>", `<meta http-equiv="Content-Security-Policy" content="script-src 'none'"></head>`, 1), false, true, false},
 		{"cacheable", strict, "public", page, true, false, false},
 		{"foreign-base", strict, "no-store", strings.Replace(page, "</head>", `<base href="https://example.org/"></head>`, 1), true, false, false},
 		{"connect", strict + "; connect-src 'none'", "no-store", page, true, false, false},
@@ -51,7 +60,24 @@ func TestChallengeScriptPolicy(t *testing.T) {
 				}
 				return
 			}
-			if strings.Count(got, challenge.BrowserPath) != 1 || strings.Index(got, challenge.BrowserPath) > strings.Index(got, "/app.js") || strings.Contains(got, presenceTag) != tc.presence || (tc.csp == strict && !strings.Contains(got, `nonce="`+nonce+`"`)) {
+			attr := ""
+			if strings.Contains(tc.csp, "'nonce-") {
+				attr = ` nonce="` + nonce + `"`
+			}
+			want := tc.html
+			if tc.prompt {
+				tag := `<script` + attr + ` src="` + challenge.BrowserPath + `"></script>`
+				want = strings.Replace(want, "<script", tag+"<script", 1)
+			}
+			if tc.presence {
+				tag := `<script defer` + attr + ` src="` + waitingroom.PresenceScriptPath + `"></script>`
+				before := "</head>"
+				if tc.prompt {
+					before = `<script src="/app.js">`
+				}
+				want = strings.Replace(want, before, tag+before, 1)
+			}
+			if got != want {
 				t.Fatal(got)
 			}
 		})

@@ -8,7 +8,7 @@ import (
 )
 
 // Version is reported by both the management console and fleet agents.
-const Version = "1.6.13"
+const Version = "1.6.14"
 
 func NewID(prefix string) string { return prefix + "-" + uuid.NewString() }
 
@@ -74,6 +74,7 @@ type WaitingRoomConfig struct {
 	SessionTTLSec   int    `json:"session_ttl_sec"`
 	QueueTimeoutSec int    `json:"queue_timeout_sec"`
 	PathPattern     string `json:"path_pattern"`
+	ExcludeRoutes   string `json:"exclude_routes,omitempty"`
 	CustomTitle     string `json:"custom_title"`
 	CustomSubtitle  string `json:"custom_subtitle"`
 }

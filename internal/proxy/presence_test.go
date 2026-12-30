@@ -203,7 +203,7 @@ func TestPresenceBoundedAndSafe(t *testing.T) {
 			resp := &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(origin), ContentLength: -1}
 			resp.Header.Set("Content-Type", "text/html")
 			resp.Header.Set("Content-Encoding", tc.encoding)
-			if err := insertPresence(resp, &requestState{}, tc.encrypted); err != nil {
+			if err := insertPresence(resp, &requestState{presence: true}, tc.encrypted); err != nil {
 				t.Fatal(err)
 			}
 			defer resp.Body.Close()

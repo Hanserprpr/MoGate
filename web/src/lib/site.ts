@@ -262,7 +262,20 @@ export const allowIpsError = (ips: string) => {
   return bad ? `「${bad}」不是有效的 IP 或 CIDR` : ''
 }
 
+function roomExclusionError(text = '') {
+  if (new TextEncoder().encode(text).length > 8192) return '排除项最多 8192 字节'
+  for (const [i, line] of text.split('\n').entries()) {
+    if (!line.trim()) continue
+    const path = /^(?:GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS) (\/[A-Za-z0-9_./~-]+)$/.exec(line.trim())?.[1]
+    if (!path || path.length > 512 || path.startsWith('/__mogate') || path.slice(1).split('/').some(s => !s || s === '.' || s === '..')) {
+      return `第 ${i + 1} 行无效，请填写大写请求方法和精确路径，例如 POST /api/mcp`
+    }
+  }
+  return ''
+}
+
 export const roomErrors = (w: WaitingRoomConfig) => ({
+  exclude_routes: roomExclusionError(w.exclude_routes),
   max_concurrent: !inRange(w.max_concurrent, 1, 1_000_000) && '请填写 1 到 1000000 的整数',
   session_ttl_sec: !inRange(w.session_ttl_sec, 1, 86400) && '请填写 1 到 86400 的整数',
   queue_timeout_sec: !inRange(w.queue_timeout_sec, 1, 86400) && '请填写 1 到 86400 的整数',

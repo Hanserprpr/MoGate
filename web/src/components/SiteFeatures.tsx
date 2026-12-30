@@ -23,6 +23,9 @@ export function WaitingRoomFields({ value: w, onChange, errors }: { value: Waiti
           <input className="input num" spellCheck={false} value={w.path_pattern} onChange={(e) => onChange({ path_pattern: e.target.value })} />
         </Field>
       </div>
+      <Field label="等候室排除项" error={errors.exclude_routes} hint="每行填写大写请求方法和精确路径，忽略查询参数，不支持通配符。匹配后跳过排队和入场验证，其他防护仍生效。">
+        <textarea className="input num" rows={2} spellCheck={false} autoCapitalize="off" placeholder="POST /api/mcp" value={w.exclude_routes ?? ''} onChange={(e) => onChange({ exclude_routes: e.target.value })} />
+      </Field>
       <Field label="排队页标题">
         <input className="input" maxLength={120} value={w.custom_title} onChange={(e) => onChange({ custom_title: e.target.value })} />
       </Field>

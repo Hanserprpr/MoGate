@@ -225,6 +225,9 @@ func ValidateSite(site model.Site) error {
 
 func compile(site model.Site, tr http.RoundTripper) (*route, error) {
 	model.NormalizeSite(&site)
+	if err := waitingroom.ValidateExclusions(site.WaitingRoom.ExcludeRoutes); err != nil {
+		return nil, err
+	}
 	// Keep the default pool's headers and timeouts local to "/" as in
 	// the imported config. Never propagate them to OAuth or static files.
 	if site.Web != nil && site.Web.DefaultProxy != nil {

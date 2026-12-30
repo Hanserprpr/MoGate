@@ -52,6 +52,33 @@ func TestRoomChallengeBeforeAdmission(t *testing.T) {
 	}
 }
 
+func TestRoomExactExclusions(t *testing.T) {
+	m, _ := setup(t)
+	site := admittedSite(t, localOrigin(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	site.BotChallenge = model.BotChallengeConfig{Enabled: true, Mode: "pow", Difficulty: 12, TTLSec: 600}
+	site.WaitingRoom.ExcludeRoutes = "POST /api/mcp\nGET /.well-known/oauth-protected-resource/api/mcp"
+	load(t, m, site)
+	for _, path := range []string{"/api/mcp", "/api/mcp?transport=http"} {
+		h, _ := fetchPath(t, site, "POST", path, 401)
+		if strings.Contains(h.Get("Set-Cookie"), "__mogate_wr_") {
+			t.Fatal("excluded route issued a room cookie")
+		}
+	}
+	fetchPath(t, site, "GET", "/.well-known/oauth-protected-resource/api/mcp", 401)
+	fetchPath(t, site, "GET", "/api/mcp", 429)
+	for _, path := range []string{"/api/mcp/", "/api/mcp2", "/api/mcp/test", "/api/MCP", "/api/%6dcp"} {
+		fetchPath(t, site, "POST", path, 429)
+	}
+	if stats := m.WaitingRoomStats(site); stats.ActiveUsers != 0 || stats.QueuedUsers != 0 {
+		t.Fatal(stats)
+	}
+	site.BotChallenge.AlwaysOn = true
+	load(t, m, site)
+	fetchPath(t, site, "POST", "/api/mcp", 429)
+}
+
 func TestRoomChallengeBrowser(t *testing.T) {
 	if os.Getenv("MOGATE_PLAYWRIGHT") == "" {
 		t.Skip("optional browser test requires MOGATE_PLAYWRIGHT")
@@ -64,6 +91,8 @@ func TestRoomChallengeBrowser(t *testing.T) {
 		}
 		pages.Add(1)
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Cache-Control", "private, no-store")
+		w.Header().Set("Content-Security-Policy", "base-uri 'self'; script-src 'nonce-DiscourseTest12345' 'strict-dynamic' 'wasm-unsafe-eval'; connect-src 'self'")
 		io.WriteString(w, `<!doctype html><html><head><link rel="icon" href="data:,"></head><body><textarea></textarea></body></html>`)
 	}))
 	site.Domains = []string{"127.0.0.1"}

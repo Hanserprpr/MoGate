@@ -1,8 +1,10 @@
 package waitingroom
 
 import (
+	"fmt"
 	"net/http"
 	"path"
+	"regexp"
 	"strings"
 
 	"mogate/internal/engine/challenge"
@@ -13,7 +15,40 @@ import (
 // endpoint looks up an existing ticket independently of the configured path.
 func ProtectedRequest(req *http.Request, site model.Site) bool {
 	return roomEnabled(site) && !challenge.RobotsRead(req) && req.URL.Path != StatusPath && req.URL.Path != HeartbeatPath && req.URL.Path != PresenceScriptPath &&
-		matches(site.WaitingRoom.PathPattern, req.URL.Path) && !staticAsset(req)
+		matches(site.WaitingRoom.PathPattern, req.URL.Path) && !excluded(req, site.WaitingRoom.ExcludeRoutes) && !staticAsset(req)
+}
+
+var exactRoute = regexp.MustCompile(`^(GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS) (/[A-Za-z0-9_./~-]+)$`)
+
+// ValidateExclusions runs when the site is compiled, never on the request path.
+func ValidateExclusions(routes string) error {
+	if len(routes) > 8192 {
+		return fmt.Errorf("等候室排除项最多 8192 字节")
+	}
+	for i, line := range strings.Split(routes, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		m := exactRoute.FindStringSubmatch(line)
+		if m == nil || len(m[2]) > 512 || path.Clean(m[2]) != m[2] || strings.HasPrefix(m[2], "/__mogate") {
+			return fmt.Errorf("等候室排除项第 %d 行无效，请填写请求方法和精确路径，例如 POST /api/mcp", i+1)
+		}
+	}
+	return nil
+}
+
+func excluded(req *http.Request, routes string) bool {
+	if routes == "" || req.URL.RawPath != "" {
+		return false
+	}
+	for line := range strings.SplitSeq(routes, "\n") {
+		method, p, ok := strings.Cut(strings.TrimSpace(line), " ")
+		if ok && method == req.Method && p == req.URL.Path {
+			return true
+		}
+	}
+	return false
 }
 
 // ProtectedDocument identifies a candidate for instrumentation. The response
