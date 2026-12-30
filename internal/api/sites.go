@@ -481,12 +481,18 @@ func (s *Server) accessLogs(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	window := model.LogWindow{Cursor: q.Get("cursor"), Country: strings.ToUpper(q.Get("country")), Method: q.Get("method"), EventID: q.Get("event_id")}
+	window := model.LogWindow{DetailID: q.Get("detail_id"), Cursor: q.Get("cursor"), Country: strings.ToUpper(q.Get("country")), Method: q.Get("method"), EventID: q.Get("event_id")}
 	if !start.IsZero() {
 		window.Start = start.UnixNano()
 	}
 	if !end.IsZero() {
 		window.End = end.UnixNano()
+	}
+	if q.Has("detail_id") {
+		if window.DetailID == "" || q.Get("q") != "" || status != 0 || q.Has("limit") && limit != 1 {
+			return nil, bad("请提供单条访问记录的位置与请求 ID")
+		}
+		limit = 1
 	}
 	if !proxy.ValidLogWindow(window) {
 		return nil, bad("无效的访问日志筛选或分页位置")

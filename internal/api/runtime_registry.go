@@ -189,6 +189,10 @@ func (s *Server) remoteRuntime(site model.Site, q model.FleetRuntimeQuery, refre
 			meta.Message = "节点不支持访问日志分页和高级筛选，请先升级节点。"
 			return view, nil
 		}
+		// A completed detail does not occupy a query slot while browsing other rows.
+		if k.DetailID != "" {
+			delete(reg.entries, k)
+		}
 		return remoteLogView{Remote: meta, AccessPage: res.Logs}, nil
 	}
 	view.runtimeMetrics = res.Metrics

@@ -26,6 +26,7 @@ import (
 )
 
 type AccessEntry struct {
+	DetailCursor   string `json:"detail_cursor,omitempty"`
 	EventID        string `json:"event_id,omitempty"`
 	Country        string `json:"country,omitempty"`
 	path, originID string
@@ -465,10 +466,18 @@ func (m *Manager) RemoteAccessLogs(ctx context.Context, dataDir, siteID, query s
 	return m.readAccessLogs(ctx, dataDir, siteID, query, status, limit, true, window...)
 }
 
-func (e *AccessEntry) RedactRemote() {
+// Both sides of the fleet transport enforce list vs single-record disclosure.
+// A detail never carries the custom line or URL parameters.
+func (e *AccessEntry) RedactRemote(detailID string) {
 	e.URI, _, _ = strings.Cut(e.URI, "?")
 	e.Origin, _, _ = strings.Cut(e.Origin, "?")
-	e.Line, e.UserAgent = "", ""
+	e.Line = ""
+	if detailID == "" || detailID != e.ID {
+		e.UserAgent = ""
+	} else {
+		e.UserAgent = clip(e.UserAgent, 512)
+	}
+
 }
 
 func (m *Manager) readAccessLogs(ctx context.Context, dataDir, siteID, query string, status, limit int, remote bool, windows ...model.LogWindow) (AccessPage, error) {
@@ -507,6 +516,11 @@ func (m *Manager) readAccessLogs(ctx context.Context, dataDir, siteID, query str
 	}
 	query = strings.ToLower(query)
 	budget := int64(8 << 20)
+	// A row cursor ends exactly at the requested JSON record, even after appends.
+	// Never fall back to a neighbouring row or rescan history for a stale cursor.
+	if window.DetailID != "" {
+		budget = 256 << 10
+	}
 
 	// The cursor is a position within a segment, never a user-provided path.
 	// Appends and rotation do not shift the next page. Re-read the boundary
@@ -548,6 +562,26 @@ func (m *Manager) readAccessLogs(ctx context.Context, dataDir, siteID, query str
 			return page, err
 		}
 		budget -= int64(len(buf))
+		if window.DetailID != "" {
+			end := bytes.LastIndexByte(buf, '\n')
+			if end < 0 && start != 0 {
+				return page, nil
+			}
+			var e AccessEntry
+			if json.Unmarshal(buf[end+1:], &e) != nil || e.ID != window.DetailID {
+				return page, nil
+			}
+			if remote {
+				e.RedactRemote(window.DetailID)
+			}
+			if e.IP != "" {
+				e.Country, _ = geoip.Lookup(e.IP)
+			} else {
+				e.Country = "ZZ"
+			}
+			page.Items = append(page.Items, e)
+			return page, nil
+		}
 		cursor := func(pos int64) string { return filepath.Base(path) + ":" + strconv.FormatInt(pos, 10) }
 		for len(buf) > 0 {
 			if err := ctx.Err(); err != nil {
@@ -577,7 +611,7 @@ func (m *Manager) readAccessLogs(ctx context.Context, dataDir, siteID, query str
 				continue
 			}
 			if remote {
-				e.RedactRemote()
+				e.RedactRemote("")
 			}
 			if window.Start != 0 && e.Time.UnixNano() < window.Start || window.End != 0 && e.Time.UnixNano() > window.End ||
 				window.Method != "" && window.Method != e.Method || window.EventID != "" && window.EventID != e.EventID {
@@ -599,6 +633,9 @@ func (m *Manager) readAccessLogs(ctx context.Context, dataDir, siteID, query str
 				page.Limited = true
 				return page, nil
 			}
+			if remote && e.ID != "" {
+				e.DetailCursor = cursor(before)
+			}
 			page.cursors = append(page.cursors, cursor(before))
 			page.Items = append(page.Items, e)
 		}
@@ -611,7 +648,12 @@ func (m *Manager) readAccessLogs(ctx context.Context, dataDir, siteID, query str
 	return page, nil
 }
 
+var requestIDPattern = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,128}$`)
+
 func ValidLogWindow(w model.LogWindow) bool {
+	if w.DetailID != "" && (!requestIDPattern.MatchString(w.DetailID) || w.Cursor == "" || w.Country != "" || w.Method != "" || w.EventID != "" || w.Start != 0 || w.End != 0) {
+		return false
+	}
 	if len(w.Country) > 16 || len(w.Method) > 64 || len(w.EventID) > 256 || w.Start != 0 && w.End != 0 && w.Start > w.End {
 		return false
 	}
@@ -620,7 +662,7 @@ func ValidLogWindow(w model.LogWindow) bool {
 	}
 	name, pos, _ := strings.Cut(w.Cursor, ":")
 	n, err := strconv.ParseInt(pos, 10, 64)
-	return segmentName.MatchString(name) && err == nil && n >= -1 && len(pos) <= 20
+	return segmentName.MatchString(name) && err == nil && n >= -1 && (w.DetailID == "" || n > 0) && len(pos) <= 20
 }
 
 // Preserve a continuation when a remote report hits its byte budget.

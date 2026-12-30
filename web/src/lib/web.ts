@@ -132,6 +132,7 @@ export interface SiteRuntime {
 }
 
 export interface AccessEntry {
+  detail_cursor?: string
   event_id?: string
   country?: string
   time: string

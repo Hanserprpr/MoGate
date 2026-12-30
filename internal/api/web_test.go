@@ -247,6 +247,47 @@ func TestGatewayFleetScopeAndRuntime(t *testing.T) {
 			t.Fatal("replayed log query")
 		}
 	}
+	// Lists cannot leak the UA. Only the selected ID and row position may
+	// return it, and even then the node must omit query parameters and lines.
+	row := remote["items"].([]any)[0].(map[string]any)
+	if row["user_agent"] != nil || row["detail_cursor"] == nil || row["ip"] != "127.0.0.1" {
+		t.Fatal(row)
+	}
+	detail := fmt.Sprintf("%s/access-logs?detail_id=%s&cursor=%s", endpoint, row["id"], row["detail_cursor"])
+	hub.call("GET", detail+"&limit=2", "", 400)
+	hub.call("GET", endpoint+"/access-logs?detail_id=req-1", "", 400)
+	hub.call("GET", detail+"&node_id="+other.NodeID, "", 400)
+	if x := hub.call("GET", detail, "", 200); x["remote"].(map[string]any)["state"] != "pending" {
+		t.Fatal(x)
+	}
+	for _, q := range heartbeat(hub, peer, hb).RuntimeQueries {
+		if !q.Logs {
+			continue
+		}
+		if q.Limit != 1 || q.DetailID != row["id"] || q.Cursor != row["detail_cursor"] {
+			t.Fatal(q)
+		}
+		report, err := agent.s.FleetRuntimeReport(t.Context(), q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := report.(runtimeReport)
+		if len(out.Logs.Items) != 1 || out.Logs.Items[0].UserAgent == "" || strings.Contains(out.Logs.Items[0].URI, "?") {
+			t.Fatal(out.Logs)
+		}
+		item := &out.Logs.Items[0]
+		item.ID = "wrong"
+		fleetCall[any](hub, peer, "POST", "/fleet/runtime", out, 400)
+		item.ID = q.DetailID
+		item.URI += "?private=1"
+		item.Line = "private"
+		fleetCall[any](hub, peer, "POST", "/fleet/runtime", out, 200)
+	}
+	result := hub.call("GET", detail, "", 200)
+	got := result["items"].([]any)[0].(map[string]any)
+	if got["id"] != row["id"] || got["ip"] != row["ip"] || got["user_agent"] != "Go-http-client/1.1" || strings.Contains(fmt.Sprint(result), "private") {
+		t.Fatal(result)
+	}
 	// Query matching also uses sanitized values.
 	hub.call("GET", endpoint+"/access-logs?q=q%3D1", "", 200)
 	for _, q := range heartbeat(hub, peer, hb).RuntimeQueries {

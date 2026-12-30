@@ -128,7 +128,10 @@ func (s *Server) receiveRuntime(r *http.Request, node model.FleetNode) (any, err
 				return nil, bad("too many access records")
 			}
 			for i := range page.Items {
-				page.Items[i].RedactRemote()
+				if k.DetailID != "" && page.Items[i].ID != k.DetailID {
+					return nil, bad("access record mismatch")
+				}
+				page.Items[i].RedactRemote(k.DetailID)
 			}
 		}
 		e.requestID = ""

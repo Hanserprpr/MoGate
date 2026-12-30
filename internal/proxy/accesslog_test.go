@@ -133,6 +133,30 @@ func TestAccessWindowPagination(t *testing.T) {
 		t.Fatal(first, err)
 	}
 	appendRow("e")
+	for _, e := range first.Items {
+		if e.DetailCursor == "" || e.UserAgent != "" || e.Line != "" {
+			t.Fatal(e)
+		}
+		w := model.LogWindow{DetailID: e.ID, Cursor: e.DetailCursor}
+		detail, err := m.RemoteAccessLogs(t.Context(), dir, "site", "", 0, 1, w)
+		if err != nil || len(detail.Items) != 1 {
+			t.Fatal(detail, err)
+		}
+		row := detail.Items[0]
+		if row.ID != e.ID || row.IP != "127.0.0.1" || row.UserAgent != "sample" || row.URI != "/path" || row.Line != "" {
+			t.Fatal(row)
+		}
+		w.DetailID = "other"
+		mismatch, err := m.RemoteAccessLogs(t.Context(), dir, "site", "", 0, 1, w)
+		if err != nil || len(mismatch.Items) != 0 {
+			t.Fatal(mismatch, err)
+		}
+	}
+	for _, w := range []model.LogWindow{{DetailID: "req-1"}, {DetailID: "req-1", Cursor: "../outside:10"}, {DetailID: "req-1", Cursor: first.Items[0].DetailCursor, Method: "GET"}, {DetailID: "bad id", Cursor: first.Items[0].DetailCursor}} {
+		if ValidLogWindow(w) {
+			t.Fatal("invalid detail accepted", w)
+		}
+	}
 	w.Cursor = first.Next
 	second, err := m.AccessLogs(t.Context(), dir, "site", "", 0, 2, w)
 	if err != nil || len(second.Items) != 2 || second.Items[0].ID != "b" || second.Items[1].ID != "a" || second.Next != "" {

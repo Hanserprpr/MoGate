@@ -1,5 +1,5 @@
 import { Link } from 'react-router-dom'
-import { countryName } from '../lib/meta'
+import { LogRow } from './AccessLogRow'
 import { saveLines } from '../lib/logs'
 import { Select } from './Select'
 import { Download, RefreshCw, Search, Trash2 } from 'lucide-react'
@@ -7,44 +7,16 @@ import { useEffect, useState } from 'react'
 import { WriteOnly } from '../lib/access'
 import { api, errorText, qs } from '../lib/api'
 import { dateTime, dec1, int } from '../lib/format'
-import { elapsed, statusLabel } from '../lib/timing'
 import { useAction, useQuery } from '../lib/hooks'
 import type { Site } from '../lib/types'
-import type { AccessEntry, AccessPage, RemoteRuntime, SiteRuntime } from '../lib/web'
+import type { AccessPage, RemoteRuntime, SiteRuntime } from '../lib/web'
 import { NodeStatus, remoteNotice, RuntimeStatus } from './RuntimeStatus'
 import { useFleet } from './Layout'
 import { Dialog } from './Dialog'
 import { confirmAction } from './Feedback'
-import { Async, Badge, Button, Field, IconButton } from './ui'
+import { Async, Button, Field, IconButton } from './ui'
 
 const bytes = (size: number) => size < 1024 ? size + ' B' : size < 1048576 ? dec1(size / 1024) + ' KiB' : dec1(size / 1048576) + ' MiB'
-
-export function LogRow({ entry: e }: { entry: AccessEntry }) {
-  return (
-    <li className="border-b border-line py-3 text-[13px] last:border-b-0">
-      <details>
-        <summary className="cursor-pointer">
-          <span className="mr-2 text-xs text-ink-2">{dateTime(e.time)}</span>
-          <Badge tone={e.status >= 500 || e.blocked ? 'danger' : e.status >= 400 ? 'warn' : 'accent'} mono>{e.status} {statusLabel(e.status)}</Badge>
-          <span className="ml-2 num">{e.method}</span>
-          <span className="ml-2 text-xs text-ink-2">{elapsed(e.duration_ms, 1)} · {bytes(e.sent)}</span>
-          {e.ip && <span className="ml-2 break-all text-xs text-ink-2">{e.ip} {e.country && countryName(e.country)}</span>}
-          {e.cache && <span className="ml-2"><Badge>{e.cache}</Badge></span>}
-          <code className="mt-1 block [overflow-wrap:anywhere]">{e.host}{e.uri}</code>
-        </summary>
-        <div className="mt-2 space-y-1 rounded-control bg-subtle p-3 text-ink-2 [overflow-wrap:anywhere]">
-          <div>{!e.ip && '来源未记录 · '}{e.protocol} · 接收 {bytes(e.received)}</div>
-          {e.origin && <div>上游 {e.origin} · {elapsed(e.origin_ms, 1)} · 尝试 {e.attempts ?? 1} 次</div>}
-          {e.blocked && <Badge tone="danger">已拦截</Badge>}
-          <div>请求 ID <code>{e.id}</code></div>
-          {e.event_id && <Link className="text-accent-text underline" to={'/events' + qs({event:e.event_id})}>查看关联攻击事件</Link>}
-          {e.user_agent && <div>{e.user_agent}</div>}
-          {e.line && <code className="block whitespace-pre-wrap">{e.line}</code>}
-        </div>
-      </details>
-    </li>
-  )
-}
 
 type Filters = { q: string; status: string }
 
@@ -130,7 +102,7 @@ function LogList({ site, remote, nodeId }: { site: Site; remote?: RemoteRuntime;
           </p>
           {(logs.dropped > 0 || logs.write_errors > 0) && <p className="text-xs text-warn-text" role="alert">服务节点日志队列已丢弃 {int(logs.dropped)} 条，写入失败 {int(logs.write_errors)} 次。</p>}
           {!rows.length && <p className="py-4 text-center text-sm text-ink-2">暂无匹配的访问记录</p>}
-          <ul>{rows.map((entry, i) => <LogRow entry={entry} key={entry.id + i} />)}</ul>
+          <ul>{rows.map((entry, i) => <LogRow siteId={site.id} siteName={site.name} remote={logs.remote} entry={entry} key={entry.id + i} />)}</ul>
         </>
       )}
     </section>

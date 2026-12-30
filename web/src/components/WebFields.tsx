@@ -342,7 +342,7 @@ export function WebFields({ value, patch, error }: GroupProps<WebConfig> & { err
                 <Amount label="保留天数" max={365} placeholder="默认 7" value={log.keep_days} onChange={(keep_days) => patch({ access_log: { ...log, keep_days } })} />
                 <Amount label="最多保留份数" max={100} placeholder="默认 14" value={log.keep_files} onChange={(keep_files) => patch({ access_log: { ...log, keep_files } })} />
               </div>
-              <Field label="自定义日志格式" hint="留空仅记录 JSON。支持 $time_iso8601、$request_id、$upstream_addr、$upstream_response_time 等。">
+              <Field label="自定义日志格式" hint="留空仅记录 JSON。使用 $remote_addr 记录 IP，$http_user_agent 记录 UA。$uri 只记录路径，$request_uri 包含查询参数。">
                 <input className="input num" placeholder={'$remote_addr "$request" $status $body_bytes_sent $request_time'} value={log.format ?? ''} onChange={(e) => patch({ access_log: { ...log, format: e.target.value } })} />
               </Field>
               {log.format && <Switch showLabel label="结构化日志也省略模板未使用的访客 IP、查询参数和用户代理" checked={!!log.limit_client_fields} onChange={(limit_client_fields) => patch({ access_log: { ...log, limit_client_fields } })} />}

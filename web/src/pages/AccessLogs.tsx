@@ -4,7 +4,7 @@ import { Link, useSearchParams } from 'react-router-dom'
 import { useFleet } from '../components/Layout'
 import { remoteNotice } from '../components/RuntimeStatus'
 import { Select } from '../components/Select'
-import { LogRow } from '../components/SiteRuntime'
+import { LogRow } from '../components/AccessLogRow'
 import { useSites } from '../components/SiteSelect'
 import { Async, Badge, Button, Empty, Field, SkeletonRows } from '../components/ui'
 import { api, errorText, qs } from '../lib/api'
@@ -135,7 +135,7 @@ function Results({ query, onBusy }: { query: Query; onBusy: (busy: boolean) => v
                 )}
                 <ul className="max-h-[55vh] overflow-auto">
                   {page.items?.map((e) => (
-                    <LogRow entry={e} key={e.id} />
+                    <LogRow siteId={t.site} siteName={t.name} remote={page.remote} entry={e} key={e.id} />
                   ))}
                 </ul>
                 {page.limited && !page.next_cursor && (
