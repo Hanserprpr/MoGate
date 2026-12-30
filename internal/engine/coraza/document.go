@@ -68,7 +68,7 @@ func (a *Adapter) SetDocumentChecks(checks DocumentChecks) {
 // An upgrade requires checking those assumptions before re-enabling it.
 const documentCRS = "OWASP_CRS/4.25.0"
 
-func (verify *DocumentChecks) review(tx types.Transaction, site model.Site, r *http.Request, body []byte) bool {
+func (verify *DocumentChecks) review(tx types.Transaction, site model.Site, r *http.Request, body []byte, jsonNamesAllowed bool) bool {
 	if verify.Verify == nil || !site.Engines.Semantic || r.URL == nil || r.URL.Path == "" || r.URL.RawPath != "" ||
 		r.URL.Opaque != "" || r.URL.RequestURI() != r.URL.Path || r.URL.RawQuery != "" ||
 		r.RequestURI != "" && r.RequestURI != r.URL.Path ||
@@ -118,20 +118,20 @@ func (verify *DocumentChecks) review(tx types.Transaction, site model.Site, r *h
 			return false
 		}
 	}
-	if !display && !site.MergedPlain && !site.CRSOverride.Enabled &&
-		(verify.JSONNames != nil || verify.Program != nil) &&
+	if !display && !site.MergedPlain &&
+		(verify.JSONNames != nil && jsonNamesAllowed || verify.Program != nil && !site.CRSOverride.Enabled) &&
 		v.RequestBodyProcessor().Get() == "JSON" && documentCarrier(ct, body, v) {
 		clone := func() *http.Request {
 			request := r.Clone(r.Context())
 			request.Body = io.NopCloser(bytes.NewReader(body))
 			return request
 		}
-		if verify.JSONNames != nil {
+		if verify.JSONNames != nil && jsonNamesAllowed {
 			if names := projectedNames(tx.ID(), rules, v); len(names) > 0 {
 				return verify.JSONNames(site, clone(), names)
 			}
 		}
-		if verify.Program != nil && len(site.SemanticEditors) == 0 {
+		if verify.Program != nil && !site.CRSOverride.Enabled && len(site.SemanticEditors) == 0 {
 			if args, key, capture := programEvidence(tx.ID(), rules, v); args != nil {
 				return verify.Program(site, clone(), args, key, capture)
 			}

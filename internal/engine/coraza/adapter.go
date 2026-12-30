@@ -316,7 +316,7 @@ func (s *state) inspect(verify *fpVerifier, document *DocumentChecks, rules *com
 		// A document cannot explain a header interruption, a partial write,
 		// or an incomplete transaction. Only the phase-2 score can qualify.
 		if err == nil && document != nil && in.RuleID == 949110 && in.Status == http.StatusForbidden &&
-			(document.review(tx, site, r, body.data) || document.reviewUnicode(tx, site, r, body.data)) {
+			(document.review(tx, site, r, body.data, rules.jsonNamesReview) || document.reviewUnicode(tx, site, r, body.data)) {
 			return model.Verdict{}
 		}
 		return rules.limits.verdict(tx, in, except, verify, site, r, body.data)
