@@ -44,7 +44,7 @@ func (r *route) inspectResponse(resp *http.Response) error {
 	if err != nil || mark == "blocked" || mark == "blocked-strict" {
 		return err
 	}
-	if state != nil && state.presence {
+	if state != nil && (state.presence || state.prompt) {
 		cfg := r.site.DynamicEncrypt
 		if err := insertPresence(resp, state, cfg.Enabled && cfg.EncryptHTML); err != nil {
 			return err

@@ -4,6 +4,7 @@ import "time"
 
 // RequestTiming records a single request. A missing phase is not a zero-duration measurement.
 type RequestTiming struct {
+	AI                          AISample
 	Total, WAF, Origin          time.Duration
 	WAFMeasured, OriginMeasured bool
 	Kind                        string
@@ -13,19 +14,21 @@ type RequestTiming struct {
 // TimingBucket is a sparse, mergeable snapshot, not a list of request details.
 // The totals exclude old samples whose traffic counter had no timing breakdown.
 type TimingBucket struct {
-	Normal         int64            `json:"normal"`
-	NormalNS       int64            `json:"normal_ns"`
-	WAFSamples     int64            `json:"waf_samples,omitempty"`
-	WAFNS          int64            `json:"waf_ns,omitempty"`
-	OriginSamples  int64            `json:"origin_samples,omitempty"`
-	OriginNS       int64            `json:"origin_ns,omitempty"`
-	WebSocket      int64            `json:"websocket,omitempty"`
-	SSE            int64            `json:"sse,omitempty"`
-	LongPoll       int64            `json:"long_poll,omitempty"`
-	LongNS         int64            `json:"long_ns,omitempty"`
-	ClientClosed   int64            `json:"client_closed,omitempty"`
-	GatewayTimeout int64            `json:"gateway_timeout,omitempty"`
-	Histogram      map[uint16]int64 `json:"histogram,omitempty"`
+	AIObserved     int64               `json:"ai_observed,omitempty"`
+	AI             map[string]AICounts `json:"ai,omitempty"`
+	Normal         int64               `json:"normal"`
+	NormalNS       int64               `json:"normal_ns"`
+	WAFSamples     int64               `json:"waf_samples,omitempty"`
+	WAFNS          int64               `json:"waf_ns,omitempty"`
+	OriginSamples  int64               `json:"origin_samples,omitempty"`
+	OriginNS       int64               `json:"origin_ns,omitempty"`
+	WebSocket      int64               `json:"websocket,omitempty"`
+	SSE            int64               `json:"sse,omitempty"`
+	LongPoll       int64               `json:"long_poll,omitempty"`
+	LongNS         int64               `json:"long_ns,omitempty"`
+	ClientClosed   int64               `json:"client_closed,omitempty"`
+	GatewayTimeout int64               `json:"gateway_timeout,omitempty"`
+	Histogram      map[uint16]int64    `json:"histogram,omitempty"`
 }
 
 type TimingSummary struct {

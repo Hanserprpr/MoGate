@@ -72,13 +72,25 @@ func captchaPath(answer string) string {
 	return path.String()
 }
 
-func RenderCaptcha(w http.ResponseWriter, r *http.Request, site model.Site, ip, eventID, pageTheme string) {
+func captchaAnswer() (string, error) {
 	number, err := rand.Int(rand.Reader, big.NewInt(1_000_000))
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%06d", number.Int64()), nil
+}
+
+func captchaNoise() [4]int {
+	return [4]int{visual.IntN(44) + 6, visual.IntN(44) + 6, visual.IntN(44) + 6, visual.IntN(44) + 6}
+}
+
+func RenderCaptcha(w http.ResponseWriter, r *http.Request, site model.Site, ip, eventID, pageTheme string) {
+	answer, err := captchaAnswer()
 	if err != nil {
 		http.Error(w, "challenge unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	renderCaptcha(w, r, site, ip, eventID, pageTheme, fmt.Sprintf("%06d", number.Int64()))
+	renderCaptcha(w, r, site, ip, eventID, pageTheme, answer)
 }
 
 func renderCaptcha(w http.ResponseWriter, r *http.Request, site model.Site, ip, eventID, pageTheme, answer string) {
@@ -103,7 +115,7 @@ func renderCaptcha(w http.ResponseWriter, r *http.Request, site model.Site, ip, 
 		Page: visitor.Page{Theme: pageTheme, Nonce: nonce, Site: name, Badge: "SECURITY CHECK · CAPTCHA",
 			Title: "请完成人机验证", Subtitle: "输入图中的 6 位数字。验证码 5 分钟内有效。"},
 		Token: captchaToken(site, ip, answer, time.Now()), EventID: eventID, VerifyPath: CaptchaVerifyPath,
-		Digits: captchaPath(answer), Noise: [4]int{visual.IntN(44) + 6, visual.IntN(44) + 6, visual.IntN(44) + 6, visual.IntN(44) + 6},
+		Digits: captchaPath(answer), Noise: captchaNoise(),
 		Retry: r.Method == http.MethodGet,
 	})
 }

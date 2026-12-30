@@ -6,24 +6,14 @@
   try {
     if (!globalThis.crypto?.subtle) throw Error("请使用支持 Web Crypto 的浏览器，并通过 HTTPS 访问。");
     if (!navigator.cookieEnabled) throw Error("请允许网站使用 Cookie，然后刷新页面。");
-    const encoder = new TextEncoder(), start = performance.now(), batch = 128;
-    let last = start, attempts = 0, nonce;
-    while (nonce === undefined) {
-      const hashes = await Promise.all(Array.from({length:batch}, (_,i) =>
-        crypto.subtle.digest("SHA-256", encoder.encode(token + ":" + (attempts+i)))));
-      const found = hashes.findIndex(hash => (new DataView(hash).getUint32(0) >>> (32-difficulty)) === 0);
-      if (found >= 0) nonce = attempts + found;
-      attempts += batch;
-      const now = performance.now();
-      if (now-last > 80 || found >= 0) {
-        // The bar estimates the probability of success after N actual attempts.
-        el("work").value = Math.min(.99, 1-Math.exp(-attempts / 2**difficulty));
-        el("percent").textContent = Math.floor(el("work").value * 100) + "%";
-        el("count").textContent = attempts.toLocaleString() + " HASHES";
-        el("rate").textContent = Math.round(attempts*1000/Math.max(1,now-start)).toLocaleString() + " H/s";
-        last = now;
-      }
-    }
+    /*work*/
+    const nonce = await solveWork(token, difficulty, (attempts, elapsed) => {
+      // The bar estimates the probability of success after N actual attempts.
+      el("work").value = Math.min(.99, 1-Math.exp(-attempts / 2**difficulty));
+      el("percent").textContent = Math.floor(el("work").value * 100) + "%";
+      el("count").textContent = attempts.toLocaleString() + " HASHES";
+      el("rate").textContent = Math.round(attempts*1000/Math.max(1,elapsed)).toLocaleString() + " H/s";
+    });
     el("message").textContent = "计算完成，正在核验结果。";
     const response = await fetch("/__mogate_pow/verify", {
       method:"POST", headers:{"Content-Type":"application/json"}, credentials:"same-origin",

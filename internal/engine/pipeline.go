@@ -40,6 +40,8 @@ type stage struct {
 type ruleRef struct{ engine, id string }
 
 type snapshot struct {
+	ccPrompts, customPrompts map[string]bool
+	geoPrompt, crowdPrompt   bool
 	// Non-nil only when emergency mode needs a globally disabled engine.
 	ccOnly, corazaOnly map[string]bool
 	shield             apishield.Shield
@@ -141,6 +143,8 @@ func (p *Pipeline) SetFleetBans(bans []model.FleetBan) error {
 }
 
 // DynamicBans only exports local decisions to avoid feeding shared bans back.
+func (p *Pipeline) VerifiedBot(ua, ip string) bool { return p.vibe.VerifiedBot(ua, ip) }
+
 func (p *Pipeline) DynamicBans() []model.FleetBan { return p.vibe.ActiveBans() }
 
 func (p *Pipeline) SetOnDynamicBan(fn func(model.FleetBan)) { p.vibe.SetOnBan(fn) }
@@ -206,7 +210,21 @@ func compile(policy model.Policy, l *ratelimit.Limiter, b *crowdsec.Bouncer, fee
 			policy.Coraza.Enabled = true
 		}
 	}
+	s.geoPrompt = policy.Geo.Enabled && policy.Geo.Action == "challenge"
+	s.crowdPrompt = policy.CrowdSec.Enabled
+	s.customPrompts = make(map[string]bool)
+	for _, r := range policy.CustomRules {
+		if r.Enabled && r.Action == "challenge" {
+			s.customPrompts[r.SiteID] = true
+		}
+	}
 	if policy.CC.Enabled {
+		s.ccPrompts = make(map[string]bool)
+		for _, r := range policy.CCRules {
+			if r.Enabled && r.Action == "challenge" {
+				s.ccPrompts[r.SiteID] = true
+			}
+		}
 		s.stages = append(s.stages, stage{"cc", cc})
 	}
 	s.stages = append(s.stages, stage{"vibeguard", v})
@@ -443,4 +461,20 @@ func (s *snapshot) configureCluster(c *cluster.Adapter) {
 		out = append(out, d)
 	}
 	s.stages = out
+}
+
+// MayChallenge limits browser instrumentation to enforcing sites with a
+// challenge source. CC and custom challenges do not require always-on mode.
+func (p *Pipeline) MayChallenge(site model.Site) bool {
+	if site.Mode != "protect" {
+		return false
+	}
+	s := p.current.Load()
+	applies := func(ids map[string]bool) bool { return ids[""] || ids["*"] || ids[site.ID] }
+	bots := site.VibeGuard.BotPolicies()
+	return site.BotChallenge.Enabled && site.BotChallenge.AlwaysOn ||
+		site.Engines.CC && (s.ccOnly == nil || s.ccOnly[site.ID]) && applies(s.ccPrompts) ||
+		applies(s.customPrompts) || site.Engines.CrowdSec && s.crowdPrompt ||
+		site.Geo.Enabled && site.Geo.Action == "challenge" || !site.Geo.Enabled && s.geoPrompt ||
+		site.VibeGuard.Enabled && (site.VibeGuard.VerifyBotIP || bots.Search == "challenge" || bots.Training == "challenge" || bots.User == "challenge" || bots.Other == "challenge")
 }

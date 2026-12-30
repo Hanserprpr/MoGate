@@ -52,6 +52,7 @@ type requestState struct {
 	cache          string
 	roomPass       bool
 	presence       bool
+	prompt         bool
 	upstream       string
 	upstreamTime   time.Duration
 	attempts       int
@@ -183,7 +184,7 @@ func (m *Manager) serve(key endpoint, w http.ResponseWriter, r *http.Request) {
 			}
 		}()
 	}
-	presenceRequest := false
+	presenceRequest, admitted := false, false
 	defer func() {
 		if presenceRequest {
 			return // Browser presence traffic is not application traffic.
@@ -194,6 +195,13 @@ func (m *Manager) serve(key endpoint, w http.ResponseWriter, r *http.Request) {
 			timing.Status = status
 			timing.Kind = requestKind(r, status, writer.Header())
 			timing.Origin, timing.OriginMeasured = state.upstreamTime, state.attempts > 0
+			if !selfTest {
+				if bot := model.MatchAIBot(r.UserAgent()); bot != "" {
+					timing.AI = model.AISample{Channel: bot, Verified: site.VibeGuard.Enabled && site.VibeGuard.VerifyBotIP && m.pipeline.VerifiedBot(r.UserAgent(), ip)}
+				} else if admitted && !state.blocked && status == http.StatusOK && (r.Referer() != "" || r.URL.RawQuery != "") {
+					timing.AI = aiLanding(r, writer.Header())
+				}
+			}
 			sink.RecordTiming(site.ID, state.blocked, timing)
 		} else {
 			m.sink.Record(site.ID, state.blocked, timing.Total)
@@ -221,6 +229,14 @@ func (m *Manager) serve(key endpoint, w http.ResponseWriter, r *http.Request) {
 		site.Mode = "protect"
 	}
 	if (site.AuthGate.Enabled || strings.HasPrefix(r.URL.Path, "/__mogate_auth/")) && authgate.Handle(w, r, site, ip, m.settings.Load().PageTheme) {
+		return
+	}
+	switch r.URL.Path {
+	case challenge.BrowserPath:
+		challenge.ServeBrowser(w, r)
+		return
+	case challenge.PromptPath:
+		challenge.ServePrompt(w, r, site, ip)
 		return
 	}
 	if r.URL.Path == challenge.VerifyPath {
@@ -317,8 +333,10 @@ func (m *Manager) serve(key endpoint, w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if !m.rooms.Handle(w, r, site, ip, m.settings.Load().PageTheme) {
+			admitted = true
 			// Decide on the public URL, before any internal rewrite. Neither
 			// the queue page nor a bypassed route reaches this hook as admitted.
+			state.prompt = waitingroom.DocumentNavigation(r) && presenceNavigation(r) && m.pipeline.MayChallenge(site)
 			if waitingroom.ProtectedRequest(r, site) {
 				state.roomPass, writer.roomPass = true, true
 				state.presence = waitingroom.ProtectedDocument(r, site) && presenceNavigation(r)
@@ -396,6 +414,9 @@ func (m *Manager) serve(key endpoint, w http.ResponseWriter, r *http.Request) {
 			event.StatusCode = http.StatusTooManyRequests
 			publish()
 			blockHeaders(w, *m.settings.Load(), event)
+			if r.Header.Get("Sec-Fetch-Dest") != "document" {
+				writer.promptTicket = challenge.Ticket(site, ip, r.Method)
+			}
 			if site.BotChallenge.Mode == "captcha" {
 				challenge.RenderCaptcha(w, r, site, ip, event.ID, m.settings.Load().PageTheme)
 			} else {
@@ -443,6 +464,7 @@ func requestKind(r *http.Request, status int, headers http.Header) string {
 // Unwrap lets ReverseProxy retain ResponseController streaming and upgrade
 // support while logging the actual upstream status for observed requests.
 type statusWriter struct {
+	promptTicket string
 	http.ResponseWriter
 	status     *int
 	client     context.Context
@@ -496,6 +518,11 @@ func (s *statusWriter) WriteHeader(code int) {
 		if s.roomPass {
 			privateRoomHeaders(s.Header())
 		}
+	}
+	// Never allow an origin 429 (or custom response header) to replay a write.
+	s.Header().Del(challenge.TicketHeader)
+	if code == http.StatusTooManyRequests && s.promptTicket != "" {
+		s.Header().Set(challenge.TicketHeader, s.promptTicket)
 	}
 	if s.hideEngine {
 		hideEngineHeaders(s.Header())

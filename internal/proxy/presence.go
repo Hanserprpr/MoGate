@@ -5,6 +5,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -12,10 +13,12 @@ import (
 
 	"golang.org/x/net/html"
 
+	"mogate/internal/engine/challenge"
 	"mogate/internal/engine/waitingroom"
 )
 
 const (
+	promptTag           = `<script src="` + challenge.BrowserPath + `"></script>`
 	presenceTag         = `<script defer src="` + waitingroom.PresenceScriptPath + `"></script>`
 	presencePrefixLimit = 64 << 10
 )
@@ -43,7 +46,7 @@ func presenceNavigation(r *http.Request) bool {
 		h.Get("HX-Request") == "" && h.Get("Turbo-Frame") == "" && !noTransform(h)
 }
 
-func presenceHTML(h http.Header) bool {
+func browserHTML(h http.Header, nonce string) bool {
 	if len(h.Values("Content-Type")) != 1 || h.Get("Content-Range") != "" || h.Get("Content-Disposition") != "" ||
 		strings.EqualFold(h.Get("X-Accel-Buffering"), "no") || noTransform(h) {
 		return false
@@ -58,16 +61,64 @@ func presenceHTML(h http.Header) bool {
 		return false
 	}
 	for _, policy := range h.Values("Content-Security-Policy") {
-		if !presenceAllowed(policy) {
+		if !browserAllowed(policy, nonce) {
 			return false
 		}
 	}
 	return true
 }
 
-// Require both the external script and the same-origin heartbeat to work.
-// Never supply a nonce or change a site's CSP. Unknown source lists fail closed.
-func presenceAllowed(value string) bool {
+// Only reuse an existing response nonce for the fixed gateway script on
+// non-storable pages with a restricted base. Never change the site's CSP.
+var nonceSource = regexp.MustCompile(`^'nonce-([a-zA-Z0-9+/_-]{16,128}={0,2})'$`)
+
+func promptNonce(h http.Header) string {
+	policies := h.Values("Content-Security-Policy")
+	if len(policies) != 1 || strings.Contains(policies[0], ",") {
+		return ""
+	}
+	noStore := false
+	for v := range strings.SplitSeq(strings.Join(h.Values("Cache-Control"), ","), ",") {
+		if strings.EqualFold(strings.TrimSpace(v), "no-store") {
+			noStore = true
+		}
+	}
+	if !noStore {
+		return ""
+	}
+	var nonce string
+	base := false
+	for rule := range strings.SplitSeq(policies[0], ";") {
+		f := strings.Fields(rule)
+		if len(f) < 2 {
+			continue
+		}
+		switch strings.ToLower(f[0]) {
+		case "base-uri":
+			if len(f) != 2 || f[1] != "'none'" && f[1] != "'self'" {
+				return ""
+			}
+			base = true
+		case "script-src":
+			for _, v := range f[1:] {
+				if m := nonceSource.FindStringSubmatch(v); m != nil {
+					if nonce != "" {
+						return ""
+					}
+					nonce = m[1]
+				}
+			}
+		}
+	}
+	if !base {
+		return ""
+	}
+	return nonce
+}
+
+// Unknown source lists fail closed. The waiting-room script still requires
+// ordinary self permission, independently of the challenge helper.
+func browserAllowed(value, nonce string) bool {
 	for policy := range strings.SplitSeq(strings.ToLower(value), ",") {
 		sources := make(map[string][]string)
 		for rule := range strings.SplitSeq(policy, ";") {
@@ -83,11 +134,14 @@ func presenceAllowed(value string) bool {
 				sources[name] = args
 			}
 		}
-		for _, chain := range [][]string{{"script-src-elem", "script-src", "default-src"}, {"connect-src", "default-src"}} {
+		for i, chain := range [][]string{{"script-src-elem", "script-src", "default-src"}, {"connect-src", "default-src"}} {
 			for _, name := range chain {
 				args, ok := sources[name]
 				if !ok {
 					continue
+				}
+				if i == 0 && nonce != "" && slices.Contains(args, "'nonce-"+strings.ToLower(nonce)+"'") {
+					break
 				}
 				if slices.Contains(args, "'strict-dynamic'") || !(slices.Contains(args, "'self'") || slices.Contains(args, "*")) {
 					return false
@@ -99,20 +153,33 @@ func presenceAllowed(value string) bool {
 	return true
 }
 
-func canInsertPresence(resp *http.Response, s *requestState) bool {
+func (s *requestState) browserTags(resp *http.Response) string {
+	nonce := ""
+	if s.prompt {
+		nonce = promptNonce(resp.Header)
+	}
 	if resp.StatusCode != http.StatusOK || resp.Body == nil || resp.ContentLength == 0 || len(resp.Trailer) != 0 ||
-		s.blocked || !presenceHTML(resp.Header) {
-		return false
+		s.blocked || !browserHTML(resp.Header, nonce) {
+		return ""
 	}
 	if s.policy != nil {
 		if rules := s.policy.ResponseHeaders; len(rules) != 0 {
 			final := resp.Header.Clone()
-			if s.headers(final, nil, rules) != nil || !presenceHTML(final) {
-				return false
+			if s.headers(final, nil, rules) != nil || !browserHTML(final, nonce) || nonce != "" && nonce != promptNonce(final) {
+				return ""
 			}
 		}
 	}
-	return true
+	if nonce != "" {
+		return `<script nonce="` + nonce + `" src="` + challenge.BrowserPath + `"></script>`
+	}
+	if !s.prompt {
+		return presenceTag
+	}
+	if s.presence {
+		return promptTag + presenceTag
+	}
+	return promptTag
 }
 
 func (s *requestState) unbuffered() bool {
@@ -123,29 +190,40 @@ func (s *requestState) unbuffered() bool {
 // Reuse that buffer on immediate-flush routes without reading any extra bytes
 // from an origin stream or opting excluded paths into buffering.
 func presenceInProtectedHTML(resp *http.Response, payload []byte) []byte {
-	if resp.Request == nil || len(payload) > protectLimit-len(presenceTag) {
+	if resp.Request == nil {
 		return payload
 	}
 	s, _ := resp.Request.Context().Value(requestKey{}).(*requestState)
-	if s == nil || !s.presence || !s.unbuffered() || !canInsertPresence(resp, s) {
+	if s == nil || (!s.presence && !s.prompt) || !s.unbuffered() {
 		return payload
 	}
-	offset, err := presencePosition(bytes.NewReader(payload))
+	tags := s.browserTags(resp)
+	if tags == "" {
+		return payload
+	}
+	if len(payload) > protectLimit-len(tags) {
+		return payload
+	}
+	offset, err := browserPosition(bytes.NewReader(payload), s.prompt)
 	if err != nil || offset < 0 {
 		return payload
 	}
-	return slices.Insert(payload, offset, []byte(presenceTag)...)
+	return slices.Insert(payload, offset, []byte(tags)...)
 }
 
 func insertPresence(resp *http.Response, s *requestState, encryptHTML bool) error {
-	if s.unbuffered() || !canInsertPresence(resp, s) {
+	if s.unbuffered() {
 		return nil
 	}
 
 	encoding := strings.TrimSpace(strings.Join(resp.Header.Values("Content-Encoding"), ","))
 	// Don't grow a document beyond the dynamic protection input limit and
 	// accidentally expose plaintext. Measure chunked bodies if needed.
-	const maxEncrypted = protectLimit - len(presenceTag)
+	tags := s.browserTags(resp)
+	if tags == "" {
+		return nil
+	}
+	maxEncrypted := protectLimit - len(tags)
 	if encryptHTML && resp.ContentLength > int64(maxEncrypted) {
 		return nil
 	}
@@ -156,11 +234,11 @@ func insertPresence(resp *http.Response, s *requestState, encryptHTML bool) erro
 		if err != nil || len(payload) == 0 || encryptHTML && len(payload) > maxEncrypted {
 			return err
 		}
-		offset, err := presencePosition(bytes.NewReader(payload))
+		offset, err := browserPosition(bytes.NewReader(payload), s.prompt)
 		if err != nil || offset < 0 || !utf8.Valid(payload) {
 			return err
 		}
-		replacePayload(resp, string(payload[:offset])+presenceTag+string(payload[offset:]))
+		replacePayload(resp, string(payload[:offset])+tags+string(payload[offset:]))
 		return nil
 	}
 
@@ -168,7 +246,7 @@ func insertPresence(resp *http.Response, s *requestState, encryptHTML bool) erro
 	// continue streaming from the original body with its original closer.
 	body := resp.Body
 	var prefix bytes.Buffer
-	offset, err := presencePosition(io.TeeReader(body, &prefix))
+	offset, err := browserPosition(io.TeeReader(body, &prefix), s.prompt)
 	if err != nil {
 		return err
 	}
@@ -177,9 +255,9 @@ func insertPresence(resp *http.Response, s *requestState, encryptHTML bool) erro
 		resp.Body = replay{io.MultiReader(bytes.NewReader(data), body), body}
 		return nil
 	}
-	resp.Body = replay{io.MultiReader(bytes.NewReader(data[:offset]), strings.NewReader(presenceTag), bytes.NewReader(data[offset:]), body), body}
+	resp.Body = replay{io.MultiReader(bytes.NewReader(data[:offset]), strings.NewReader(tags), bytes.NewReader(data[offset:]), body), body}
 	if resp.ContentLength >= 0 {
-		resp.ContentLength += int64(len(presenceTag))
+		resp.ContentLength += int64(len(tags))
 		resp.Header.Set("Content-Length", strconv.FormatInt(resp.ContentLength, 10))
 	} else {
 		resp.Header.Del("Content-Length")
@@ -192,7 +270,10 @@ func insertPresence(resp *http.Response, s *requestState, encryptHTML bool) erro
 
 // Use token boundaries, not a substring search: comments and inline scripts
 // often contain literal </head> text. Leave fragments and long heads intact.
-func presencePosition(src io.Reader) (int, error) {
+func browserPosition(src io.Reader, prompt bool) (int, error) {
+	// Install before the application captures fetch/XHR. Still scan the rest
+	// of the head for a restrictive CSP, foreign base or duplicate tag.
+	firstScript := -1
 	z := html.NewTokenizer(io.LimitReader(src, presencePrefixLimit))
 	offset := 0
 	for {
@@ -207,19 +288,28 @@ func presencePosition(src io.Reader) (int, error) {
 			return -1, nil
 		case html.EndTagToken:
 			if name, _ := z.TagName(); string(name) == "head" {
+				if firstScript >= 0 {
+					return firstScript, nil
+				}
 				return start, nil
 			}
 		case html.StartTagToken, html.SelfClosingTagToken:
 			token := z.Token()
 			switch token.Data {
 			case "body":
+				if firstScript >= 0 {
+					return firstScript, nil
+				}
 				return offset, nil
 			case "base", "meta", "script":
+				if prompt && token.Data == "script" && firstScript < 0 {
+					firstScript = start
+				}
 				var equiv, content string
 				for _, attr := range token.Attr {
 					switch attr.Key {
 					case "src":
-						if token.Data == "script" && attr.Val == waitingroom.PresenceScriptPath {
+						if token.Data == "script" && (attr.Val == waitingroom.PresenceScriptPath || attr.Val == challenge.BrowserPath) {
 							return -1, nil
 						}
 					case "href":
@@ -234,7 +324,7 @@ func presencePosition(src io.Reader) (int, error) {
 						content = attr.Val
 					}
 				}
-				if token.Data == "meta" && strings.EqualFold(equiv, "Content-Security-Policy") && !presenceAllowed(content) {
+				if token.Data == "meta" && strings.EqualFold(equiv, "Content-Security-Policy") && !browserAllowed(content, "") {
 					return -1, nil
 				}
 			}

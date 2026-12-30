@@ -123,3 +123,6 @@ func assetQuery(raw string) bool {
 	}
 	return false
 }
+
+// DocumentNavigation identifies a top-level page independently of queue admission.
+func DocumentNavigation(req *http.Request) bool { return documentNavigation(req) }

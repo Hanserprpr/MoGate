@@ -217,7 +217,7 @@ const BOT_TONE: Record<AIBotAction, string> = {
 }
 
 const AI_BOT_GROUPS = [
-  { key: 'search', label: '搜索收录', examples: 'OAI-SearchBot、Claude-SearchBot、PerplexityBot' },
+  { key: 'search', label: '搜索收录', examples: 'OAI-SearchBot、Claude-SearchBot、PerplexityBot、Meta-WebIndexer' },
   { key: 'training', label: '模型训练', examples: 'GPTBot、ClaudeBot、CCBot' },
   { key: 'user', label: '用户主动访问', examples: 'ChatGPT-User、Claude-User、Perplexity-User' },
   { key: 'other', label: '其他自动采集', examples: 'Amazonbot、Diffbot、Scrapy' },
@@ -279,7 +279,7 @@ export function VibeGuardFields({ value: v, onChange, errors }: {
           <div>
             <p className="text-sm">核验爬虫来源 IP</p>
             <p className="mt-1 text-xs leading-5 text-ink-2">
-              仅核验设为「允许」的搜索收录和用户主动访问。每 6 小时从 OpenAI、Anthropic 和 Perplexity 更新官方 IP 列表。无法核实的来源需人机验证。
+              对设为「允许」的搜索和用户访问核验来源，无法核实时要求人机验证。每 6 小时更新 OpenAI、Anthropic、Perplexity 官方地址段。Meta-WebIndexer 按 RIPE 公布的 Meta 网络（AS32934）匹配。
             </p>
           </div>
           <Switch label="核验爬虫来源 IP" checked={v.verify_bot_ip} onChange={(verify_bot_ip) => onChange({ verify_bot_ip })} />

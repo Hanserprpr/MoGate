@@ -32,7 +32,7 @@ var key = func() []byte { b := make([]byte, 32); rand.Read(b); return b }()
 //go:embed page.html
 var pageHTML string
 
-var page = visitor.New("pow", pageHTML)
+var page = visitor.New("pow", strings.Replace(pageHTML, "/*work*/", workJS, 1))
 
 func parameters(site model.Site) (int, int) {
 	d, ttl := site.BotChallenge.Difficulty, site.BotChallenge.TTLSec
@@ -88,10 +88,14 @@ func randomID() string {
 	return base64.RawURLEncoding.EncodeToString(b[:])
 }
 
+func workToken(site model.Site, ip string) string {
+	return sign("work", site, ip, strconv.FormatInt(time.Now().Unix(), 10)+"."+randomID())
+}
+
 // RenderPoW never sends a pass to the client until a proof has been verified.
 func RenderPoW(w http.ResponseWriter, r *http.Request, site model.Site, ip, eventID, pageTheme string) {
 	d, _ := parameters(site)
-	token := sign("work", site, ip, strconv.FormatInt(time.Now().Unix(), 10)+"."+randomID())
+	token := workToken(site, ip)
 	nonce := randomID()
 	h := w.Header()
 	h.Set("Content-Type", "text/html; charset=utf-8")

@@ -5,6 +5,7 @@ import { lazyPage } from './components/PageBoundary'
 import { Login } from './pages/Login'
 
 const Dashboard = lazyPage(() => import('./pages/Dashboard'))
+const AITraffic = lazyPage(() => import('./pages/AITraffic'))
 const Sites = lazyPage(() => import('./pages/Sites'))
 const Nodes = lazyPage(() => import('./pages/Nodes'))
 const AccessLogs = lazyPage(() => import('./pages/AccessLogs'))
@@ -20,6 +21,7 @@ export function App() {
         <Route path="/login" element={<Login />} />
         <Route element={<Layout />}>
           <Route path="/dashboard" element={<Dashboard />} />
+          <Route path="/ai-traffic" element={<AITraffic />} />
           <Route path="/sites" element={<Sites />} />
           <Route path="/nodes" element={<Nodes />} />
           <Route path="/access-logs" element={<AccessLogs />} />

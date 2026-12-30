@@ -49,6 +49,7 @@ func (s *Store) record(siteID string, blocked bool, latency time.Duration, t *mo
 			c.timing = &model.TimingBucket{}
 		}
 		addSample(c.timing, *t)
+		recordAI(c.timing, *t, blocked)
 	}
 	s.counters[key] = c
 }

@@ -214,10 +214,10 @@ func artifact(p string) bool {
 // A user agent is a classification hint, never an authenticated identity.
 // Evaluate every matching category so a second token cannot weaken a policy.
 var (
-	searchBots   = regexp.MustCompile(`(?i)\b(?:oai-searchbot|claude-searchbot|perplexitybot|youbot|timpibot)\b`)
-	trainingBots = regexp.MustCompile(`(?i)\b(?:gptbot|claudebot|anthropic-ai|bytespider|ccbot|google-extended|applebot-extended|meta-externalagent|cohere-training-data-crawler|ai2bot)\b`)
-	userBots     = regexp.MustCompile(`(?i)\b(?:chatgpt-user|claude-user|claude-web|perplexity-user|meta-externalfetcher)\b`)
-	otherBots    = regexp.MustCompile(`(?i)\b(?:amazonbot|diffbot|cohere-ai|omgili|webz\.io|friendlycrawler|scrapy)\b`)
+	searchBots   = model.BotPattern("search")
+	trainingBots = model.BotPattern("training")
+	userBots     = model.BotPattern("user")
+	otherBots    = model.BotPattern("other")
 )
 
 func botAction(ua string, p model.AIBotPolicies) (action, category string) {

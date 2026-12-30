@@ -320,6 +320,7 @@ func (s *Server) routes() {
 	route("GET /auth/me", func(r *http.Request) (any, error) { return currentUser(r), nil })
 	route("PUT /auth/password", s.password)
 	route("GET /dashboard/overview", s.overview)
+	route("GET /dashboard/ai-traffic", s.aiTraffic)
 	route("GET /fleet/nodes", s.fleetNodes)
 	route("GET /fleet/tokens", s.fleetTokens)
 	route("POST /fleet/tokens", s.createFleetToken)
@@ -456,8 +457,24 @@ func echo(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(map[string]any{"method": r.Method, "path": path, "headers": headers, "query": r.URL.Query()})
 }
 
+func dashboardSpan(r *http.Request) time.Duration {
+	return map[string]time.Duration{"": 24 * time.Hour, "1h": time.Hour, "6h": 6 * time.Hour, "24h": 24 * time.Hour, "7d": 7 * 24 * time.Hour}[r.URL.Query().Get("range")]
+}
+
+func (s *Server) aiTraffic(r *http.Request) (any, error) {
+	span := dashboardSpan(r)
+	if span == 0 {
+		return nil, bad("invalid range")
+	}
+	if err := s.Store.Flush(); err != nil {
+		return nil, err
+	}
+	q := r.URL.Query()
+	return s.Store.AITraffic(r.Context(), span, q.Get("site_id"), q.Get("platform"))
+}
+
 func (s *Server) overview(r *http.Request) (any, error) {
-	span := map[string]time.Duration{"": 24 * time.Hour, "1h": time.Hour, "6h": 6 * time.Hour, "24h": 24 * time.Hour, "7d": 7 * 24 * time.Hour}[r.URL.Query().Get("range")]
+	span := dashboardSpan(r)
 	if span == 0 {
 		return nil, bad("invalid range")
 	}

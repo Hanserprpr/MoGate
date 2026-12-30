@@ -13,18 +13,24 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"mogate/internal/model"
 )
 
 // Only these fixed public resources are fetched. No visitor data is sent.
+const metaRoutes = "https://stat.ripe.net/data/announced-prefixes/data.json?resource=AS32934"
+
 var sources = [...]struct {
 	ua  *regexp.Regexp
 	url string
 }{
 	{regexp.MustCompile(`(?i)\boai-searchbot\b`), "https://openai.com/searchbot.json"},
 	{regexp.MustCompile(`(?i)\bchatgpt-user\b`), "https://openai.com/chatgpt-user.json"},
-	{regexp.MustCompile(`(?i)\bclaude-(?:searchbot|user)\b`), "https://claude.com/crawling/bots.json"},
+	{regexp.MustCompile(`(?i)\bclaude(?:-(?:searchbot|user)|bot)\b`), "https://claude.com/crawling/bots.json"},
 	{regexp.MustCompile(`(?i)\bperplexitybot\b`), "https://www.perplexity.ai/perplexitybot.json"},
 	{regexp.MustCompile(`(?i)\bperplexity-user\b`), "https://www.perplexity.ai/perplexity-user.json"},
+	{regexp.MustCompile(`(?i)\bmeta-webindexer\b`), metaRoutes},
+	{regexp.MustCompile(`(?i)\bgptbot\b`), "https://openai.com/gptbot.json"},
 }
 
 type prefixList struct {
@@ -101,6 +107,9 @@ func fetchPrefixes(ctx context.Context, url string) ([]netip.Prefix, error) {
 	if err != nil {
 		return nil, err
 	}
+	if url == metaRoutes {
+		return parseMetaRoutes(data, time.Now())
+	}
 	var doc struct {
 		Prefixes []struct {
 			IPv4 string `json:"ipv4Prefix"`
@@ -128,7 +137,7 @@ func fetchPrefixes(ctx context.Context, url string) ([]netip.Prefix, error) {
 
 func (b *botSources) verified(ua, ip string) bool {
 	addr, err := netip.ParseAddr(ip)
-	if err != nil || addr.Zone() != "" {
+	if err != nil || addr.Zone() != "" || model.MultipleAIBots(ua) {
 		return false
 	}
 	found := false
@@ -154,3 +163,49 @@ func (b *botSources) verified(ua, ip string) bool {
 	}
 	return found
 }
+
+// Meta publishes no dedicated WebIndexer list. Match only routes still
+// advertised by AS32934 at the end of the RIPEstat observation window.
+// This is network attribution, not proof of the individual bot's identity.
+func parseMetaRoutes(data []byte, now time.Time) ([]netip.Prefix, error) {
+	var doc struct {
+		Data struct {
+			Resource string
+			End      string `json:"query_endtime"`
+			Prefixes []struct {
+				Prefix    string
+				Timelines []struct {
+					End string `json:"endtime"`
+				}
+			}
+		}
+	}
+	invalid := errors.New("invalid Meta network report")
+	if len(data) > 512<<10 || json.Unmarshal(data, &doc) != nil || doc.Data.Resource != "32934" || len(doc.Data.Prefixes) > 4096 {
+		return nil, invalid
+	}
+	at, err := time.Parse("2006-01-02T15:04:05", doc.Data.End)
+	if err != nil || at.After(now.Add(5*time.Minute)) || now.Sub(at) > 24*time.Hour {
+		return nil, invalid
+	}
+	var out []netip.Prefix
+	for _, row := range doc.Data.Prefixes {
+		for _, span := range row.Timelines {
+			if span.End != doc.Data.End {
+				continue
+			}
+			p, err := netip.ParsePrefix(row.Prefix)
+			if err != nil || p != p.Masked() || !p.Addr().IsGlobalUnicast() || p.Addr().IsPrivate() || p.Addr().Is4In6() || p.Bits() < 14 || p.Addr().Is6() && p.Bits() < 32 {
+				return nil, invalid
+			}
+			out = append(out, p)
+			break
+		}
+	}
+	if len(out) == 0 {
+		return nil, invalid
+	}
+	return out, nil
+}
+
+func (g *Guard) VerifiedBot(ua, ip string) bool { return g.sources.verified(ua, ip) }

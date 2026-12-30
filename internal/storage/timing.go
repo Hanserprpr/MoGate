@@ -95,6 +95,10 @@ func mergeTiming(dst, src *model.TimingBucket) {
 	dst.ClientClosed += src.ClientClosed
 	dst.GatewayTimeout += src.GatewayTimeout
 	mergeHistogram(&dst.Histogram, src.Histogram)
+	dst.AIObserved += src.AIObserved
+	for key, n := range src.AI {
+		addAI(dst, key, n)
+	}
 }
 
 func validTiming(b model.FleetTrafficBucket) bool {
@@ -109,7 +113,7 @@ func validTiming(b model.FleetTrafficBucket) bool {
 	}
 	long := t.WebSocket + t.SSE + t.LongPoll
 	measured := t.Normal + long
-	if measured == 0 || measured > b.Requests || t.ClientClosed+t.GatewayTimeout > measured || t.WAFSamples > t.Normal || t.OriginSamples > t.Normal {
+	if !validAI(t, measured, b.Blocked) || measured == 0 || measured > b.Requests || t.ClientClosed+t.GatewayTimeout > measured || t.WAFSamples > t.Normal || t.OriginSamples > t.Normal {
 		return false
 	}
 	if t.NormalNS < 0 || t.LongNS < 0 || t.NormalNS > b.LatencyNS || t.LongNS > b.LatencyNS-t.NormalNS ||

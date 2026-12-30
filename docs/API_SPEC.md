@@ -26,6 +26,20 @@
 > 注：除 `/api/v1/auth/login`、`/api/v1/health`、`/internal/echo` 外，其余 `/api/v1/*` 均校验 Bearer Token（SSE `/api/v1/events/stream` 支持 query `?token=<jwt>` 鉴权）。
 
 ## 2. 实时态势大盘 (`/api/v1/dashboard` & SSE)
+#### AI 爬虫与引流
+
+`GET /api/v1/dashboard/ai-traffic?range=24h&site_id=site-1&platform=OpenAI`
+
+三个筛选项均可省略。`range` 接受 `1h`、`6h`、`24h`（默认）、`7d`，按分钟统计，包含当前未结束的分钟。省略 `site_id` 或 `platform` 时汇总对应维度的全部数据。时间范围不合法返回 400，未知站点或平台返回 404。
+
+- `data.start`、`data.end` 为 UTC 时间。`platforms` 为平台键列表。选中平台仅过滤 `items`，不改变站点采集覆盖数。
+- `sites[]` 返回当前 HTTP 站点的 `id`、`name`、窗口内的网关请求数 `requests`、已具备新统计的请求数 `observed`、首末采集分钟 `first` 和 `last`（无记录为 null）。`missing=true` 表示有节点未及时上报或策略未同步，保留已收到的历史小计。未采集的请求无法判定是否为 AI 流量。
+- `items[]` 按 `site_id`、`platform`、`kind`、`bot` 分组，数值为零的可选字段会省略。爬虫类型沿用 `search`、`training`、`user`、`other`。`requests` 含全部匹配的 UA，多个标记按首个计一次，防护策略仍检查全部标记。`verified` 为启用核验时匹配到来源网段的子集，`success` 为未经处置的 2xx 或 304，`blocked` 包括实际拦截及人机验证。演练请求不纳入这些分类。
+- `kind=referral` 无 `bot`。引流落地次数为 `requests - tagged`，按 Referer 的完整域名或子域归因。`tagged` 是无 Referer 且仅凭 `utm_source` 归因的次数。爬虫优先分类，普通浏览器只统计顶层 GET 导航返回 200 的 HTML 页面，排除预取、附件和已知自动化客户端。每次落地计一次，不做会话或访客去重。来源可伪造或被隐藏，CDN 未回源流量不可见。
+- 采集独立于访问日志与 Vibe 防护开关，不保存原始来源网址、查询串、IP 或 UA。主控和受管节点升级后随分钟流量快照同步 `timing.ai_observed` 和 `timing.ai`，保留期跟随原有流量计数，远程最长 7 天。旧日志不回填。
+
+#### 概览
+
 - `GET /api/v1/dashboard/overview?range=24h` (`range`: `1h` | `6h` | `24h` | `7d`)
   - 可选 `node_id`。省略时统计本机和可用节点，`local` 仅统计主控本机，其他值定位到单一受管节点。流量与拦截量来自请求计数，攻击事件独立统计。平均延迟按请求量加权，`kpi.qps` 为本机和所选节点约 2 秒的完成请求速率之和。远端按最近一次有效心跳取样，节点之间的采样时刻可能不同。
   - `kpi.minute_at` 为上一自然分钟的起点。`minute_qps` 为该分钟已上报的请求数除以 60，`peak_minute_qps` 为所选范围内已结束分钟的最高平均速率。`traffic_state=partial` 时只代表可用来源，`unavailable` 时不展示速率。
@@ -462,6 +476,16 @@ Coraza 新事件的 `rule_msg` 可附带命中说明。规则 `921140` 区分请
   - `always_on` 为 `true` 时全站启用人机验证，为 `false` 时由具体规则触发。根路径 `/robots.txt` 的 GET 和 HEAD 请求免人机验证。
   - 数据面验证端点 `POST /__mogate_pow/verify`：接收 `{ "token", "nonce" }`，校验 SHA-256 前导零后下发 HMAC 通行 Cookie `__mogate_pow_pass`。
 
+#### 后台请求人机验证
+
+处于防护模式且可能触发人机验证的站点会在符合条件的顶层 HTML 文档中加载 `GET /__mogate_challenge/browser.js`。无需在业务前端接入 SDK。浏览器中已有的页面需要重新加载一次才能取得脚本。
+
+- 同源 Fetch 和异步 XMLHttpRequest 收到网关在回源前签发的 HTTP 429 及 `X-MoGate-Challenge` 时，在原页面弹出验证框。普通业务 429 不触发。网关保留该响应头并移除上游同名值。
+- 脚本仅将票据放在同名请求头中发送给 `POST /__mogate_challenge/prompt`。该接口返回本次计算题或图片验证码，已有通行 Cookie 时返回 204。票据绑定站点、IP 和验证参数，10 分钟有效，不能代替通行 Cookie。核验仍使用 `POST /__mogate_pow/verify` 或 `POST /__mogate_captcha/verify`。
+- 同一页面的并发请求共享验证。成功后每个请求最多重发一次，仍经过网关全部检测。取消或等待超过 5 分钟时返回原 429，调用方主动中止或超时的请求不重发。弹窗跟随网页明暗主题，无法判断时使用系统偏好。
+- 不自动重放跨域、同步 XHR、无凭据 Fetch、流式上传、直接传入带请求体的 Request 对象和超出重放上限的请求。文本按字符、二进制按字节计量，上限为 1,048,576，表单合计字段名和内容。请求只保存在当前页内存中。
+- 脚本需要浏览器允许同源脚本和网络请求。对于只允许 nonce 的页面，网关仅在响应明确禁止缓存且 CSP 将 base-uri 限于本站或禁止时复用该次响应的 nonce，不修改 CSP。禁止改写、流式直出且未做 HTML 动态保护、无法安全解析的页面保留原行为。
+
 #### AI 爬虫防护
 
 在站点的「核心安全 → Vibe-Coded 项目加固」中设置。下例为启用 Vibe 后的推荐策略，使用 `PUT /api/v1/sites/:id` 保存。四项可单独更新，未提交的类别保留当前设置。
@@ -483,7 +507,7 @@ Coraza 新事件的 `rule_msg` 可附带命中说明。规则 `921140` 区分请
 
 | 字段 | 类别 | User-Agent 示例 |
 | --- | --- | --- |
-| `search` | 搜索收录 | OAI-SearchBot、Claude-SearchBot、PerplexityBot |
+| `search` | 搜索收录 | OAI-SearchBot、Claude-SearchBot、PerplexityBot、Meta-WebIndexer |
 | `training` | 模型训练 | GPTBot、ClaudeBot、CCBot |
 | `user` | 用户主动访问 | ChatGPT-User、Claude-User、Perplexity-User |
 | `other` | 其他已识别的自动采集 | Amazonbot、Diffbot、Scrapy |
@@ -492,7 +516,9 @@ Coraza 新事件的 `rule_msg` 可附带命中说明。规则 `921140` 区分请
 
 根路径 `/robots.txt` 的 GET、HEAD 请求免人机验证，包括全站验证、Vibe、地区、CC、自定义和 CrowdSec 验证。保留直接拦截、身份认证和其他安全检测。墨关不代替源站生成此文件。需要向训练爬虫传达抓取限制时，请确保它可读取源站的规则文件。
 
-可选的 `verify_bot_ip` 仅核验设为允许的搜索收录和用户主动访问。启用前请确认可信代理设置正确。各实例在后台通过 HTTPS 获取 [OpenAI 搜索](https://openai.com/searchbot.json)、[OpenAI 用户访问](https://openai.com/chatgpt-user.json)、[Anthropic](https://claude.com/crawling/bots.json)、[Perplexity 搜索](https://www.perplexity.ai/perplexitybot.json)及[用户访问](https://www.perplexity.ai/perplexity-user.json)地址段，每 6 小时刷新。失败时沿用上次成功结果至多 24 小时。首次加载中、无可用地址段、来源不匹配或不支持核验时改为人机验证。请求处理仅查询本地内存，不向供应商发送访客数据。核验通过不授予站点访问权限。
+可选的 `verify_bot_ip` 对设为允许的搜索收录和用户主动访问执行来源核验。启用前请确认可信代理设置正确。各实例在后台通过 HTTPS 获取 [OpenAI 搜索](https://openai.com/searchbot.json)、[OpenAI 用户访问](https://openai.com/chatgpt-user.json)、[Anthropic](https://claude.com/crawling/bots.json)、[Perplexity 搜索](https://www.perplexity.ai/perplexitybot.json)及[用户访问](https://www.perplexity.ai/perplexity-user.json)地址段，每 6 小时刷新。失败时沿用上次成功结果至多 24 小时。首次加载中、无可用地址段、来源不匹配或不支持核验时改为人机验证。请求处理仅查询本地内存，不向供应商发送访客数据。核验通过不授予站点访问权限。
+
+Meta-WebIndexer 属于搜索收录。核验时使用 [RIPEstat 的 AS32934 路由](https://stat.ripe.net/data/announced-prefixes/data.json?resource=AS32934)，只采纳查询窗口结束时仍在发布的地址段。该匹配只表明来源网络归属，无法证明单个爬虫身份。Meta-ExternalAgent 仍归训练类，Meta-ExternalFetcher 归用户访问类。启用核验时还加载 [GPTBot 地址段](https://openai.com/gptbot.json)，用于统计来源，训练类防护动作不受网段匹配结果影响。
 
 旧配置中的 `ai_bot_policy` 仍可使用，`off`、`challenge`、`block` 分别对应四类统一允许、验证、拦截。仅提交旧字段会重设四类。新旧字段同时提交时，指定的分类值优先。升级后已有站点保留原统一策略，点击「应用爬虫推荐值」并保存可只调整四类处置。旧版节点只能执行旧字段，混合版本集群请先完成节点升级。
 

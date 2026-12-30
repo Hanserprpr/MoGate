@@ -1,4 +1,5 @@
 import {
+  Bot,
   Check,
   X,
   Crosshair,
@@ -43,6 +44,7 @@ const NAV_GROUPS = [
     label: '监控',
     items: [
       { to: '/dashboard', label: '态势大盘', icon: LayoutDashboard },
+      { to: '/ai-traffic', label: 'AI 爬虫与引流', icon: Bot },
       { to: '/access-logs', label: '访问日志', icon: ListFilter },
       { to: '/events', label: '攻击日志', icon: ScrollText },
     ],
