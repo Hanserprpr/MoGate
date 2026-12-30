@@ -33,6 +33,7 @@ import { DrillHost, openDrill } from './DrillModal'
 import { EmergencyControl } from './EmergencyModal'
 import { Brand, Logo } from './Logo'
 import { Menu } from './Menu'
+import { PageBoundary } from './PageBoundary'
 import { PasswordForm } from './PasswordForm'
 import { Async, Badge, Button, cx, IconButton, SkeletonRows } from './ui'
 
@@ -227,7 +228,9 @@ export function Layout() {
             <Async q={me}>
               {(user) => (
                 <CurrentUser.Provider value={managed ? { ...user, role: 'auditor' } : user} key={user.username + '/' + user.role + '/' + managed}>
-                  <Outlet context={fleet} />
+                  <PageBoundary key={pathname}>
+                    <Outlet context={fleet} />
+                  </PageBoundary>
                 </CurrentUser.Provider>
               )}
             </Async>

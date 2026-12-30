@@ -35,6 +35,10 @@ func ui() http.Handler {
 			http.NotFound(w, r)
 			return
 		}
+		if name == "index.html" {
+			// Revalidate the entry point so a reload picks up the current asset hashes.
+			w.Header().Set("Cache-Control", "no-cache")
+		}
 		http.ServeContent(w, r, name, time.Time{}, bytes.NewReader(data))
 	})
 }

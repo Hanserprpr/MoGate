@@ -1,16 +1,16 @@
-import { lazy } from 'react'
 import { Navigate, Route, Routes } from 'react-router-dom'
 import { ConfirmHost, Toaster } from './components/Feedback'
 import { Layout } from './components/Layout'
+import { lazyPage } from './components/PageBoundary'
 import { Login } from './pages/Login'
 
-const Dashboard = lazy(() => import('./pages/Dashboard'))
-const Sites = lazy(() => import('./pages/Sites'))
-const Nodes = lazy(() => import('./pages/Nodes'))
-const Events = lazy(() => import('./pages/Events'))
-const Policies = lazy(() => import('./pages/Policies'))
-const Engines = lazy(() => import('./pages/Engines'))
-const SettingsPage = lazy(() => import('./pages/Settings'))
+const Dashboard = lazyPage(() => import('./pages/Dashboard'))
+const Sites = lazyPage(() => import('./pages/Sites'))
+const Nodes = lazyPage(() => import('./pages/Nodes'))
+const Events = lazyPage(() => import('./pages/Events'))
+const Policies = lazyPage(() => import('./pages/Policies'))
+const Engines = lazyPage(() => import('./pages/Engines'))
+const SettingsPage = lazyPage(() => import('./pages/Settings'))
 
 export function App() {
   return (
