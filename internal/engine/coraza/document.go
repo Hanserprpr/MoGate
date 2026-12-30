@@ -32,8 +32,8 @@ type DocumentMatch struct {
 // Optional checks never expand the scope of the other callbacks.
 type DocumentChecks struct {
 	// JSONNames independently checks the original request and binds the complete
-	// list of flattened argument names. It cannot authorize other rule classes.
-	JSONNames    func(model.Site, *http.Request, []string) bool
+	// set of flattened names and values. It cannot authorize other rule classes.
+	JSONNames    func(model.Site, *http.Request, map[string]string) bool
 	Verify       func(model.Site, *http.Request, []DocumentMatch) bool
 	Aggregate    func(string) bool
 	CanonicalXML bool

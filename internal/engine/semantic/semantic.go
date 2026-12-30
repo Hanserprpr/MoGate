@@ -298,7 +298,12 @@ func detect(cfg model.SemanticConfig, site model.Site, r *http.Request, except f
 // Both ordinary inspection and the stricter document review inspect every
 // field through the same detectors, including secondary decoding views.
 func (s *scan) inspectFields(r *http.Request, standalone, limitArgs bool, editors *editorScope) extractStatus {
-	return extractWithEditors(r, func(f field) {
+	return extractWithEditors(r, s.fieldVisitor(standalone), limitArgs, editors)
+}
+
+// Embedded JSON fields must go through the same detectors as ordinary fields.
+func (s *scan) fieldVisitor(standalone bool) func(field) {
+	return func(f field) {
 		if s.best.Score >= 95 {
 			return
 		}
@@ -357,7 +362,7 @@ func (s *scan) inspectFields(r *http.Request, standalone, limitArgs bool, editor
 			}
 			s.inspectURL(f)
 		}
-	}, limitArgs, editors)
+	}
 }
 
 func (s *scan) protocolVerdict(id, msg string, code int) model.Verdict {

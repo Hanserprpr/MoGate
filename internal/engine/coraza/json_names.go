@@ -12,7 +12,7 @@ import (
 
 // Reconcile every scoring match, including repeated views before and after
 // removeNulls. A field value or an unrelated contributor disqualifies review.
-func projectedNames(id string, rules []types.MatchedRule, v plugintypes.TransactionVariables) []string {
+func projectedNames(id string, rules []types.MatchedRule, v plugintypes.TransactionVariables) map[string]string {
 	if id == "" || len(rules) == 0 {
 		return nil
 	}
@@ -31,9 +31,12 @@ func projectedNames(id string, rules []types.MatchedRule, v plugintypes.Transact
 			if len(args) == 0 || len(args) > 128 {
 				return nil
 			}
-			names := make([]string, 0, len(args))
+			names := make(map[string]string, len(args))
 			for _, arg := range args {
-				names = append(names, arg.Key())
+				if _, duplicate := names[arg.Key()]; duplicate {
+					return nil
+				}
+				names[arg.Key()] = arg.Value()
 			}
 			return names
 		}
