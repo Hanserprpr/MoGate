@@ -105,7 +105,7 @@ func TestBots(t *testing.T) {
 			t.Errorf("%s: %+v", ua, v)
 		}
 	}
-	for _, ua := range strings.Fields("GPTBot ChatGPT-User OAI-SearchBot ClaudeBot Claude-Web anthropic-ai ByteSpider PerplexityBot Perplexity-User CCBot Google-Extended Amazonbot Applebot-Extended Meta-ExternalAgent Meta-ExternalFetcher Diffbot cohere-ai cohere-training-data-crawler omgili webz.io timpiBot YouBot AI2Bot FriendlyCrawler Scrapy") {
+	for _, ua := range strings.Fields("GPTBot ChatGPT-User OAI-SearchBot ClaudeBot Claude-Web anthropic-ai ByteSpider PerplexityBot Perplexity-User CCBot Google-Extended Amazonbot Applebot-Extended Meta-ExternalAgent Meta-ExternalFetcher Amzn-SearchBot Amzn-User MistralAI-Index MistralAI-Training MistralAI-User DuckAssistBot Google-Agent Diffbot cohere-ai cohere-training-data-crawler omgili webz.io timpiBot YouBot AI2Bot FriendlyCrawler Scrapy") {
 		r.Header.Set("User-Agent", "Mozilla/5.0 (compatible; "+ua+"/1.0)")
 		for policy, status := range map[string]int{"off": 0, "block": 403, "challenge": 429} {
 			s.VibeGuard.AIBotPolicies = model.AIBotPolicies{}
@@ -226,6 +226,8 @@ func TestBotCategories(t *testing.T) {
 		{"OAI-SearchBot/1.4", ""}, {"Claude-SearchBot", ""}, {"PerplexityBot", ""},
 		{"GPTBot", "block"}, {"ClaudeBot", "block"}, {"CCBot", "block"},
 		{"ChatGPT-User", ""}, {"Claude-User", ""}, {"Perplexity-User", ""},
+		{"MistralAI-Index", ""}, {"MistralAI-User", ""}, {"MistralAI-Training", "block"},
+		{"Amzn-SearchBot", ""}, {"Amzn-User", ""}, {"DuckAssistBot/1.2", ""}, {"Google-Agent", ""},
 		{"Scrapy", "challenge"}, {"Diffbot", "challenge"}, {"Amazonbot", "challenge"},
 		{"OAI-SearchBot/1.4 Scrapy/1.0 GPTBot/1.0", "block"},
 		{"gptbot/1.0 chatgpt-user", "block"},

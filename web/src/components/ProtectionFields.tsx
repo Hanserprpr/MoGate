@@ -217,9 +217,9 @@ const BOT_TONE: Record<AIBotAction, string> = {
 }
 
 const AI_BOT_GROUPS = [
-  { key: 'search', label: '搜索收录', examples: 'OAI-SearchBot、Claude-SearchBot、PerplexityBot、Meta-WebIndexer' },
+  { key: 'search', label: '搜索收录', examples: 'OAI-SearchBot、Claude-SearchBot、PerplexityBot、Meta-WebIndexer、DuckAssistBot' },
   { key: 'training', label: '模型训练', examples: 'GPTBot、ClaudeBot、CCBot' },
-  { key: 'user', label: '用户主动访问', examples: 'ChatGPT-User、Claude-User、Perplexity-User' },
+  { key: 'user', label: '用户主动访问', examples: 'ChatGPT-User、Claude-User、Perplexity-User、Google-Agent、MistralAI-User' },
   { key: 'other', label: '其他自动采集', examples: 'Amazonbot、Diffbot、Scrapy' },
 ] as const
 
@@ -328,7 +328,7 @@ export function VibeGuardFields({ value: v, onChange, errors }: {
           <div>
             <p className="text-sm">核验爬虫来源 IP</p>
             <p className="mt-1 text-xs leading-5 text-ink-2">
-              对设为「允许」的搜索和用户访问核验来源，无法核实时要求人机验证。每 6 小时更新 OpenAI、Anthropic、Perplexity 官方地址段。Meta-WebIndexer 按 RIPE 公布的 Meta 网络（AS32934）匹配。
+              对设为「允许」的搜索和用户访问核验来源，无法核实时要求人机验证。每 6 小时更新 OpenAI、Anthropic、Perplexity、Google、Mistral、Amazon 和 DuckDuckGo 官方地址段。Meta 按 RIPE 公布的网络（AS32934）匹配。Claude 连接器（MCP）和 GPT Actions 的出口地址也能通过核验。
             </p>
           </div>
           <Switch label="核验爬虫来源 IP" checked={v.verify_bot_ip} onChange={(verify_bot_ip) => onChange({ verify_bot_ip })} />

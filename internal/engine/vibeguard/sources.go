@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/netip"
 	"regexp"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -20,6 +21,8 @@ import (
 // Only these fixed public resources are fetched. No visitor data is sent.
 const metaRoutes = "https://stat.ripe.net/data/announced-prefixes/data.json?resource=AS32934"
 
+// One agent may have several lists, as each covers other products. New entries
+// go last, since the lists load in order.
 var sources = [...]struct {
 	ua  *regexp.Regexp
 	url string
@@ -29,9 +32,25 @@ var sources = [...]struct {
 	{regexp.MustCompile(`(?i)\bclaude(?:-(?:searchbot|user)|bot)\b`), "https://claude.com/crawling/bots.json"},
 	{regexp.MustCompile(`(?i)\bperplexitybot\b`), "https://www.perplexity.ai/perplexitybot.json"},
 	{regexp.MustCompile(`(?i)\bperplexity-user\b`), "https://www.perplexity.ai/perplexity-user.json"},
-	{regexp.MustCompile(`(?i)\bmeta-webindexer\b`), metaRoutes},
+	{regexp.MustCompile(`(?i)\bmeta-(?:webindexer|externalfetcher)\b`), metaRoutes},
 	{regexp.MustCompile(`(?i)\bgptbot\b`), "https://openai.com/gptbot.json"},
+	// GPT Actions call sites as ChatGPT-User, from the connector ranges.
+	{regexp.MustCompile(`(?i)\bchatgpt-user\b`), "https://openai.com/chatgpt-connectors.json"},
+	{regexp.MustCompile(`(?i)\bmistralai-user\b`), "https://mistral.ai/mistralai-user-ips.json"},
+	{regexp.MustCompile(`(?i)\bmistralai-index\b`), "https://mistral.ai/mistralai-index-ips.json"},
+	{regexp.MustCompile(`(?i)\bamzn-user\b`), "https://amzndevresources.com/amazonbot/amznuser-ip-addresses.json"},
+	{regexp.MustCompile(`(?i)\bamzn-searchbot\b`), "https://amzndevresources.com/amazonbot/searchbot-ip-addresses.json"},
+	{regexp.MustCompile(`(?i)\bduckassistbot\b`), "https://duckduckgo.com/duckassistbot.json"},
+	{regexp.MustCompile(`(?i)\bgoogle-agent\b`), "https://developers.google.com/static/crawling/ipranges/user-triggered-agents.json"},
 }
+
+// Claude's connectors call MCP servers as Claude-User from Anthropic's fixed
+// outbound ranges, which the crawler list above leaves out. They are published
+// only as text: https://platform.claude.com/docs/en/api/ip-addresses
+var (
+	claudeUser        = regexp.MustCompile(`(?i)\bclaude-user\b`)
+	anthropicOutbound = []netip.Prefix{netip.MustParsePrefix("160.79.104.0/21"), netip.MustParsePrefix("153.61.208.0/20")}
+)
 
 type prefixList struct {
 	prefixes []netip.Prefix
@@ -125,7 +144,11 @@ func fetchPrefixes(ctx context.Context, url string) ([]netip.Prefix, error) {
 		if text == "" {
 			text = row.IPv6
 		}
+		// Amazon lists single addresses without a prefix length.
 		p, err := netip.ParsePrefix(text)
+		if addr, bare := netip.ParseAddr(text); bare == nil && addr.Zone() == "" {
+			p, err = netip.PrefixFrom(addr, addr.BitLen()), nil
+		}
 		if err != nil || (row.IPv4 != "" && row.IPv6 != "") || p.Addr().Is4() != (row.IPv4 != "") ||
 			!p.Addr().IsGlobalUnicast() || p.Addr().IsPrivate() || p.Bits() < 8 || p != p.Masked() {
 			return nil, errors.New("invalid crawler IP prefix")
@@ -135,36 +158,30 @@ func fetchPrefixes(ctx context.Context, url string) ([]netip.Prefix, error) {
 	return out, nil
 }
 
+// The agent has one identity here, so any list published for it is enough.
 func (b *botSources) verified(ua, ip string) bool {
 	addr, err := netip.ParseAddr(ip)
 	if err != nil || addr.Zone() != "" || model.MultipleAIBots(ua) {
 		return false
 	}
-	found := false
+	addr = addr.Unmap()
+	within := func(p netip.Prefix) bool { return p.Contains(addr) }
+	if claudeUser.MatchString(ua) && slices.ContainsFunc(anthropicOutbound, within) {
+		return true
+	}
 	for i, source := range sources {
 		if !source.ua.MatchString(ua) {
 			continue
 		}
 		list := b.lists[i].Load()
-		if list == nil || !time.Now().Before(list.expires) {
-			return false
+		if list != nil && time.Now().Before(list.expires) && slices.ContainsFunc(list.prefixes, within) {
+			return true
 		}
-		matched := false
-		for _, prefix := range list.prefixes {
-			if prefix.Contains(addr.Unmap()) {
-				matched = true
-				break
-			}
-		}
-		if !matched {
-			return false
-		}
-		found = true
 	}
-	return found
+	return false
 }
 
-// Meta publishes no dedicated WebIndexer list. Match only routes still
+// Meta publishes no dedicated crawler list. Match only routes still
 // advertised by AS32934 at the end of the RIPEstat observation window.
 // This is network attribution, not proof of the individual bot's identity.
 func parseMetaRoutes(data []byte, now time.Time) ([]netip.Prefix, error) {

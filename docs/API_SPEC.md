@@ -522,18 +522,20 @@ Coraza 新事件的 `rule_msg` 可附带命中说明。规则 `921140` 区分请
 
 | 字段 | 类别 | User-Agent 示例 |
 | --- | --- | --- |
-| `search` | 搜索收录 | OAI-SearchBot、Claude-SearchBot、PerplexityBot、Meta-WebIndexer |
-| `training` | 模型训练 | GPTBot、ClaudeBot、CCBot |
-| `user` | 用户主动访问 | ChatGPT-User、Claude-User、Perplexity-User |
+| `search` | 搜索收录 | OAI-SearchBot、Claude-SearchBot、PerplexityBot、Meta-WebIndexer、Amzn-SearchBot、MistralAI-Index、DuckAssistBot |
+| `training` | 模型训练 | GPTBot、ClaudeBot、CCBot、MistralAI-Training |
+| `user` | 用户主动访问 | ChatGPT-User、Claude-User、Perplexity-User、Google-Agent、MistralAI-User、Amzn-User |
 | `other` | 其他已识别的自动采集 | Amazonbot、Diffbot、Scrapy |
 
 `allow` 仅跳过该类爬虫的处置，其他检测照常执行。`challenge` 发起人机验证（429），`block` 直接拦截（403）。同一 User-Agent 命中多类时，优先级为拦截、验证、允许。未识别的客户端不匹配此规则。告警和例外沿用 `vibe-ai-bot`。
 
 根路径 `/robots.txt` 的 GET、HEAD 请求免人机验证，包括全站验证、Vibe、地区、CC、自定义和 CrowdSec 验证。保留直接拦截、身份认证和其他安全检测。墨关不代替源站生成此文件。需要向训练爬虫传达抓取限制时，请确保它可读取源站的规则文件。
 
-可选的 `verify_bot_ip` 对设为允许的搜索收录和用户主动访问执行来源核验。启用前请确认可信代理设置正确。各实例在后台通过 HTTPS 获取 [OpenAI 搜索](https://openai.com/searchbot.json)、[OpenAI 用户访问](https://openai.com/chatgpt-user.json)、[Anthropic](https://claude.com/crawling/bots.json)、[Perplexity 搜索](https://www.perplexity.ai/perplexitybot.json)及[用户访问](https://www.perplexity.ai/perplexity-user.json)地址段，每 6 小时刷新。失败时沿用上次成功结果至多 24 小时。首次加载中、无可用地址段、来源不匹配或不支持核验时改为人机验证。请求处理仅查询本地内存，不向供应商发送访客数据。核验通过不授予站点访问权限。
+可选的 `verify_bot_ip` 对设为允许的搜索收录和用户主动访问执行来源核验。启用前请确认可信代理设置正确。各实例在后台通过 HTTPS 获取 [OpenAI 搜索](https://openai.com/searchbot.json)、[OpenAI 用户访问](https://openai.com/chatgpt-user.json)、[Anthropic](https://claude.com/crawling/bots.json)、[Perplexity 搜索](https://www.perplexity.ai/perplexitybot.json)及[用户访问](https://www.perplexity.ai/perplexity-user.json)、[Mistral 搜索](https://mistral.ai/mistralai-index-ips.json)及[用户访问](https://mistral.ai/mistralai-user-ips.json)、[Amazon 搜索](https://amzndevresources.com/amazonbot/searchbot-ip-addresses.json)及[用户访问](https://amzndevresources.com/amazonbot/amznuser-ip-addresses.json)、[DuckAssistBot](https://duckduckgo.com/duckassistbot.json)和 [Google-Agent](https://developers.google.com/static/crawling/ipranges/user-triggered-agents.json) 地址段，每 6 小时刷新。失败时沿用上次成功结果至多 24 小时。首次加载中、无可用地址段、来源不匹配或不支持核验时改为人机验证。请求处理仅查询本地内存，不向供应商发送访客数据。核验通过不授予站点访问权限。
 
-Meta-WebIndexer 属于搜索收录。核验时使用 [RIPEstat 的 AS32934 路由](https://stat.ripe.net/data/announced-prefixes/data.json?resource=AS32934)，只采纳查询窗口结束时仍在发布的地址段。该匹配只表明来源网络归属，无法证明单个爬虫身份。Meta-ExternalAgent 仍归训练类，Meta-ExternalFetcher 归用户访问类。启用核验时还加载 [GPTBot 地址段](https://openai.com/gptbot.json)，用于统计来源，训练类防护动作不受网段匹配结果影响。
+AI 工具调用 MCP 或 API 时不会打开网页，无法通过人机验证，对它们设为 `challenge` 等同于拒绝访问。这类请求的出口地址与网页抓取不同，核验时一并接受：`Claude-User` 另认 Anthropic [公布的固定出站地址](https://platform.claude.com/docs/en/api/ip-addresses) `160.79.104.0/21` 和 `153.61.208.0/20`（内置于程序，变更时须更新墨关），`ChatGPT-User` 另认 [ChatGPT 连接器地址段](https://openai.com/chatgpt-connectors.json)，供 GPT Actions 使用。这些地址由该厂商的所有用户共用，接口仍须自行鉴权。
+
+Meta-WebIndexer 属于搜索收录。核验时使用 [RIPEstat 的 AS32934 路由](https://stat.ripe.net/data/announced-prefixes/data.json?resource=AS32934)，只采纳查询窗口结束时仍在发布的地址段。该匹配只表明来源网络归属，无法证明单个爬虫身份。Meta-ExternalAgent 仍归训练类，Meta-ExternalFetcher 归用户访问类，按同一网络核验。启用核验时还加载 [GPTBot 地址段](https://openai.com/gptbot.json)，用于统计来源，训练类防护动作不受网段匹配结果影响。
 
 旧配置中的 `ai_bot_policy` 仍可使用，`off`、`challenge`、`block` 分别对应四类统一允许、验证、拦截。仅提交旧字段会重设四类。新旧字段同时提交时，指定的分类值优先。升级后已有站点保留原统一策略，点击「应用爬虫推荐值」并保存可只调整四类处置。旧版节点只能执行旧字段，混合版本集群请先完成节点升级。
 
