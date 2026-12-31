@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"mogate/internal/engine/bodyinspect"
 	"mogate/internal/model"
 )
 
@@ -188,8 +189,12 @@ func TestLargeBodyBudget(t *testing.T) {
 	var a Adapter
 	load(t, &a, config)
 	data := strings.Repeat(" ", maxBody) + "{}"
-	inspecting.Add(inspectionBudget)
-	defer inspecting.Add(-inspectionBudget)
+	var held bodyinspect.Buffer
+	first := bodyJSON(data, true)
+	if _, err := held.Capture(first, bodyinspect.Budget); err != nil {
+		t.Fatal(err)
+	}
+	defer held.Finish(first)
 	r := bodyJSON(data, true)
 	if v := a.Detect(bodySite(2048, 2048), r, client, nil); v.StatusCode != 503 {
 		t.Fatal(v)

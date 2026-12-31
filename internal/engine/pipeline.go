@@ -258,6 +258,8 @@ func compile(policy model.Policy, l *ratelimit.Limiter, b *crowdsec.Bouncer, fee
 			CanonicalXML: true,
 			JSONNames:    sem.VerifyJSONNames,
 			Program:      sem.VerifyCorazaProgram,
+			Math:         sem.VerifyCorazaMath,
+			Isolated:     sem.VerifyIsolated,
 			UnicodeText:  sem.VerifyCorazaText,
 			Aggregate:    semantic.VerifyAggregateReport,
 			Display: func(site model.Site, r *http.Request, matches []coraza.DocumentMatch) bool {
@@ -328,6 +330,7 @@ func (p *Pipeline) Inspect(site model.Site, r *http.Request, ip string) (verdict
 		smart = !addr.IsLoopback()
 	}
 	var observation model.Verdict
+	var mathReviewed bool
 	for _, d := range s.stages {
 		var except func(string) bool
 		if ids != nil {
@@ -369,14 +372,24 @@ func (p *Pipeline) Inspect(site model.Site, r *http.Request, ip string) (verdict
 				view = view.WithContext(coraza.WithExemptRuleIDs(view.Context(), exemptIDs))
 			}
 		}
-		v := d.Detect(site, view, ip, except)
+		var v model.Verdict
+		if d.name == "coraza" {
+			v, mathReviewed = s.coraza.DetectWithReview(site, view, ip, except)
+		} else {
+			// The strict scan has already checked every field and rejected
+			// any unrelated subshell. Keep all other semantic rules active.
+			if d.name == "semantic" && mathReviewed && except == nil {
+				except = func(id string) bool { return id == "sem-cmdi-subshell" }
+			}
+			v = d.Detect(site, view, ip, except)
+		}
 		if view != r && !grpc {
 			// WithContext shallow-copies the request. Propagate the replay
 			// reader installed by Coraza to later stages and the origin.
 			r.Body = view.Body
 		}
 		if v.Action != "" {
-			if d.name == "coraza" && v.RuleID == "inspection-capacity" {
+			if (d.name == "coraza" || d.name == "semantic") && v.RuleID == "inspection-capacity" {
 				// Do not attribute local resource pressure to the visitor. Observe
 				// mode still runs later detectors and retains any prior observation.
 				if site.Mode == "protect" {

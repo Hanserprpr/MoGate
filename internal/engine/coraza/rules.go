@@ -213,12 +213,12 @@ SecAction "id:100001,phase:1,pass,nolog,t:none,setvar:'tx.allowed_methods=GET HE
 // instances after the last site using a fingerprint is removed.
 type compiled struct {
 	limits bodyLimits
-	// Body limits do not alter the CRS evidence used by JSON name review.
+	// Body limits do not alter the CRS evidence used by document review.
 	// Check the effective ruleset so global and site exclusions both count.
-	jsonNamesReview bool
-	key             string
-	waf             waf.WAF
-	count           int
+	defaultReview bool
+	key           string
+	waf           waf.WAF
+	count         int
 	// Direct callers can provide an exemption predicate without numeric IDs.
 	// Cache the strings once, excluding the generic CRS score evaluators.
 	ruleIDs  []string
@@ -284,7 +284,7 @@ func compile(f fingerprint) (*compiled, error) {
 		return nil, fmt.Errorf("compile Coraza CRS: %w", err)
 	}
 	next := &compiled{limits: f.limits, key: key, waf: instance, count: count, ruleIDs: ruleIDs, patchIDs: compiledPatchIDs(f.patches),
-		jsonNamesReview: f.level == 1 && f.threshold == 5 && f.disabled == 0}
+		defaultReview: f.level == 1 && f.threshold == 5 && f.disabled == 0}
 	// Multiple adapters and in-flight requests may still reference the
 	// previous generation after eviction. Release shared regex ownership
 	// once the final reference to that generation disappears.

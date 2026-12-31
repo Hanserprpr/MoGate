@@ -40,6 +40,9 @@ func (s *scan) protocol(r *http.Request) {
 		}
 		contentType := strings.EqualFold(name, "Content-Type")
 		for _, value := range values {
+			if strings.Contains(value, "%") && headerLine.MatchString(decode(value)) {
+				s.hit("CRLF", "sem-proto-header", "Encoded header line in HTTP field", "[redacted]", 95)
+			}
 			if !httpguts.ValidHeaderFieldValue(value) {
 				s.hit("Protocol", "sem-proto-header", "Invalid HTTP header value", name, 95)
 			}

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync/atomic"
 
+	"mogate/internal/engine/bodyinspect"
 	"mogate/internal/model"
 )
 
@@ -73,9 +74,15 @@ type scan struct {
 	signals                int
 	onBody, multipleBodies bool
 	xmlEnvelope            bool
+	mathText, mathFolded   string
 }
 
 func (s *scan) hit(kind, id, msg, v string, score int) {
+	// Only a second, complete scan of a verified math document can set
+	// mathText. Other detections in the very same field still count.
+	if s.mathText != "" && id == "sem-cmdi-subshell" && s.location == "json" && (v == s.mathText || v == s.mathFolded) {
+		return
+	}
 	// Count evidence before thresholds, exceptions and best-score ranking.
 	// A second finding, even below threshold, precludes a single-hit proof.
 	s.signals++
@@ -232,8 +239,17 @@ func detect(cfg model.SemanticConfig, site model.Site, r *http.Request, except f
 	}
 	standalone := !site.Engines.Coraza
 	enforce := func(id string) bool { return standalone && (except == nil || !except(id)) }
+	if r != nil && site.CRSOverride.Enabled && site.CRSOverride.BodyLimitKiB > 1024 && (enforce("sem-body-limit") || !standalone) {
+		var buf bodyinspect.Buffer
+		defer buf.Finish(r)
+		var v model.Verdict
+		r, v = s.upload(site, r, &buf)
+		if v.Action != "" {
+			return v
+		}
+	}
 	if r != nil && standalone {
-		if r.ContentLength > maxBody && enforce("sem-body-limit") {
+		if r.ContentLength > int64(inspectionLimit(r)) && enforce("sem-body-limit") {
 			msg := model.BodyLimitMessage("语义引擎请求体总量超限", r.ContentLength, 0, maxBody)
 			return s.protocolVerdict("sem-body-limit", msg, http.StatusRequestEntityTooLarge)
 		}
@@ -262,6 +278,11 @@ func detect(cfg model.SemanticConfig, site model.Site, r *http.Request, except f
 		return detect(cfg, site, r, except, nil)
 	}
 	b := s.best
+	if standalone && b.RuleID == "sem-cmdi-subshell" && except == nil && status.complete && !s.redact &&
+		(site.Mode == "" || site.Mode == "protect") && !site.MergedPlain && len(site.SemanticEditors) == 0 &&
+		cfg.Mode == "block" && cfg.SQLi && cfg.XSS && cfg.CmdI && reviewMath(r, nil, "", b.MatchedPayload) {
+		return model.Verdict{}
+	}
 	if (b.RuleID == "sem-sqli-select" || b.RuleID == "sem-sqli-case" || b.RuleID == "sem-sqli-subquery" || b.RuleID == "sem-ssti") &&
 		(site.Mode == "" || site.Mode == "protect") &&
 		len(site.SemanticEditors) == 0 && s.cfg.Mode == "block" && (s.except != nil || !s.multipleBodies) {

@@ -15,7 +15,11 @@ import (
 // VerifyCorazaProgram is a second opinion on one 942230 match. Even a
 // syntactically valid program cannot explain a semantic detector finding.
 func (a *Adapter) VerifyCorazaProgram(site model.Site, r *http.Request, args map[string]string, key, captureText string) bool {
-	if !a.documentChecksEnabled(site) || site.MergedPlain || site.CRSOverride.Enabled || len(site.SemanticEditors) != 0 ||
+	c := site.CRSOverride
+	if c.Enabled && (c.ParanoiaLevel != 1 || c.AnomalyThreshold != 5 || len(c.DisabledGroups) > 0) {
+		return false
+	}
+	if !a.documentChecksEnabled(site) || site.MergedPlain || len(site.SemanticEditors) != 0 ||
 		len(args) == 0 || len(args) > 128 || !documentEnvelopeWithEscape(r, `\u0026`) || !route.MatchString(r.URL.Path) {
 		return false
 	}
@@ -32,7 +36,7 @@ func (a *Adapter) VerifyCorazaProgram(site model.Site, r *http.Request, args map
 		return false
 	}
 	bound := false
-	review := jsonNameReview{program: func(path, value string) bool {
+	review := jsonNameReview{checkString: func(path, value string) bool {
 		if path != key {
 			return value != source && programCompanion(value)
 		}

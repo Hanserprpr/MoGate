@@ -4,11 +4,11 @@ package coraza
 import (
 	"bytes"
 	"context"
-	"errors"
+
 	"fmt"
-	"io"
+
 	"mime"
-	"mime/multipart"
+
 	"net"
 	"net/http"
 	"regexp"
@@ -22,6 +22,7 @@ import (
 	"github.com/corazawaf/coraza/v3/types"
 	"github.com/corazawaf/coraza/v3/types/variables"
 
+	"mogate/internal/engine/bodyinspect"
 	"mogate/internal/model"
 )
 
@@ -154,13 +155,20 @@ func (a *Adapter) Snapshot() (model.CorazaConfig, []model.CorazaGroup) {
 }
 
 func (a *Adapter) Detect(site model.Site, r *http.Request, ip string, except func(string) bool) model.Verdict {
+	v, _ := a.DetectWithReview(site, r, ip, except)
+	return v
+}
+
+// DetectWithReview reports whether this transaction completed the strict
+// semantic rescan for math. The result belongs only to this request.
+func (a *Adapter) DetectWithReview(site model.Site, r *http.Request, ip string, except func(string) bool) (model.Verdict, bool) {
 	s := a.current.Load()
 	if s == nil || s.rules == nil || !site.Engines.Coraza {
-		return model.Verdict{}
+		return model.Verdict{}, false
 	}
 	rules, err := s.forSite(site)
 	if err != nil {
-		return model.Verdict{Engine: "coraza", AttackType: "WAF", RuleID: "crs-override", RuleMsg: "CRS override unavailable", Action: "block", StatusCode: http.StatusServiceUnavailable}
+		return model.Verdict{Engine: "coraza", AttackType: "WAF", RuleID: "crs-override", RuleMsg: "CRS override unavailable", Action: "block", StatusCode: http.StatusServiceUnavailable}, false
 	}
 	defer runtime.KeepAlive(rules)
 	uri := r.RequestURI
@@ -169,21 +177,21 @@ func (a *Adapter) Detect(site model.Site, r *http.Request, ip string, except fun
 	}
 	normalized, nul := normalizeURI(uri)
 	if nul && (except == nil || !except("uri-null-byte")) {
-		return model.Verdict{Engine: "coraza", AttackType: "Evasion", RuleID: "uri-null-byte", RuleMsg: "Null byte in request target", Action: "block", StatusCode: http.StatusForbidden}
+		return model.Verdict{Engine: "coraza", AttackType: "Evasion", RuleID: "uri-null-byte", RuleMsg: "Null byte in request target", Action: "block", StatusCode: http.StatusForbidden}, false
 	}
 	// Preserve raw-target rules and evaluate a second view only for nested
 	// encodings. Share one capture, even for large multipart requests.
 	var body capturedBody
-	defer body.finish(r)
+	defer body.Finish(r)
 	verify := a.verifier.Load()
 	var document *DocumentChecks
 	if normalized == uri && !nul && except == nil && len(exemptRuleIDs(r.Context())) == 0 {
 		document = a.document.Load()
 	}
 	if v := s.inspect(verify, document, rules, site, r, ip, except, uri, &body); v.Action != "" || normalized == uri {
-		return v
+		return v, body.mathReviewed
 	}
-	return s.inspect(verify, nil, rules, site, r, ip, except, normalized, &body)
+	return s.inspect(verify, nil, rules, site, r, ip, except, normalized, &body), false
 }
 
 func (s *state) inspect(verify *fpVerifier, document *DocumentChecks, rules *compiled, site model.Site, r *http.Request, ip string, except func(string) bool, uri string, body *capturedBody) model.Verdict {
@@ -257,15 +265,15 @@ func (s *state) inspect(verify *fpVerifier, document *DocumentChecks, rules *com
 	}
 	if r.Body != nil && r.Body != http.NoBody && tx.IsRequestBodyAccessible() {
 		limit := rules.limits.total
-		if rules.limits.nonFile < limit && !isMultipart(r.Header.Get("Content-Type")) {
+		if rules.limits.nonFile < limit && !bodyinspect.IsMultipart(r.Header.Get("Content-Type")) {
 			limit = rules.limits.nonFile
 		}
 		if r.ContentLength > int64(limit) {
 			return rules.limits.overflow(limit, r.ContentLength, 0)
 		}
 		if body.data == nil {
-			data, err := body.capture(r, limit)
-			if err == errInspectionBusy {
+			data, err := body.Capture(r, limit)
+			if err == bodyinspect.ErrBusy {
 				return model.Verdict{Engine: "coraza", RuleID: "inspection-capacity", RuleMsg: "Large request inspection busy", Action: "block", StatusCode: http.StatusServiceUnavailable}
 			}
 			if err != nil {
@@ -275,7 +283,7 @@ func (s *state) inspect(verify *fpVerifier, document *DocumentChecks, rules *com
 				return rules.limits.overflow(limit, r.ContentLength, len(data))
 			}
 			if len(data) > rules.limits.nonFile {
-				nonFile, ok := multipartNonFileBytes(data, r.Header.Get("Content-Type"))
+				nonFile, ok := bodyinspect.NonFileBytes(data, r.Header.Get("Content-Type"))
 				if !ok || nonFile > int64(rules.limits.nonFile) {
 					reason := "multipart 解析失败，无法核实非文件大小"
 					if ok {
@@ -316,7 +324,8 @@ func (s *state) inspect(verify *fpVerifier, document *DocumentChecks, rules *com
 		// A document cannot explain a header interruption, a partial write,
 		// or an incomplete transaction. Only the phase-2 score can qualify.
 		if err == nil && document != nil && in.RuleID == 949110 && in.Status == http.StatusForbidden &&
-			(document.review(tx, site, r, body.data, rules.jsonNamesReview) || document.reviewUnicode(tx, site, r, body.data)) {
+			(document.review(tx, site, r, body, rules.defaultReview) || document.reviewUnicode(tx, site, r, body.data) ||
+				rules.defaultReview && document.reviewIsolated(tx, site, r, body.data)) {
 			return model.Verdict{}
 		}
 		return rules.verdict(tx, in, except, verify, site, r, body.data)
@@ -338,143 +347,11 @@ func argumentLimitError() model.Verdict {
 	return model.Verdict{Engine: "coraza", AttackType: "Protocol", RuleID: "200006", RuleMsg: "Request argument count exceeds limit (1000)", Action: "block", StatusCode: http.StatusBadRequest}
 }
 
-type replay struct {
-	io.Reader
-	io.Closer
-}
-type readFailure struct{ err error }
-
-func (e readFailure) Read([]byte) (int, error) { return 0, e.err }
-
-func isMultipart(contentType string) bool {
-	media, params, err := mime.ParseMediaType(contentType)
-	return err == nil && media == "multipart/form-data" && params["boundary"] != ""
-}
-
-// Limit concurrent large inspections across sites and reloads. Small requests
-// use the original path. The reservation covers both URI passes.
-const inspectionBudget = 64 << 20
-
-var inspecting atomic.Int64
-var errInspectionBusy = errors.New("large request inspection busy")
-
 type capturedBody struct {
-	recheck  bool
-	data     []byte
-	reserved int64
-}
-
-func reserveInspection(size int64) bool {
-	for {
-		used := inspecting.Load()
-		if used+size > inspectionBudget {
-			return false
-		}
-		if inspecting.CompareAndSwap(used, used+size) {
-			return true
-		}
-	}
-}
-
-type budgetKey struct{}
-
-// TrackReplay keeps the large-body reservation through downstream processing.
-// The handler owns cleanup even if a later stage replaces the replay reader,
-// responds locally or leaves the body unread.
-func TrackReplay(r *http.Request) (*http.Request, func()) {
-	var held int64
-	ctx := context.WithValue(r.Context(), budgetKey{}, &held)
-	return r.WithContext(ctx), func() {
-		if held != 0 {
-			inspecting.Add(-held)
-			held = 0
-		}
-	}
-}
-
-func (b *capturedBody) finish(r *http.Request) {
-	if b.reserved == 0 {
-		return
-	}
-	if held, ok := r.Context().Value(budgetKey{}).(*int64); ok {
-		*held += b.reserved
-	} else {
-		inspecting.Add(-b.reserved)
-	}
-}
-
-func (b *capturedBody) capture(r *http.Request, limit int) ([]byte, error) {
-	src := r.Body
-	data, err := io.ReadAll(io.LimitReader(src, int64(min(maxBody, limit))+1))
-	if err == nil && len(data) > maxBody && limit > maxBody {
-		// Reserve only after receiving more than the default limit. For chunked
-		// requests the declared size is unknown, so charge the configured maximum.
-		size := int64(limit)
-		if r.ContentLength > maxBody && r.ContentLength <= size {
-			size = r.ContentLength
-		}
-		if !reserveInspection(size) {
-			r.Body = replay{io.MultiReader(bytes.NewReader(data), src), src}
-			return nil, errInspectionBusy
-		}
-		b.reserved = size
-		// Grow only as bytes arrive. A short chunked request must not allocate
-		// the full configured ceiling. Keep a single extra byte to detect overflow.
-		for len(data) < int(size)+1 {
-			if len(data) == cap(data) {
-				grown := make([]byte, len(data), min(2*cap(data), int(size)+1))
-				copy(grown, data)
-				data = grown
-			}
-			n, readErr := src.Read(data[len(data):min(cap(data), int(size)+1)])
-			data = data[:len(data)+n]
-			if readErr != nil {
-				if readErr != io.EOF {
-					err = readErr
-				}
-				break
-			}
-		}
-		if err == nil && int64(len(data)) > size && size < int64(limit) {
-			// A reader that contradicts Content-Length must never grow past its reservation.
-			r.Body = replay{io.MultiReader(bytes.NewReader(data), src), src}
-			return nil, io.ErrUnexpectedEOF
-		}
-	}
-	var tail io.Reader = src
-	if err != nil {
-		tail = readFailure{err}
-	}
-	// Keep the original closer and any unread suffix, including in observe mode.
-	r.Body = replay{io.MultiReader(bytes.NewReader(data), tail), src}
-	return data, err
-}
-
-// Coraza 3.9 parses SecRequestBodyNoFilesLimit but does not enforce it.
-// Only larger multipart uploads need a pass to subtract actual file bytes.
-func multipartNonFileBytes(data []byte, contentType string) (int64, bool) {
-	media, params, err := mime.ParseMediaType(contentType)
-	if err != nil || media != "multipart/form-data" || params["boundary"] == "" {
-		return 0, false
-	}
-	reader := multipart.NewReader(bytes.NewReader(data), params["boundary"])
-	nonFile := int64(len(data))
-	for {
-		part, err := reader.NextRawPart()
-		if err == io.EOF {
-			return nonFile, true
-		}
-		if err != nil {
-			return 0, false
-		}
-		if part.FileName() != "" {
-			size, err := io.Copy(io.Discard, part)
-			if err != nil {
-				return 0, false
-			}
-			nonFile -= size
-		}
-	}
+	mathReviewed bool
+	recheck      bool
+	data         []byte
+	bodyinspect.Buffer
 }
 
 func bodyError(status int) model.Verdict {

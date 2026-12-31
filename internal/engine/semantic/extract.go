@@ -22,7 +22,15 @@ import (
 const maxBody = 1 << 20
 const maxBase64 = 4096
 
+func inspectionLimit(r *http.Request) int {
+	if b, ok := r.Body.(*replay); ok && b.uploadLimit > maxBody && !b.started {
+		return b.uploadLimit
+	}
+	return maxBody
+}
+
 type replay struct {
+	uploadLimit int
 	io.ReadCloser
 	data    []byte
 	err     error
@@ -1003,7 +1011,8 @@ func (s *fieldInspector) inspectBody(r *http.Request, limitArgs bool, queryArgs 
 	if r.Body != nil && r.Body != http.NoBody {
 		data, err = capture(r)
 	}
-	s.bodyTooLarge = len(data) > maxBody || r.ContentLength > maxBody
+	limit := inspectionLimit(r)
+	s.bodyTooLarge = len(data) > limit || r.ContentLength > int64(limit)
 	s.bodyReadErr = err != nil || r.ContentLength > 0 && int64(len(data)) != r.ContentLength
 	encoded := false
 	for _, encoding := range r.Header.Values("Content-Encoding") {
@@ -1016,7 +1025,7 @@ func (s *fieldInspector) inspectBody(r *http.Request, limitArgs bool, queryArgs 
 	if len(data) == 0 {
 		return s.extractStatus
 	}
-	data = data[:min(maxBody, len(data))]
+	data = data[:min(limit, len(data))]
 	media, opts, err := bodyMediaType(r.Header.Get("Content-Type"))
 	if editors != nil {
 		if len(data) > editorEnvelopeLimit || err != nil || !editorMedia(r.Header.Get("Content-Type"), media, opts) || bytes.IndexByte(data, 0) >= 0 {

@@ -630,6 +630,7 @@ Meta-WebIndexer 属于搜索收录。核验时使用 [RIPEstat 的 AS32934 路�
   ```
   - 主控和受管节点均需 v1.3.0 或更高版本。`crs_override.enabled=true` 且 Coraza 生效时，`body_limit_kib` 控制单次请求体总量，`non_file_limit_kib` 控制非文件部分。两个字段均为 0–65536 的整数，单位为 KiB。新建时省略或填 0 使用默认值。部分更新（PUT）时省略字段保留原值，显式填 0 恢复默认值，响应可能省略为 0 的字段。总量默认为 1024 KiB，非文件默认为 128 KiB 且不超过总量。显式非文件上限大于有效总量时保存返回 400。
   - JSON 全部计入非文件部分。multipart 仅扣除实际文件内容。超限返回 413，观察模式仍按原策略记录。代理和上传防护的上限分别生效。
+  - 当 `crs_override.enabled=true` 且 `body_limit_kib > 1024` 时，纯语义模式也对 `multipart/form-data` 使用上述两项上限。普通 JSON、表单和其他请求体在纯语义模式下仍受 1 MiB 上限约束。
   - 向后兼容：若 `upstreams` 为空则自动使用 `upstream` 单节点；更新 `upstreams` 时同步第一节点到 `upstream`。
   - `lb_strategy` 支持 `round_robin`、`ip_hash`、`least_conn` 和 `sticky`。节点可设置 `backup: true`，优先服务健康主节点。
 - `IPRule` 新增可选 `site_id` 字段（`""` 表示全局生效，指定站点 ID 表示仅该站点生效，适合站点级独立白名单/黑名单）。

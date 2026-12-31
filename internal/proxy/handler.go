@@ -13,8 +13,8 @@ import (
 	"time"
 
 	"mogate/internal/engine/authgate"
+	"mogate/internal/engine/bodyinspect"
 	"mogate/internal/engine/challenge"
-	"mogate/internal/engine/coraza"
 	"mogate/internal/engine/geoip"
 	"mogate/internal/engine/waitingroom"
 	"mogate/internal/model"
@@ -126,9 +126,9 @@ func (m *Manager) serve(key endpoint, w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	site := target.site
-	if site.CRSOverride.Enabled && site.CRSOverride.BodyLimitKiB > 1024 && site.Engines.Coraza && r.Body != nil && r.Body != http.NoBody {
+	if site.CRSOverride.Enabled && site.CRSOverride.BodyLimitKiB > 1024 && (site.Engines.Coraza || site.Engines.Semantic) && r.Body != nil && r.Body != http.NoBody {
 		var release func()
-		r, release = coraza.TrackReplay(r)
+		r, release = bodyinspect.TrackReplay(r)
 		defer release()
 	}
 	if site.HTTP3Enabled && r.TLS != nil {

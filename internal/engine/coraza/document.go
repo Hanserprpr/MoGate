@@ -31,9 +31,13 @@ type DocumentMatch struct {
 // atomically. Verify is required, including when Display is provided.
 // Optional checks never expand the scope of the other callbacks.
 type DocumentChecks struct {
+	// Isolated receives a single proven argument or header and its capture.
+	Isolated func(model.Site, *http.Request, int, string, string, string) bool
 	// JSONNames independently checks the original request and binds the complete
 	// set of flattened names and values. It cannot authorize other rule classes.
 	JSONNames func(model.Site, *http.Request, map[string]string) bool
+	// Math requires a single 932130 capture in a fully bound JSON body.
+	Math func(site model.Site, r *http.Request, args map[string]string, key string) bool
 	// Program independently binds all JSON arguments and proves that the
 	// sole 942230 capture belongs to a comparison in a complete function.
 	Program      func(site model.Site, r *http.Request, args map[string]string, key, capture string) bool
@@ -68,7 +72,8 @@ func (a *Adapter) SetDocumentChecks(checks DocumentChecks) {
 // An upgrade requires checking those assumptions before re-enabling it.
 const documentCRS = "OWASP_CRS/4.25.0"
 
-func (verify *DocumentChecks) review(tx types.Transaction, site model.Site, r *http.Request, body []byte, jsonNamesAllowed bool) bool {
+func (verify *DocumentChecks) review(tx types.Transaction, site model.Site, r *http.Request, captured *capturedBody, defaultJSON bool) bool {
+	body := captured.data
 	if verify.Verify == nil || !site.Engines.Semantic || r.URL == nil || r.URL.Path == "" || r.URL.RawPath != "" ||
 		r.URL.Opaque != "" || r.URL.RequestURI() != r.URL.Path || r.URL.RawQuery != "" ||
 		r.RequestURI != "" && r.RequestURI != r.URL.Path ||
@@ -119,19 +124,25 @@ func (verify *DocumentChecks) review(tx types.Transaction, site model.Site, r *h
 		}
 	}
 	if !display && !site.MergedPlain &&
-		(verify.JSONNames != nil && jsonNamesAllowed || verify.Program != nil && !site.CRSOverride.Enabled) &&
+		defaultJSON && (verify.JSONNames != nil || verify.Math != nil || verify.Program != nil) &&
 		v.RequestBodyProcessor().Get() == "JSON" && documentCarrier(ct, body, v) {
 		clone := func() *http.Request {
 			request := r.Clone(r.Context())
 			request.Body = io.NopCloser(bytes.NewReader(body))
 			return request
 		}
-		if verify.JSONNames != nil && jsonNamesAllowed {
+		if verify.Math != nil && len(site.SemanticEditors) == 0 {
+			if args, key := mathEvidence(tx.ID(), rules, v); args != nil {
+				captured.mathReviewed = verify.Math(site, clone(), args, key)
+				return captured.mathReviewed
+			}
+		}
+		if verify.JSONNames != nil {
 			if names := projectedNames(tx.ID(), rules, v); len(names) > 0 {
 				return verify.JSONNames(site, clone(), names)
 			}
 		}
-		if verify.Program != nil && !site.CRSOverride.Enabled && len(site.SemanticEditors) == 0 {
+		if verify.Program != nil && len(site.SemanticEditors) == 0 {
 			if args, key, capture := programEvidence(tx.ID(), rules, v); args != nil {
 				return verify.Program(site, clone(), args, key, capture)
 			}
@@ -198,7 +209,7 @@ func documentContributions(txID string, rules []types.MatchedRule, v plugintypes
 		}
 		if index == len(rules)-1 {
 			if meta.ID() != 949110 || meta.Version() != documentCRS || meta.Phase() != types.PhaseRequestBody ||
-				initialized != (multipart || node != nil) || len(matches) == 0 || !documentScore(m.MatchedDatas(), v, len(matches), display) {
+				initialized != (multipart || node != nil) || len(matches) == 0 || display && len(matches) != 2 || !documentScore(m.MatchedDatas(), v, len(matches), display) {
 				return nil
 			}
 			return matches
@@ -264,7 +275,15 @@ func documentContributions(txID string, rules []types.MatchedRule, v plugintypes
 	return nil
 }
 
-func documentScore(data []types.MatchData, v plugintypes.TransactionVariables, count int, display bool) bool {
+func documentScore(data []types.MatchData, v plugintypes.TransactionVariables, count int, rce bool) bool {
+	category := "sql_injection_score"
+	if rce {
+		category = "rce_score"
+	}
+	return categoryScore(data, v, count, category)
+}
+
+func categoryScore(data []types.MatchData, v plugintypes.TransactionVariables, count int, category string) bool {
 	score := strconv.Itoa(5 * count)
 	if len(data) != 1 || data[0].Variable() != variables.TX || data[0].ChainLevel() != 0 ||
 		data[0].Key() != "blocking_inbound_anomaly_score" || data[0].Value() != score {
@@ -274,18 +293,13 @@ func documentScore(data []types.MatchData, v plugintypes.TransactionVariables, c
 		got := v.TX().Get(key)
 		return len(got) == 1 && got[0] == want
 	}
-	if display {
-		if count != 2 || !eq("rce_score", score) {
+	if !eq(category, score) {
+		return false
+	}
+	for _, other := range []string{"rce_score", "sql_injection_score", "xss_score", "rfi_score", "lfi_score", "php_injection_score", "http_violation_score", "session_fixation_score"} {
+		if other != category && !eq(other, "0") {
 			return false
 		}
-		for _, category := range []string{"sql_injection_score", "xss_score", "rfi_score", "lfi_score",
-			"php_injection_score", "http_violation_score", "session_fixation_score"} {
-			if !eq(category, "0") {
-				return false
-			}
-		}
-	} else if !eq("sql_injection_score", score) {
-		return false
 	}
 	return eq("blocking_paranoia_level", "1") && eq("detection_paranoia_level", "1") &&
 		eq("inbound_anomaly_score_threshold", "5") &&
