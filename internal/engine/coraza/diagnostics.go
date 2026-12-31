@@ -24,8 +24,10 @@ func matchDetails(tx types.Transaction, id int, matches []types.MatchData) strin
 		switch id {
 		case 921140:
 			detail = headerDetail(d)
+		case 930120:
+			detail = matchSource(tx, d)
 		case 942230:
-			detail = conditionalSource(tx, d) + conditionalKind(literalCapture(d))
+			detail = matchSource(tx, d) + conditionalKind(literalCapture(d))
 		}
 		if detail == "" || slices.Contains(details, detail) {
 			continue
@@ -71,7 +73,7 @@ func headerDetail(d types.MatchData) string {
 	return ""
 }
 
-func conditionalSource(tx types.Transaction, d types.MatchData) string {
+func matchSource(tx types.Transaction, d types.MatchData) string {
 	switch d.Variable() {
 	case variables.RequestCookies:
 		return "Cookie 值"

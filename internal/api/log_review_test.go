@@ -103,6 +103,19 @@ func TestEventSearchAndLegacyPrivacy(t *testing.T) {
 }
 
 func TestHeaderDiagnosticEvent(t *testing.T) {
+	for _, tc := range []struct{ rule, cookie, want string }{
+		{"921140", "pref=private%0Avalue", "请求头 Cookie 的值含换行（LF）"},
+		{"930120", "private_name=private%2Ftmp%2Fvalue", "Cookie 值"},
+		{"930120", "private.config.ini=private", "Cookie 名称"},
+	} {
+		t.Run(tc.rule, func(t *testing.T) {
+			checkCookieEvent(t, tc.rule, tc.cookie, tc.want)
+		})
+	}
+}
+
+func checkCookieEvent(t *testing.T, rule, cookie, want string) {
+	t.Helper()
 	f := setup(t)
 	next := f.stream()
 	req, err := http.NewRequest("POST", f.url+"/message-bus/example/poll?dlp=t", strings.NewReader("last_id=1"))
@@ -110,7 +123,7 @@ func TestHeaderDiagnosticEvent(t *testing.T) {
 		t.Fatal(err)
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.Header.Set("Cookie", "pref=private%0Avalue")
+	req.Header.Set("Cookie", cookie)
 	req.Header.Set("Referer", "https://example.org/private")
 	resp, err := (&http.Client{Timeout: 3 * time.Second}).Do(req)
 	if err != nil {
@@ -121,8 +134,8 @@ func TestHeaderDiagnosticEvent(t *testing.T) {
 		t.Fatal(resp.StatusCode)
 	}
 	e := next()
-	if e.ID != resp.Header.Get("X-MoGate-Event-ID") || e.RuleID != "921140" ||
-		!strings.HasSuffix(e.RuleMsg, "请求头 Cookie 的值含换行（LF）") || strings.Contains(e.RuleMsg, "private") {
+	if e.ID != resp.Header.Get("X-MoGate-Event-ID") || e.RuleID != rule ||
+		!strings.HasSuffix(e.RuleMsg, want) || strings.Contains(fmt.Sprint(e), "private") {
 		t.Fatalf("unexpected event for rule %s", e.RuleID)
 	}
 	detail := f.call("GET", "/events/"+e.ID, "", 200)

@@ -89,3 +89,30 @@ func TestMatchDetailsBounded(t *testing.T) {
 		t.Errorf("unexpected diagnostics %q", got)
 	}
 }
+
+func TestLFISourceDiagnostics(t *testing.T) {
+	var a Adapter
+	load(t, &a, config)
+	for _, tc := range []struct{ label, cookie, query, body, want string }{
+		{"cookie value", "private_name=sample%2Ftmp%2Fprivate", "", "", "Cookie 值"},
+		{"cookie name", "private.config.ini=sample", "", "", "Cookie 名称"},
+		{"query", "", "?private=%2Ftmp%2Fexample", "", "查询参数值"},
+		{"form", "", "", "private=%2Ftmp%2Fexample", "请求体参数值"},
+		{"ambiguous", "", "?private=safe", "private=%2Ftmp%2Fexample", "参数值"},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			r := httptest.NewRequest("POST", "/reports"+tc.query, strings.NewReader(tc.body))
+			r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			r.Header.Set("User-Agent", "Mozilla/5.0")
+			r.Header.Set("Accept", "*/*")
+			if tc.cookie != "" {
+				r.Header.Set("Cookie", tc.cookie)
+			}
+			v := a.Detect(site, r, client, nil)
+			if v.RuleID != "930120" || v.StatusCode != 403 || v.RuleMsg != "OS File Access Attempt · "+tc.want ||
+				tc.cookie != "" && v.MatchedPayload != "[redacted]" {
+				t.Errorf("rule=%s message OK=%v redacted=%v", v.RuleID, v.RuleMsg == "OS File Access Attempt · "+tc.want, v.MatchedPayload == "[redacted]")
+			}
+		})
+	}
+}

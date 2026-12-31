@@ -43,6 +43,10 @@ func (a *Adapter) VerifyIsolated(site model.Site, r *http.Request, id int, key, 
 		if !foldedHeader(r, key, value) {
 			return false
 		}
+	} else if id == 930120 && r.Method == http.MethodPost {
+		if !pollSession(r, key, value, match) {
+			return false
+		}
 	} else {
 		if r.Method != "GET" && r.Method != "HEAD" || r.ContentLength != 0 || r.Body != nil && r.Body != http.NoBody ||
 			len(r.Header.Values("Content-Type")) != 0 || len(r.Header.Values("Content-Length")) != 0 || value == "" || args.Get(key) != value {
@@ -151,7 +155,11 @@ func binaryToken(v string) bool {
 		return false
 	}
 	b, err := base64.RawURLEncoding.Strict().DecodeString(v)
-	if err != nil || len(b) < 24 || utf8.Valid(b) && printableText(string(b)) {
+	return err == nil && diverseBinary(b)
+}
+
+func diverseBinary(b []byte) bool {
+	if len(b) < 24 || utf8.Valid(b) && printableText(string(b)) {
 		return false
 	}
 	var seen [256]bool

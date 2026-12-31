@@ -3,11 +3,14 @@ package coraza
 import (
 	"bytes"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 
+	crs "github.com/corazawaf/coraza-coreruleset/v4"
 	"github.com/corazawaf/coraza/v3/experimental/plugins/plugintypes"
 	"github.com/corazawaf/coraza/v3/types"
 	"github.com/corazawaf/coraza/v3/types/variables"
@@ -27,7 +30,7 @@ var isolatedRules = map[int]isolatedRule{
 
 // Called only on a complete default phase-2 score denial, with no exclusions.
 // Check the entire score history, even for a header match in phase 1.
-func (c *DocumentChecks) reviewIsolated(tx types.Transaction, site model.Site, r *http.Request, body []byte) bool {
+func (c *DocumentChecks) reviewIsolated(tx types.Transaction, site model.Site, r *http.Request, body []byte, discourse bool) bool {
 	if c.Isolated == nil || !site.Engines.Semantic || site.MergedPlain || len(site.SemanticEditors) > 0 ||
 		tx.ID() == "" || len(body) > 16<<10 || int64(len(body)) != r.ContentLength {
 		return false
@@ -79,7 +82,8 @@ func (c *DocumentChecks) reviewIsolated(tx types.Transaction, site model.Site, r
 			if meta.Phase() != types.PhaseRequestHeaders || d.Variable() != variables.RequestHeaders {
 				return false
 			}
-		} else if meta.Phase() != types.PhaseRequestBody || d.Variable() != variables.Args {
+		} else if meta.Phase() != types.PhaseRequestBody || d.Variable() != variables.Args &&
+			!(discourse && id == 930120 && d.Variable() == variables.RequestCookies) {
 			return false
 		}
 	}
@@ -95,6 +99,27 @@ func (c *DocumentChecks) reviewIsolated(tx types.Transaction, site model.Site, r
 		raw = vals[0]
 		decoded, err := url.QueryUnescape(raw)
 		if err != nil || decoded != d.Value() || !strings.Contains(decoded, "\n") || strings.Contains(decoded, "\r") {
+			return false
+		}
+	} else if d.Variable() == variables.RequestCookies {
+		// Only the site's Discourse poll verifier may consume this evidence.
+		// Bind the transformed capture to exactly one original cookie value.
+		if r.Method != http.MethodPost || len(body) == 0 || v.RequestBodyProcessor().Get() != "URLENCODED" ||
+			!documentCarrier(r.Header.Get("Content-Type"), body, v) {
+			return false
+		}
+		vals := v.RequestCookies().FindString(d.Key())
+		if len(vals) != 1 || vals[0].Key() != d.Key() {
+			return false
+		}
+		raw = vals[0].Value()
+		decoded, err := url.QueryUnescape(raw)
+		match = literalCapture(d)
+		if err != nil || decoded != d.Value() || match == "" || len(raw) > 4096 {
+			return false
+		}
+		log := "Matched Data: " + match + " found within REQUEST_COOKIES:" + d.Key() + ": " + decoded
+		if d.Data() != log[:min(len(log), 280)] {
 			return false
 		}
 	} else {
@@ -125,5 +150,43 @@ func (c *DocumentChecks) reviewIsolated(tx types.Transaction, site model.Site, r
 	if len(body) > 0 {
 		req.Body = io.NopCloser(bytes.NewReader(body))
 	}
-	return c.Isolated(site, req, id, d.Key(), raw, match)
+	if !c.Isolated(site, req, id, d.Key(), raw, match) {
+		return false
+	}
+	return d.Variable() != variables.RequestCookies || soleFilePhrase(d.Value(), match)
+}
+
+// pmFromFile reports only its first match per value. Recheck the pinned
+// ASCII dictionary, including overlapping matches, before clearing a hit.
+var filePhrases = sync.OnceValue(func() []string {
+	data, err := fs.ReadFile(crs.FS, "@owasp_crs/lfi-os-files.data")
+	if err != nil {
+		return nil
+	}
+	var words []string
+	for line := range strings.SplitSeq(string(data), "\n") {
+		word := strings.TrimSpace(line)
+		if word == "" || strings.HasPrefix(word, "#") {
+			continue
+		}
+		if strings.Contains(word, "|") { // Unsupported hex phrases.
+			return nil
+		}
+		words = append(words, strings.ToLower(word))
+	}
+	return words
+})
+
+func soleFilePhrase(value, match string) bool {
+	value, match = strings.ToLower(value), strings.ToLower(match)
+	found := false
+	for _, word := range filePhrases() {
+		if i := strings.Index(value, word); i >= 0 {
+			if word != match || strings.Contains(value[i+1:], word) {
+				return false
+			}
+			found = true
+		}
+	}
+	return found
 }

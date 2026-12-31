@@ -40,8 +40,13 @@ func (s *Store) Presets() ([]model.Preset, error) {
 		return nil, err
 	}
 	for _, def := range model.DefaultPresets() {
-		if !slices.ContainsFunc(items, func(v model.Preset) bool { return v.ID == def.ID }) {
+		i := slices.IndexFunc(items, func(v model.Preset) bool { return v.ID == def.ID })
+		if i < 0 {
 			items = append(items, def)
+		} else if def.ID == model.DiscoursePreset {
+			// Discourse paths are display hints, never rule exclusions.
+			// Refresh old catalogs without changing the stored binding.
+			items[i].Description, items[i].Paths = def.Description, def.Paths
 		}
 	}
 	return items, nil

@@ -325,7 +325,7 @@ func (s *state) inspect(verify *fpVerifier, document *DocumentChecks, rules *com
 		// or an incomplete transaction. Only the phase-2 score can qualify.
 		if err == nil && document != nil && in.RuleID == 949110 && in.Status == http.StatusForbidden &&
 			(document.review(tx, site, r, body, rules.defaultReview) || document.reviewUnicode(tx, site, r, body.data) ||
-				rules.defaultReview && document.reviewIsolated(tx, site, r, body.data)) {
+				rules.defaultReview && document.reviewIsolated(tx, site, r, body.data, s.discourseSite != "" && s.discourseSite == site.ID)) {
 			return model.Verdict{}
 		}
 		return rules.verdict(tx, in, except, verify, site, r, body.data)
@@ -470,7 +470,7 @@ func (limits bodyLimits) verdict(tx types.Transaction, in *types.Interruption, e
 			} else {
 				v.MatchedPayload = payload(best, body)
 			}
-			if id == 921140 || id == 942230 {
+			if id == 921140 || id == 930120 || id == 942230 {
 				v.RuleMsg += matchDetails(tx, id, best.MatchedDatas())
 			}
 			// Libinjection may only supply a fingerprint. Record the variable
@@ -498,7 +498,8 @@ func payload(match types.MatchedRule, body []byte) string {
 	var xml bool
 	for _, data := range match.MatchedDatas() {
 		source := data.Variable()
-		if source == variables.RequestCookies || sensitive.MatchString(data.Key()) || sensitive.MatchString(data.Value()) {
+		if source == variables.RequestCookies || source == variables.RequestCookiesNames ||
+			sensitive.MatchString(data.Key()) || sensitive.MatchString(data.Value()) {
 			return "[redacted]"
 		}
 		xml = xml || source == variables.XML || source == variables.RequestXML

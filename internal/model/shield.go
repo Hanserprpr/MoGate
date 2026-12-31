@@ -23,7 +23,7 @@ func DefaultPresets() []Preset {
 		{"grafana", "Grafana", "看板数据源查询", false, "", []string{"942100", "942190", "942360"}, []string{"/api/ds/query", "/api/tsdb/query"}},
 		{"rich_text_editor", "富文本与 Markdown", "编辑、文章与预览接口", false, "", rich, []string{"/api/editor/", "/api/posts/", "/api/articles/", "/api/markdown/"}},
 		{"graphql_api", "GraphQL", "GraphQL 查询语法", false, "", []string{"942100", "942190", "942360"}, []string{"/graphql", "/api/graphql"}},
-		{DiscoursePreset, "Discourse 论坛", "仅复核发帖、回复、编辑和草稿正文中闭合的 Markdown 代码块。标题和其他字段照常检测。", false, "", []string{}, []string{"POST /posts", "PUT /posts/:id", "POST /drafts", "含 .json 后缀"}},
+		{DiscoursePreset, "Discourse 论坛", "复核帖子和草稿中闭合的 Markdown 代码块。开启双引擎误报复核后，也会检查消息轮询中疑似误报的会话 Cookie。", false, "", []string{}, []string{"POST /posts", "PUT /posts/:id", "POST /drafts", "含 .json 后缀", "POST /message-bus/:id/poll"}},
 	}
 }
 
