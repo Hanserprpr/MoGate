@@ -60,6 +60,7 @@ MOGATE_CRS_SQL_DIR="$(go env GOMODCACHE)/github.com/corazawaf/coraza-coreruleset
 - 登录校验值（`942100`）须符合 OpenID Connect 授权码流程，检查客户端、授权范围、HTTPS 回调地址、随机值的编码和字节分布。携带 PKCE 挑战时还检查 S256 格式。应用仍须独立验证授权请求和令牌。
 - 安装目录（`930120`）限同源浏览器请求中结构明确的应用目录、版本摘要和分支组合。单独提供路径、选择文件或含有目录跳转时不适用。
 - Discourse 消息轮询（`930120`）仅限已绑定论坛预设的站点。对于同源 `POST /message-bus/{id}/poll?dlp=t`，复核要求表单只含频道与整数偏移量及可选的序号，命中必须来自唯一的 `_forum_session` 值。只有规范三段 Base64 会话格式的二进制段内部出现单个短目录片段时，才继续做完整语义检查。格式检查不验证会话真伪，应用仍须正常鉴权。Cookie 名称命中、普通路径、其他词条、重复字段或不完整的请求保留原判。
+- Discourse Google 登录回调（`930120`）仅限预设绑定站点上无请求体的 `GET /auth/google_oauth2/callback`。唯一命中须为查询参数 `scope` 中 `https://www.googleapis.com/auth/userinfo.profile` 的 `.profile` 后缀。授权范围须包含 `openid`，其余仅允许 `email`、`profile` 和 Google 的 `userinfo.email` 完整地址。复核同时检查 Google 发行方地址、`state` 和授权码格式，可选参数限 `authuser`、`prompt`。重复或未知字段、其他文件词条和独立风险信号均保留拦截。论坛仍须校验 `state` 并兑换授权码。
 - 首页偏好 Cookie（`942550`）仅复核无查询、无请求体的 `GET /`。唯一命中必须对应原始 Cookie 值，且匹配记录完整。值须为规范 URL 编码的紧凑单字段 JSON 对象，字段值为字符串，内容仅限空对象或非负整数数组（可为空），例如 `{"favorites":"[1,2]"}`。Cookie 名和字段名须为简单的非敏感标识符。名称命中、重复 Cookie、额外字段、歧义编码、方法覆盖及其他风险信号均保留拦截。
 - 请求头换行（`921140`）只复核同源请求中能完整解析的两类编码换行，包括按固定列宽折行且解码为普通文字的 Cookie 值、同源 HTTPS 来源地址中单个多行文字查询值。原始控制符、回车、可形成新请求头的内容以及无法还原的编码仍会保留拦截。
 

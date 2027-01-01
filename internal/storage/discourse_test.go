@@ -25,7 +25,8 @@ func TestDiscourseUpgrade(t *testing.T) {
 			if v.Enabled != enabled || enabled && v.SiteID != "forum" || len(v.ExcludedRules) != 0 {
 				t.Fatal(v)
 			}
-			if !slices.Contains(v.Paths, "POST /message-bus/:id/poll") || !strings.Contains(v.Description, "Cookie") {
+			if !slices.Contains(v.Paths, "POST /message-bus/:id/poll") || !strings.Contains(v.Description, "Cookie") ||
+				!slices.Contains(v.Paths, "GET /auth/google_oauth2/callback") || !strings.Contains(v.Description, "Google") {
 				t.Fatalf("outdated preset: %+v", v)
 			}
 			v.Description, v.Paths = "legacy", []string{"POST /posts"}

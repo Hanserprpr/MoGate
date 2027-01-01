@@ -67,7 +67,11 @@ func (a *Adapter) VerifyIsolated(site model.Site, r *http.Request, id int, key, 
 				}
 			}
 		case 930120:
-			if !releaseDirectory(r, args, key, value, match) {
+			if key == "scope" {
+				if !googleCallback(r, args, match) {
+					return false
+				}
+			} else if !releaseDirectory(r, args, key, value, match) {
 				return false
 			}
 		case 942100:

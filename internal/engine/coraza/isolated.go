@@ -138,10 +138,20 @@ func (c *DocumentChecks) reviewIsolated(tx types.Transaction, site model.Site, r
 			return false
 		}
 		vals := v.ArgsGet().FindString(d.Key())
-		if len(vals) != 1 || vals[0].Key() != d.Key() || vals[0].Value() != d.Value() {
+		if len(vals) != 1 || vals[0].Key() != d.Key() {
 			return false
 		}
-		raw = d.Value()
+		raw = vals[0].Value()
+		if id == 930120 && d.Key() == "scope" {
+			// normalizePathWin collapses the two slashes in HTTPS scope
+			// URLs. Permit only this change and verify the original tokens
+			// independently in the Discourse callback check.
+			if !discourse || len(raw) > 256 || strings.ReplaceAll(raw, "https://", "https:/") != d.Value() {
+				return false
+			}
+		} else if raw != d.Value() {
+			return false
+		}
 		if id == 942100 {
 			hit, fp := libinjection.IsSQLi(raw)
 			if !hit {
@@ -151,7 +161,7 @@ func (c *DocumentChecks) reviewIsolated(tx types.Transaction, site model.Site, r
 		} else {
 			match = literalCapture(d)
 		}
-		log := "Matched Data: " + match + " found within ARGS:" + d.Key() + ": " + raw
+		log := "Matched Data: " + match + " found within ARGS:" + d.Key() + ": " + d.Value()
 		if match == "" || d.Data() != log[:min(len(log), 280)] {
 			return false
 		}
@@ -164,7 +174,10 @@ func (c *DocumentChecks) reviewIsolated(tx types.Transaction, site model.Site, r
 	if !c.Isolated(site, req, id, d.Key(), raw, match) {
 		return false
 	}
-	return id != 930120 || d.Variable() != variables.RequestCookies || soleFilePhrase(d.Value(), match)
+	if id == 930120 && (d.Variable() == variables.RequestCookies || d.Key() == "scope") {
+		return soleFilePhrase(d.Value(), match)
+	}
+	return true
 }
 
 // pmFromFile reports only its first match per value. Recheck the pinned

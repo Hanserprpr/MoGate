@@ -757,8 +757,9 @@ Meta-WebIndexer 属于搜索收录。核验时使用 [RIPEstat 的 AS32934 路�
   - `GET /api/v1/rules/presets` -> `{ "items": [{ "id": "wordpress", "name": "WordPress 站点", "description": "...", "enabled": false, "site_id": "", "excluded_rules": ["941100", "942100"], "paths": ["/wp-admin/", "/wp-json/"] }] }`
   - `PUT /api/v1/rules/presets/:id` -> Req `{ "enabled": bool, "site_id": "" }`（热生效！）
   - `discourse` 默认关闭，开启时必须指定单个 HTTP 站点 ID。选择实际处理请求的监听（通常为 HTTPS）。主控和对应节点均需升级至 v1.5.13 或更高版本。
-  - 该预设只复核特定代码示例误报，不按路径排除整条规则。发帖和回复使用 `POST /posts` 的 `raw`，编辑使用 `PUT /posts/:id` 的 `post[raw]`，保存草稿使用 `POST /drafts` 中 `data` 字符串里的 `reply`。支持相应的 `.json` 路径、JSON 和 URL 编码表单。
+  - 该预设按实际命中内容复核，不按路径排除整条规则。发帖和回复使用 `POST /posts` 的 `raw`，编辑使用 `PUT /posts/:id` 的 `post[raw]`，保存草稿使用 `POST /drafts` 中 `data` 字符串里的 `reply`。支持相应的 `.json` 路径、JSON 和 URL 编码表单。
   - 正文中的三反引号或三波浪线代码块须独立成行并闭合。带查询参数、正文超过 256 KiB、非标准编码、分块上传或字段不明确的请求沿用原检测。标题、代码块外的文字和其他字段照常检查，转发的原文不变。
+  - 开启双引擎误报复核后，绑定站点还可复核消息轮询的会话 Cookie 和 `GET /auth/google_oauth2/callback` 的 Google 授权范围。仅处理符合[复核条件](SEMANTIC_EDITORS.md#搜索登录更新检查和请求头)的单次 `930120` 命中。`paths` 用于展示适用范围，`excluded_rules` 仍为空。
 - **CVE 虚拟补丁 & 规则热订阅**：
   - `GET /api/v1/rules/patches` -> `{ "items": [{ "id": "cve-2021-44228", "cve": "CVE-2021-44228", "name": "Log4Shell JNDI 注入", "severity": "critical", "enabled": true, "builtin": true, "source_url": "", "seclang": "...", "hits_24h": 0, "updated_at": "..." }] }`
   - `POST /api/v1/rules/patches` -> 创建自定义虚拟补丁或从 URL 订阅拉取规则（`{ "name", "cve", "severity", "seclang"?, "source_url"? }`）
