@@ -470,7 +470,7 @@ func (limits bodyLimits) verdict(tx types.Transaction, in *types.Interruption, e
 			} else {
 				v.MatchedPayload = payload(best, body)
 			}
-			if id == 921140 || id == 930120 || id == 942230 {
+			if id == 921140 || id == 930120 || id == 942230 || id == 942550 {
 				v.RuleMsg += matchDetails(tx, id, best.MatchedDatas())
 			}
 			// Libinjection may only supply a fingerprint. Record the variable

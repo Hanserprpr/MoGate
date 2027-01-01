@@ -19,7 +19,7 @@ var (
 func pollSession(r *http.Request, key, raw, match string) bool {
 	if key != "_forum_session" || len(raw) > 4096 || !pollPath.MatchString(r.URL.Path) ||
 		r.URL.RawQuery != "dlp=t" || r.Host == "" || r.Body == nil || r.ContentLength <= 0 || r.ContentLength > documentBytes ||
-		len(r.Header.Values("Cookie")) != 1 || len(r.Header.Values("Content-Type")) != 1 ||
+		len(r.Header.Values("Content-Type")) != 1 ||
 		len(r.Header.Values("Content-Length")) != 1 || r.Header.Get("Content-Length") != strconv.FormatInt(r.ContentLength, 10) ||
 		len(r.Header.Values("Origin")) != 1 || !strings.EqualFold(r.Header.Get("Origin"), "https://"+r.Host) ||
 		len(r.Header.Values("Sec-Fetch-Site")) != 1 || r.Header.Get("Sec-Fetch-Site") != "same-origin" ||
@@ -27,20 +27,7 @@ func pollSession(r *http.Request, key, raw, match string) bool {
 		len(r.Header.Values("X-HTTP-Method-Override")) != 0 || len(r.Header.Values("X-Method-Override")) != 0 {
 		return false
 	}
-	seen := make(map[string]bool)
-	found := false
-	for pair := range strings.SplitSeq(r.Header.Get("Cookie"), ";") {
-		name, value, ok := strings.Cut(strings.TrimLeft(pair, " "), "=")
-		fold := strings.ToLower(name)
-		if !ok || name == "" || !simpleKey.MatchString(name) || seen[fold] || strings.ContainsAny(value, " \t\r\n\x00\"\\,") {
-			return false
-		}
-		seen[fold] = true
-		if name == key {
-			found = value == raw
-		}
-	}
-	if !found || !sessionEnvelope(raw, match) {
+	if !uniqueWireCookie(r, key, raw) || !sessionEnvelope(raw, match) {
 		return false
 	}
 	body, err := capture(r)

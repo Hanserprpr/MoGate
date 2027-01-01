@@ -26,6 +26,7 @@ var isolatedRules = map[int]isolatedRule{
 	930120: {"930-APPLICATION-ATTACK-LFI", "lfi_score"},
 	932235: {"932-APPLICATION-ATTACK-RCE", "rce_score"},
 	942100: {"942-APPLICATION-ATTACK-SQLI", "sql_injection_score"},
+	942550: {"942-APPLICATION-ATTACK-SQLI", "sql_injection_score"},
 }
 
 // Called only on a complete default phase-2 score denial, with no exclusions.
@@ -82,7 +83,14 @@ func (c *DocumentChecks) reviewIsolated(tx types.Transaction, site model.Site, r
 			if meta.Phase() != types.PhaseRequestHeaders || d.Variable() != variables.RequestHeaders {
 				return false
 			}
-		} else if meta.Phase() != types.PhaseRequestBody || d.Variable() != variables.Args &&
+		} else if meta.Phase() != types.PhaseRequestBody {
+			return false
+		} else if id == 942550 {
+			if d.Variable() != variables.RequestCookies || len(body) != 0 || v.RequestBodyProcessor().Get() != "" ||
+				len(v.ArgsGet().FindAll()) != 0 || len(v.ArgsPost().FindAll()) != 0 {
+				return false
+			}
+		} else if d.Variable() != variables.Args &&
 			!(discourse && id == 930120 && d.Variable() == variables.RequestCookies) {
 			return false
 		}
@@ -102,10 +110,9 @@ func (c *DocumentChecks) reviewIsolated(tx types.Transaction, site model.Site, r
 			return false
 		}
 	} else if d.Variable() == variables.RequestCookies {
-		// Only the site's Discourse poll verifier may consume this evidence.
 		// Bind the transformed capture to exactly one original cookie value.
-		if r.Method != http.MethodPost || len(body) == 0 || v.RequestBodyProcessor().Get() != "URLENCODED" ||
-			!documentCarrier(r.Header.Get("Content-Type"), body, v) {
+		if id == 930120 && (r.Method != http.MethodPost || len(body) == 0 || v.RequestBodyProcessor().Get() != "URLENCODED" ||
+			!documentCarrier(r.Header.Get("Content-Type"), body, v)) {
 			return false
 		}
 		vals := v.RequestCookies().FindString(d.Key())
@@ -119,7 +126,11 @@ func (c *DocumentChecks) reviewIsolated(tx types.Transaction, site model.Site, r
 			return false
 		}
 		log := "Matched Data: " + match + " found within REQUEST_COOKIES:" + d.Key() + ": " + decoded
-		if d.Data() != log[:min(len(log), 280)] {
+		// The compact JSON proof requires a complete, untruncated log.
+		if id == 930120 {
+			log = log[:min(len(log), 280)]
+		}
+		if d.Data() != log {
 			return false
 		}
 	} else {
@@ -153,7 +164,7 @@ func (c *DocumentChecks) reviewIsolated(tx types.Transaction, site model.Site, r
 	if !c.Isolated(site, req, id, d.Key(), raw, match) {
 		return false
 	}
-	return d.Variable() != variables.RequestCookies || soleFilePhrase(d.Value(), match)
+	return id != 930120 || d.Variable() != variables.RequestCookies || soleFilePhrase(d.Value(), match)
 }
 
 // pmFromFile reports only its first match per value. Recheck the pinned

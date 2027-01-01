@@ -47,6 +47,10 @@ func (a *Adapter) VerifyIsolated(site model.Site, r *http.Request, id int, key, 
 		if !pollSession(r, key, value, match) {
 			return false
 		}
+	} else if id == 942550 {
+		if !preferenceCookie(r, key, value, match) {
+			return false
+		}
 	} else {
 		if r.Method != "GET" && r.Method != "HEAD" || r.ContentLength != 0 || r.Body != nil && r.Body != http.NoBody ||
 			len(r.Header.Values("Content-Type")) != 0 || len(r.Header.Values("Content-Length")) != 0 || value == "" || args.Get(key) != value {

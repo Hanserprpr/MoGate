@@ -28,6 +28,8 @@ func matchDetails(tx types.Transaction, id int, matches []types.MatchData) strin
 			detail = matchSource(tx, d)
 		case 942230:
 			detail = matchSource(tx, d) + conditionalKind(literalCapture(d))
+		case 942550:
+			detail = matchSource(tx, d) + jsonSQLKind(literalCapture(d))
 		}
 		if detail == "" || slices.Contains(details, detail) {
 			continue
@@ -75,6 +77,8 @@ func headerDetail(d types.MatchData) string {
 
 func matchSource(tx types.Transaction, d types.MatchData) string {
 	switch d.Variable() {
+	case variables.RequestFilename:
+		return "请求路径"
 	case variables.RequestCookies:
 		return "Cookie 值"
 	case variables.RequestCookiesNames:
@@ -110,6 +114,20 @@ func matchSource(tx types.Transaction, d types.MatchData) string {
 	default:
 		return "请求内容"
 	}
+}
+
+// Describe syntax only. A bracketed string need not be valid JSON.
+func jsonSQLKind(capture string) string {
+	const extract = "json_extract("
+	switch {
+	case strings.HasPrefix(capture, `"[`) && strings.HasSuffix(capture, `]"`):
+		return "（引号内的方括号）"
+	case strings.HasPrefix(capture, `"{`) && strings.HasSuffix(capture, `}"`):
+		return "（引号内的花括号）"
+	case len(capture) >= len(extract) && strings.EqualFold(capture[:len(extract)], extract):
+		return "（JSON_EXTRACT 调用）"
+	}
+	return ""
 }
 
 // These labels describe the captured syntax, not the intent of the request.
