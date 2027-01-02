@@ -125,7 +125,7 @@ func TestMathPipeline(t *testing.T) {
 	// Scored blocks still work after a successful review, for the same
 	// IP, site and endpoint. Four real blocks must not reach five.
 	for i := 1; i <= 5; i++ {
-		v := check(large, "/discussions", doc("$(customTask)", ""), "", false)
+		v := check(large, "/discussions", doc("$(customTask)", strconv.Itoa(i)), "", false)
 		if v.RuleID != "932130" || (p.Smart.Check(large.ID, ip).Action == "block") != (i == 5) {
 			t.Fatalf("unexpected enforcement after %d blocked requests: %s", i, v.RuleID)
 		}

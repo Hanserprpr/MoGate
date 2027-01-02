@@ -37,6 +37,14 @@ type replay struct {
 	started bool
 }
 
+// BufferedBody exposes only a complete, untouched snapshot for retry scoring.
+func (r *replay) BufferedBody() []byte {
+	if r.started || r.err != nil || len(r.data) > maxBody {
+		return nil
+	}
+	return r.data
+}
+
 func (r *replay) Read(p []byte) (int, error) {
 	r.started = true
 	if len(r.data) != 0 {

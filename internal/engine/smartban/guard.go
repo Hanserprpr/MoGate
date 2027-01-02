@@ -33,6 +33,7 @@ type key struct {
 type hit struct {
 	at     int64
 	weight int
+	retry  submissionID
 }
 type attempts struct {
 	hits       []hit
@@ -191,11 +192,19 @@ func (g *Guard) Check(site, ip string) model.Verdict {
 }
 
 func (g *Guard) Record(site, ip string, v model.Verdict) {
+	g.RecordRequest(site, ip, v, nil)
+}
+
+func (g *Guard) RecordRequest(site, ip string, v model.Verdict, r *http.Request) {
 	k, ok := parse(site, ip)
 	if !ok || v.Engine == "smartban" || v.Action == "allow" {
 		return
 	}
 	w := weight(v)
+	var retry submissionID
+	if w > 0 {
+		retry = submission(r, v)
+	}
 	g.mu.Lock()
 	now := g.now().UnixMilli()
 	g.sweep(now)
@@ -203,14 +212,15 @@ func (g *Guard) Record(site, ip string, v model.Verdict) {
 		g.mu.Unlock()
 		return
 	}
-	g.observe(k, now, w > 0)
 	if w == 0 {
+		g.observe(k, now, false)
 		g.mu.Unlock()
 		return
 	}
 	p := g.pending[k]
 	if p == nil {
 		if len(g.pending) >= capacity {
+			g.observe(k, now, true)
 			g.mu.Unlock()
 			return
 		}
@@ -220,11 +230,19 @@ func (g *Guard) Record(site, ip string, v model.Verdict) {
 	for len(p.hits) > 0 && p.hits[0].at <= now-5*minute {
 		p.hits = p.hits[1:]
 	}
-	p.hits = append(p.hits, hit{now, w})
-	sum := 0
+	sum := w
 	for _, h := range p.hits {
+		if retry != (submissionID{}) && retry == h.retry {
+			// Retries are still blocked and logged. Don't refresh the
+			// first hit or inflate the network's scored-request count.
+			g.observe(k, now, false)
+			g.mu.Unlock()
+			return
+		}
 		sum += h.weight
 	}
+	g.observe(k, now, true)
+	p.hits = append(p.hits, hit{at: now, weight: w, retry: retry})
 	if sum < 10 {
 		g.mu.Unlock()
 		return

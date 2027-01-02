@@ -175,6 +175,16 @@ func (a sqlAnalysis) hit(rule, msg string, score int) {
 func (s *scan) sql(v string) {
 	a := sqlAnalysis{scan: s, payload: v}
 	var buf [sqlMaxTokens]token
+	scratch := buf[:]
+	// A question review must also inspect content beyond the usual
+	// token budget. One token consumes at least one input byte.
+	if s.questionText != "" && len(v) > sqlMaxTokens {
+		if len(v) > documentBytes {
+			s.signals++
+			return
+		}
+		scratch = make([]token, len(v))
+	}
 	var trailing int
 	var starts [9]int
 	count := 1
@@ -197,7 +207,7 @@ func (s *scan) sql(v string) {
 		if pass != 0 && !sqlQuoteCandidate(v[start:]) {
 			continue
 		}
-		stream := tokenizeSQLPass(v[start:], buf[:], &trailing)
+		stream := tokenizeSQLPass(v[start:], scratch, &trailing)
 		p := sqlParser{tokens: stream.tokens, incomplete: stream.incomplete}
 		// A verified XML wrapper has only plain element names around
 		// this same text. Only a fully parsed report can bind parameters.
@@ -235,6 +245,9 @@ func (s *scan) sql(v string) {
 			// context on its own. A recovered fragment in prose cannot.
 			first := pass == 0 && before == len(stream.tokens) && before < sqlMaxTokens && !p.incomplete
 			a.wholeExpr = first && len(p.tokens) == 0
+			if s.questionText != "" && pass == 0 && anchor == "" && s.questionPair(n, v) {
+				continue
+			}
 			a.eval(n, anchor)
 			if first && len(p.tokens) != 0 {
 				// Parse the remaining table grammar on a copy. The normal

@@ -225,7 +225,7 @@ func tokenizeSQLPass(v string, buf []token, trailing *int) sqlStream {
 	lastEnd := len(v)
 	var resume string
 	var live, join bool
-	for len(out.tokens) < sqlMaxTokens {
+	for len(out.tokens) < len(buf) {
 		if v == "" {
 			if !live {
 				break

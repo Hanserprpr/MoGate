@@ -75,6 +75,8 @@ type scan struct {
 	onBody, multipleBodies bool
 	xmlEnvelope            bool
 	mathText, mathFolded   string
+	questionText           string
+	questionFolded         string
 }
 
 func (s *scan) hit(kind, id, msg, v string, score int) {
@@ -278,6 +280,11 @@ func detect(cfg model.SemanticConfig, site model.Site, r *http.Request, except f
 		return detect(cfg, site, r, except, nil)
 	}
 	b := s.best
+	if b.RuleID == "sem-sqli-tautology" && except == nil && status.complete && !s.redact &&
+		(site.Mode == "" || site.Mode == "protect") && !site.MergedPlain && len(site.SemanticEditors) == 0 &&
+		cfg.Mode == "block" && cfg.SQLi && cfg.XSS && cfg.CmdI && reviewBooleanQuestion(r, b.MatchedPayload, standalone) {
+		return model.Verdict{}
+	}
 	if standalone && b.RuleID == "sem-cmdi-subshell" && except == nil && status.complete && !s.redact &&
 		(site.Mode == "" || site.Mode == "protect") && !site.MergedPlain && len(site.SemanticEditors) == 0 &&
 		cfg.Mode == "block" && cfg.SQLi && cfg.XSS && cfg.CmdI && reviewMath(r, nil, "", b.MatchedPayload) {

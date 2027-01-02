@@ -341,7 +341,7 @@ func (p *Pipeline) Inspect(site model.Site, r *http.Request, ip string) (verdict
 			if !smart {
 				continue
 			}
-			defer func() { p.Smart.Record(site.ID, ip, verdict) }()
+			defer func() { p.Smart.RecordRequest(site.ID, ip, verdict, r) }()
 		}
 		view := r
 		grpc := site.WSGRPCInspect && (d.name == "coraza" || d.name == "semantic") && IsGRPC(r)

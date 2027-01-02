@@ -18,8 +18,8 @@ type Buffer struct{ reserved int64 }
 
 // Buffered returns the untouched snapshot, never a partial replay.
 func Buffered(r *http.Request) []byte {
-	if b, ok := r.Body.(*replay); ok {
-		return b.data
+	if b, ok := r.Body.(interface{ BufferedBody() []byte }); ok {
+		return b.BufferedBody()
 	}
 	return nil
 }
@@ -29,6 +29,8 @@ type replay struct {
 	io.Reader
 	io.Closer
 }
+
+func (b *replay) BufferedBody() []byte { return b.data }
 
 func (b *replay) Read(p []byte) (int, error) { b.data = nil; return b.Reader.Read(p) }
 
@@ -130,7 +132,11 @@ func (b *Buffer) Capture(r *http.Request, limit int) ([]byte, error) {
 		tail = readFailure{err}
 	}
 	// Keep the original closer and any unread suffix, including in observe mode.
-	r.Body = &replay{data, io.MultiReader(bytes.NewReader(data), tail), src}
+	snapshot := data
+	if err != nil || len(data) > limit {
+		snapshot = nil
+	}
+	r.Body = &replay{snapshot, io.MultiReader(bytes.NewReader(data), tail), src}
 	return data, err
 }
 
